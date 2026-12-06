@@ -116,12 +116,11 @@ class ChatLog:
             self._queued.append((entry_id, text, new_chat))
             return entry_id
 
-    def take(self) -> list[tuple[int, str, bool]]:
-        """Remove and return the queued messages as (entry id, text, new chat)."""
+    def take(self, limit: int | None = None) -> list[tuple[int, str, bool]]:
+        """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat)."""
         with self._lock:
-            items = list(self._queued)
-            self._queued.clear()
-            return items
+            count = len(self._queued) if limit is None else min(limit, len(self._queued))
+            return [self._queued.popleft() for _ in range(count)]
 
     def snapshot(self, since: int = 0) -> dict[str, Any]:
         """Entries added or changed after revision ``since``, plus the current delivery status."""

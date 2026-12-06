@@ -1188,40 +1188,65 @@ def _run_relay_session(
         registry=registry,
     )
 
-    initial_task = args.task
-    if initial_task is None and not args.no_clipboard_init and sys.stdin.isatty():
-        console.print("Enter your first task, or press [bold]Enter[/bold] to add one later.")
-        try:
-            initial_task = input("> ").strip() or None
-        except (EOFError, KeyboardInterrupt):
-            return 0
-
-    if not args.no_clipboard_init:
-        bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
-        _wait_for_autopilot(session)
-        via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True)
-        session.chat_log.add("user", initial_task or "", state=via, new_chat=True)
-        if via == "browser":
-            console.print("Tool calls and approval requests appear here.")
-        elif via == "clipboard":
-            console.print(
-                "Send the prompt in the chat if it is still pending. Click [bold]Copy[/bold] on each JSON tool call."
-            )
-            if autopilot.provider == "web" and autopilot.enabled:
-                console.print(r"[dim]Press \[b] to start a new automated chat once the extension is ready.[/dim]")
-            elif autopilot.enabled:
-                console.print(
-                    "[dim]Once the Chrome extension connects, chat replies are picked up from the chat tab "
-                    "and the results typed back in, without copying.[/dim]"
-                )
-
     try:
         if not args.no_ui:
-            # Opened after the first-task prompt, so the browser does not take focus while the terminal waits.
             _open_web_ui(session, open_browser=not args.no_open)
+
+        initial_task, web_entry = args.task, None
+        if initial_task is None and not args.no_clipboard_init and sys.stdin.isatty():
+            try:
+                initial_task, web_entry = _read_first_task(session)
+            except (EOFError, KeyboardInterrupt):
+                return 0
+
+        if not args.no_clipboard_init:
+            bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
+            _wait_for_autopilot(session)
+            via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True)
+            if web_entry is None:
+                session.chat_log.add("user", initial_task or "", state=via, new_chat=True)
+            else:
+                session.chat_log.update(web_entry, state=via, new_chat=True)
+            if via == "browser":
+                console.print("Tool calls and approval requests appear here.")
+            elif via == "clipboard":
+                console.print(
+                    "Send the prompt in the chat if it is still pending. Click [bold]Copy[/bold] on each JSON tool call."
+                )
+                if autopilot.provider == "web" and autopilot.enabled:
+                    console.print(r"[dim]Press \[b] to start a new automated chat once the extension is ready.[/dim]")
+                elif autopilot.enabled:
+                    console.print(
+                        "[dim]Once the Chrome extension connects, chat replies are picked up from the chat tab "
+                        "and the results typed back in, without copying.[/dim]"
+                    )
+
         return _relay_commands(session)
     finally:
         session.close_workspace()
+
+
+def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
+    """The first task: typed in the terminal or, if it is sent there first, in the web UI's chat.
+
+    Returns the task (None to start without one) and, when it came from the web UI, its chat entry. Once a key is
+    pressed the terminal's answer counts, and messages sent from the web UI meanwhile follow it.
+    """
+    if msvcrt is None or not session.auto_watch or session.workspace_ui is None:
+        console.print("Enter your first task, or press [bold]Enter[/bold] to add one later.")
+        return input("> ").strip() or None, None
+    console.print("Enter your first task here or in the web UI's chat, or press [bold]Enter[/bold] to add one later.")
+    sys.stdout.write("> ")
+    sys.stdout.flush()
+    # kbhit() leaves the key in the console buffer, so input() still gets it, with the console's own line editing.
+    while not msvcrt.kbhit():
+        if queued := session.chat_log.take(limit=1):
+            entry_id, text, _ = queued[0]
+            console.print()
+            console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
+            return text or None, entry_id
+        time.sleep(0.1)
+    return input().strip() or None, None
 
 
 def _relay_commands(session: RelaySession) -> int:

@@ -162,6 +162,61 @@ def test_default_watch_session_types_the_bootstrap_into_gemini(tmp_path, clipboa
     assert not clipboard_spy
 
 
+class _Keys:
+    """Stands in for msvcrt: whether a key is waiting in the terminal."""
+
+    def __init__(self, pressed: bool) -> None:
+        self.pressed = pressed
+
+    def kbhit(self) -> bool:
+        return self.pressed
+
+
+def test_first_task_can_come_from_the_web_ui(tmp_path, monkeypatch):
+    session = _session(tmp_path, FakeNeonBridge())
+    session.workspace_ui = object()  # the web UI is open
+    monkeypatch.setattr(cli, "msvcrt", _Keys(pressed=False))
+    first = session.chat_log.submit("list my files")
+    session.chat_log.submit("then read the README")
+    assert cli._read_first_task(session) == ("list my files", first)
+    assert [text for _, text, _ in session.chat_log.take()] == ["then read the README"]
+
+
+def test_typing_in_the_terminal_first_holds_web_ui_messages_back(tmp_path, monkeypatch):
+    session = _session(tmp_path, FakeNeonBridge())
+    session.workspace_ui = object()
+    monkeypatch.setattr(cli, "msvcrt", _Keys(pressed=True))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "  check git status ")
+    session.chat_log.submit("later")
+    assert cli._read_first_task(session) == ("check git status", None)
+    assert [text for _, text, _ in session.chat_log.take()] == ["later"]
+
+
+def test_web_ui_starts_before_the_first_task_and_can_send_it(tmp_path, clipboard_spy, monkeypatch):
+    bridge = FakeNeonBridge()
+    args = cli.build_arg_parser().parse_args(["--no-open"])
+    ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
+    seen: dict[str, Any] = {}
+
+    class Tty:
+        @staticmethod
+        def isatty() -> bool:
+            return True
+
+    def from_web(session):
+        assert session.workspace_ui is not None  # up before the first task is asked for
+        seen["session"], seen["entry"] = session, session.chat_log.submit("Check my files")
+        return session.chat_log.take(limit=1)[0][1], seen["entry"]
+
+    monkeypatch.setattr(cli.sys, "stdin", Tty())
+    monkeypatch.setattr(cli, "_read_first_task", from_web)
+    monkeypatch.setattr(cli, "_relay_commands", lambda session: 0)
+    assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
+    assert len(bridge.sent) == 1 and bridge.sent[0]["new_chat"] and "Check my files" in bridge.sent[0]["text"]
+    users = [e for e in seen["session"].chat_log.snapshot()["entries"] if e["role"] == "user"]
+    assert [(e["id"], e["state"], e["new_chat"]) for e in users] == [(seen["entry"], "browser", True)]
+
+
 def test_no_autopilot_uses_the_clipboard_until_g_turns_it_on(tmp_path, clipboard_spy, monkeypatch):
     bridge = FakeNeonBridge(features=("neon", "web_chat"))
     args = cli.build_arg_parser().parse_args(["--no-autopilot", "--task", "Check my files"])

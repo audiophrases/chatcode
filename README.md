@@ -32,7 +32,7 @@ A terminal keeps its tag after **C** and after a restart in the same folder, so 
 
 ## Web UI
 
-Run `install.bat` once. Every `chatcode` session starts a local web UI and opens it in your browser after the startup prompt is sent. Its server listens only on this machine (127.0.0.1) and stops when the terminal session ends. Press **W** to open the page again. Use `--no-open` to print its address instead, `--ui-port` to choose the port, or `--no-ui` to leave it off.
+Run `install.bat` once. Every `chatcode` session starts a local web UI right away and opens it in your browser. Type the first task in its chat or in the terminal: whichever is sent first starts the relay chat, and once you start typing in the terminal, messages from the page follow your terminal task. Its server listens only on this machine (127.0.0.1) and stops when the terminal session ends. Press **W** to open the page again. Use `--no-open` to print its address instead, `--ui-port` to choose the port, or `--no-ui` to leave it off.
 
 In a Git checkout the page shows source control and chat. In any other folder it shows chat only. When **C** changes the working directory, the open page follows the new folder at the same address.
 
