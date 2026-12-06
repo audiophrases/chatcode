@@ -778,9 +778,6 @@ def _cycle_mode(current: ApprovalMode) -> ApprovalMode:
 
 def _print_autopilot_status(session: RelaySession) -> None:
     ap = session.autopilot
-    if ap.provider == "clipboard":
-        console.print("Chat delivery: clipboard. Select --gemini or --chat-url URL for browser automation.")
-        return
     if ap.bridge is None:
         state = "[yellow]off[/yellow] (the Chrome bridge is off)"
     elif not ap.enabled:
@@ -949,8 +946,8 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         return True
 
     if key == "g":
-        if ap.provider == "clipboard" or not session.auto_watch:
-            console.print("Use --gemini or --chat-url URL in an interactive watch session to enable browser automation.")
+        if not session.auto_watch:
+            console.print("The browser autopilot needs the clipboard watch: run chatcode in a terminal without --manual.")
             return True
         if ap.bridge is None:
             console.print("[yellow]The Chrome bridge is off (--no-bridge), so messages go through the clipboard.[/yellow]")
@@ -1273,9 +1270,8 @@ def _relay_commands(session: RelaySession) -> int:
 
 
 def _chat_provider(args: argparse.Namespace) -> str:
-    if args.chat_url:
-        return "web"
-    return "gemini" if args.gemini else "clipboard"
+    """Gemini by default; --chat-url picks the generic adapter. --no-autopilot only starts it switched off."""
+    return "web" if args.chat_url else "gemini"
 
 
 def _chat_url(value: str) -> str:
@@ -1292,7 +1288,8 @@ def _chat_url(value: str) -> str:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chatcode",
-        description="Use Windows tools from any web chat through the clipboard or an optional browser adapter.",
+        description="Use Windows tools from a web chat. With the Chrome extension, chatcode types into Gemini "
+                    "(or the chat at --chat-url) itself; otherwise it relays through the clipboard.",
     )
     parser.add_argument("-t", "--task", default=None, help="Initial task to embed into the relay bootstrap prompt.")
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Initial working directory for Windows tools.")
@@ -1324,16 +1321,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "and the extension connects to all of them.",
     )
     parser.add_argument("--no-bridge", action="store_true", help="Do not start the Chrome extension bridge.")
-    target = parser.add_mutually_exclusive_group()
-    target.add_argument("--gemini", action="store_true", help="Use the built-in Gemini browser adapter.")
-    target.add_argument("--chat-url", type=_chat_url, help="Automate a chosen chat URL in Chrome. Default delivery is clipboard.")
+    parser.add_argument("--chat-url", type=_chat_url, help="Automate the chat at this URL in Chrome instead of Gemini.")
     for key, label in (("composer", "message editor"), ("reply", "assistant response"),
                        ("send", "send button"), ("busy", "visible generation indicator"), ("user", "posted user message")):
         parser.add_argument(f"--{key}-selector", metavar="CSS", help=f"CSS selector for the {label} with --chat-url.")
     parser.add_argument(
         "--no-autopilot",
         action="store_true",
-        help="Keep the Chrome extension for browser tools only: relay every message to the chat through the clipboard.",
+        help="Start with the browser autopilot off: relay every message through the clipboard, and keep the Chrome "
+             "extension for browser tools only. [g] turns the autopilot on.",
     )
     parser.add_argument(
         "--max-auto-turns",

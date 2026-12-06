@@ -487,7 +487,7 @@ function chatPlaceholder() {
   const box = node("div", "chat-empty");
   if (chat.available === false) {
     box.append(icon("chat"), node("strong", "", "Chat needs a relay session"),
-      node("p", "", "Run chatcode, for example with --gemini or --chat-url, then press W in the terminal to open this page with chat."));
+      node("p", "", "Run chatcode without --ui, then press W in the terminal to open this page with chat."));
   } else {
     box.append(icon("chat"), node("strong", "", "Ask the assistant for something"),
       node("p", "", "Messages go to your relay chat like the T command. Tool calls that need approval appear here, and you can answer them here or in the terminal."));

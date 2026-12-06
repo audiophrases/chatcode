@@ -18,12 +18,12 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 
 ## Choose the destination
 
-`chatcode` uses the clipboard by default, even with the extension connected. Start `chatcode --chat-url URL` to automate a selected HTTP or HTTPS chat. The extension opens a tab at that address and returns new assistant messages for CLI submissions. The [CLI guide](../README.md#choose-a-chat) lists selector overrides and the image fallback.
+`chatcode` types into Gemini by default once the extension is connected. Start `chatcode --chat-url URL` to automate another HTTP or HTTPS chat instead. The extension opens a tab at that address and returns new assistant messages for CLI submissions. Start `chatcode --no-autopilot` to relay every message through the clipboard, with the extension serving only the browser tools. The [CLI guide](../README.md#choose-a-chat) lists selector overrides and the image fallback.
 
 ## Use the built-in Gemini adapter
 
 1. Make sure Chrome is signed in to Gemini and the mode picker shows the model you want (for example Neon).
-2. Start `chatcode --gemini` in a terminal and type your first task. If the extension is still connecting, switch to your Gemini tab or click the extension icon. Press any key to use the clipboard instead.
+2. Start `chatcode` in a terminal and type your first task. If the extension is still connecting, switch to your Gemini tab or click the extension icon. Press any key to use the clipboard instead.
 3. `chatcode` opens a new Gemini chat (it reuses a blank one if one is open) and sends the bootstrap prompt with your task.
 4. From then on it runs by itself. Neon's tool calls run in the terminal; `[write]`, `[exec]` and `[desktop]` calls still wait for your approval, in the terminal or in the web UI's chat (`--mode auto` asks only for calls with a safety warning). The results are typed back into the same chat. When Neon answers without a tool call, the terminal shows the answer.
 5. Press **[t]** in the terminal for a follow-up task, or just type in the Gemini chat yourself: when Neon answers with a tool call, it's picked up either way.

@@ -147,16 +147,32 @@ def test_autopilot_needs_a_connected_extension_with_the_neon_feature():
     assert not GeminiAutopilot(FakeNeonBridge(), enabled=False).active
 
 
-def test_default_watch_session_uses_clipboard_even_with_extension(tmp_path, clipboard_spy, monkeypatch):
+def test_default_watch_session_types_the_bootstrap_into_gemini(tmp_path, clipboard_spy, monkeypatch):
     bridge = FakeNeonBridge(features=("neon", "web_chat"))
     args = cli.build_arg_parser().parse_args(["--task", "Check my files"])
     ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
 
     def check_session(session):
+        assert session.autopilot.provider == "gemini" and session.autopilot.active
+        return 0
+
+    monkeypatch.setattr(cli, "_relay_commands", check_session)
+    assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
+    assert len(bridge.sent) == 1 and bridge.sent[0]["new_chat"] and "Check my files" in bridge.sent[0]["text"]
+    assert not clipboard_spy
+
+
+def test_no_autopilot_uses_the_clipboard_until_g_turns_it_on(tmp_path, clipboard_spy, monkeypatch):
+    bridge = FakeNeonBridge(features=("neon", "web_chat"))
+    args = cli.build_arg_parser().parse_args(["--no-autopilot", "--task", "Check my files"])
+    ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
+
+    def check_session(session):
         assert not session.autopilot.enabled
-        cli._handle_command_action("g", session)
         cli._handle_chat_reply(session, _reply("unselected", CALL_JSON))
-        assert not session.autopilot.active and session.runner.total_calls == 0
+        assert session.runner.total_calls == 0  # a reply read in Chrome is left alone while the autopilot is off
+        cli._handle_command_action("g", session)
+        assert session.autopilot.active
         return 0
 
     monkeypatch.setattr(cli, "_relay_commands", check_session)
@@ -179,11 +195,12 @@ def test_web_target_requires_current_delivery_and_capability():
     assert not ap.accepts_reply(reply)
 
 
-def test_chat_command_line_requires_an_unambiguous_web_target():
+def test_chat_command_line_defaults_to_gemini_and_validates_the_chat_url():
     parser = cli.build_arg_parser()
-    assert cli._chat_provider(parser.parse_args(["--gemini"])) == "gemini"
+    assert cli._chat_provider(parser.parse_args([])) == "gemini"
+    assert cli._chat_provider(parser.parse_args(["--no-autopilot"])) == "gemini"  # starts off; [g] turns it on
     assert cli._chat_provider(parser.parse_args(["--chat-url", "http://localhost:3000/"])) == "web"
-    for argv in (["--gemini", "--chat-url", "https://example.test/"], ["--chat-url", "file:///local"],
+    for argv in (["--gemini"], ["--chat-url", "file:///local"],
                  ["--chat-url", "https://user:pass@example.test/"], ["--reply-selector", ".reply"]):
         with pytest.raises(SystemExit):
             cli.main(argv)

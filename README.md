@@ -4,16 +4,17 @@ chatcode gives a web chat access to local Windows tools through a reviewed tool-
 
 ## Choose a chat
 
-Run `chatcode` for clipboard delivery. Paste the startup prompt into your chosen chat, copy its JSON tool calls, then paste each result back into the same conversation. This mode works with any web UI that supports copying text and a model that can follow the tool-call format.
+Run `chatcode` and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
 
-For automatic text delivery, load or reload the [Chrome extension](chrome-extension/README.md) and choose a target:
+To automate another chat, give its address:
 
 ```powershell
-chatcode --gemini
 chatcode --chat-url "http://localhost:3000/chat"
 ```
 
-`--gemini` selects the built-in adapter, including its image support. `--chat-url` opens the supplied URL in a new tab in the connected Chrome profile. Use the final signed-in address. The generic adapter sends text and watches for a new assistant reply in that conversation. Use **T** in the terminal for follow-ups. For images, follow the clipboard instructions and copy that turn’s reply back to the terminal.
+`--chat-url` opens the supplied URL in a new tab in the connected Chrome profile. Use the final signed-in address. This generic adapter sends text and watches for a new assistant reply in that conversation. Use **T** in the terminal for follow-ups. Unlike the Gemini adapter, it cannot send images: for those, follow the clipboard instructions and copy that turn’s reply back to the terminal.
+
+`chatcode --no-autopilot` relays every message through the clipboard instead, which works with any web chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. **G** in the terminal turns the autopilot on or off at any time.
 
 If a site uses custom controls, pass CSS selectors matching its editor, submit button and individual assistant messages, for example `--composer-selector "#prompt" --send-selector "#send" --reply-selector ".assistant-message"`. Use `--busy-selector` for a visible indicator while the reply is streaming. The adapter returns the reply once the text has settled for three seconds and the indicator is clear. For chats that assign a new URL after the first submission, `--user-selector` identifies the posted prompt. When controls or replies cannot be detected, copy the reply manually and continue through the clipboard.
 
@@ -58,7 +59,7 @@ Drop files onto the workspace or use **Upload files** to add them to the reposit
 
 A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the sidebar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
 
-The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --gemini --mode auto`.
+The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --mode auto`.
 
 | Mode | Runs without asking |
 | --- | --- |
