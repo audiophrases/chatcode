@@ -15,6 +15,8 @@
 
   const MSG_REPLY = 'wg:neon-reply';
   const MSG_WAKE = 'wg:wake';
+  const MSG_TICK = 'wg:tick';
+  const FRAMES_EVENT = 'wg-run-frames'; // handled by src/neon-page.js
   // chatcode's own messages start with one of these, so a reply to them belongs to the relay.
   const RELAY_PROMPT_RE = /WIN-GEMINI-RELAY BOOTSTRAP|\|\s*win-gemini-relay\/v1\]/;
   const RELAY_REPLY_RE = /"tool_calls"|win-gemini-relay\/v1/;
@@ -26,6 +28,7 @@
   const reportedTurns = new Set(); // turn ids already reported (Gemini may re-render a response)
   let expectReply = false; // set by send(): the next new response answers our message
   let sentPath = null; // location.pathname when send() submitted
+  let promptsBeforeSend = new Set(); // the user-query elements on the page before send() posted its message
   let markersSeen = false; // Gemini's "finished" markers matched at least once here
   let scanQueued = false;
 
@@ -151,9 +154,19 @@
   // ------------------------------------------------------------------ watching for finished replies
 
   // A new chat gets its own path (/app -> /app/<id>) once the first message is sent.
+  const isNewChat = (path) => /^(\/u\/\d+)?\/app\/?$/.test(path);
+
   function sameChat(before, now) {
     if (before === now) return true;
-    return /^(\/u\/\d+)?\/app\/?$/.test(before) && now.startsWith(`${before.replace(/\/$/, '')}/`);
+    return isNewChat(before) && now.startsWith(`${before.replace(/\/$/, '')}/`);
+  }
+
+  // Turns Gemini shows above the message send() posted are history, loaded late (a chat that was just opened
+  // or reloaded) or on scrolling up, never its answer. Until the posted message shows, nothing is ruled out.
+  function belowSentPrompt(response) {
+    const posted = [...document.querySelectorAll('user-query')].filter((query) => !promptsBeforeSend.has(query));
+    const last = posted[posted.length - 1];
+    return !last || Boolean(last.compareDocumentPosition(response) & Node.DOCUMENT_POSITION_FOLLOWING);
   }
 
   function scan() {
@@ -172,7 +185,7 @@
       let entry = tracked.get(response);
       if (!entry) {
         // Already finished when first seen: history (an older chat loading), not a reply being written now.
-        if (isFinished(response) && !expectReply) {
+        if (isFinished(response) && !(expectReply && belowSentPrompt(response))) {
           handled.add(response);
           continue;
         }
@@ -191,6 +204,7 @@
     for (const response of tracked.keys()) {
       if (!response.isConnected) tracked.delete(response);
     }
+    if (document.hidden && (expectReply || tracked.size)) pump();
   }
 
   function finish(response, entry) {
@@ -226,7 +240,23 @@
   function queueScan() {
     if (scanQueued) return;
     scanQueued = true;
-    setTimeout(scan, 150);
+    sleep(150).then(scan);
+  }
+
+  // The interval timer below barely runs in a page that has been hidden for a while (see sleep), so while a
+  // reply is expected or being written there, scans also follow the service worker's clock.
+  let pumping = false;
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (alive() && document.hidden && (expectReply || tracked.size)) {
+        await sleep(SCAN_INTERVAL_MS);
+        scan();
+      }
+    } finally {
+      pumping = false;
+    }
   }
 
   function notify(message) {
@@ -239,8 +269,25 @@
 
   // ------------------------------------------------------------------ sending a message
 
+  // Chrome lets a page that has been hidden for 5 minutes (a minimized window, or one the terminal covers)
+  // wake from a chain of timers only once a minute, which stalls every wait below. A hidden page therefore
+  // waits for an answer from the service worker instead: a message, not a timer. Each wake-up also lets
+  // src/neon-page.js run the frame callbacks Gemini is waiting on. The timer stays as the fallback.
   function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    if (!document.hidden) return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise((resolve) => {
+      const fallback = setTimeout(resolve, ms);
+      const wake = () => {
+        clearTimeout(fallback);
+        document.dispatchEvent(new CustomEvent(FRAMES_EVENT));
+        resolve();
+      };
+      try {
+        chrome.runtime.sendMessage({ type: MSG_TICK, ms }).then(wake, () => {});
+      } catch {
+        // the extension was reloaded or removed: the timer still ends the wait
+      }
+    });
   }
 
   // Resolve with the first truthy value of check(); on timeout reject with failMessage, or resolve null.
@@ -266,17 +313,38 @@
     selection.addRange(range);
   }
 
-  // A synthetic paste goes through Gemini's own paste handling, like Ctrl+V: fast even for long text, and
-  // it keeps line breaks. If the page ignores it, fall back to the editing command typing would use.
-  function insertText(editor, text) {
-    const before = editorText(editor);
+  // 'type' uses the editing command that typing uses: the text arrives exactly as written, one paragraph per
+  // line, and 28,000 characters take about a second. 'paste' goes through Gemini's paste handling, which turns
+  // Markdown such as "- item" or "1. item" into lists and drops the markers and the indentation (checked
+  // Dec 2026), so it is only the fallback for a page that ignores the command. Returns whether the box changed.
+  function insertText(editor, text, how = 'type') {
+    const before = editor.innerText;
     editor.focus();
     placeCaretAtEnd(editor);
-    const data = new DataTransfer();
-    data.setData('text/plain', text);
-    const paste = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
-    editor.dispatchEvent(paste);
-    if (!paste.defaultPrevented && editorText(editor) === before) document.execCommand('insertText', false, text);
+    if (how === 'type') {
+      document.execCommand('insertText', false, text);
+    } else {
+      const data = new DataTransfer();
+      data.setData('text/plain', text);
+      editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }
+    return editor.innerText !== before;
+  }
+
+  function typeOrPaste(editor, text) {
+    if (!insertText(editor, text, 'type')) insertText(editor, text, 'paste');
+  }
+
+  // Take back text this script typed into a box that was empty before.
+  function clearDraft(editor) {
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand('delete');
+    return !editorText(editor);
   }
 
   function pressEnter(editor) {
@@ -300,9 +368,29 @@
       : ' The Gemini tab is in the background; bringing Chrome to the front may help.';
   }
 
-  function hasModal() {
+  function openDialog() {
     return [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], mat-dialog-container')]
-      .some(visible);
+      .find(visible) || null;
+  }
+
+  const hasModal = () => Boolean(openDialog());
+
+  // Why the composer cannot take a new message now, or '' when it can.
+  function composerProblem(editor) {
+    if (!editor) return "Gemini's prompt box is gone. Make sure the tab is signed in and has finished loading.";
+    const dialog = openDialog();
+    if (dialog) {
+      // Its heading, or else its first line that reads like one rather than a button or a language picker.
+      const heading = dialog.querySelector('h1, h2, h3, [role="heading"], [mat-dialog-title], .mat-mdc-dialog-title');
+      const lines = (heading?.innerText || dialog.innerText || '').split('\n').map((line) => line.trim()).filter(Boolean);
+      const title = (lines.find((line) => line.split(/\s+/).length >= 3) || lines[0] || '').slice(0, 80);
+      return `A Gemini dialog is open${title ? ` ("${title}")` : ''}. Close it in the Gemini window, then send again.`;
+    }
+    if (editorText(editor)) return "Gemini's prompt box already has unsent text. Send or clear it, then try again.";
+    if (previews(editor).length) {
+      return "Gemini's prompt box already has an attachment. Send or remove it, then try again.";
+    }
+    return '';
   }
 
   function previews(editor) {
@@ -336,7 +424,48 @@
     editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   }
 
-  const normalize = (value) => value.replace(/\s+/gu, ' ').trim();
+  // Line breaks, indentation and invisible formatting characters do not count when comparing the draft:
+  // Gemini keeps each line as a paragraph of its own. `lists` also ignores list markers at line starts,
+  // for text that went through Gemini's paste handling, and for the posted prompt, which Gemini renders.
+  const LIST_MARKER = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gmu;
+  const normalize = (value, lists = false) => (lists ? value.replace(LIST_MARKER, '') : value)
+    .normalize('NFC').replace(/\p{Cf}+/gu, '').replace(/\s+/gu, ' ').trim();
+  const canonical = (value, lists = false) => normalize(value, lists).replace(/ /g, '');
+  const sameText = (actual, text, lists = false) => canonical(actual, lists) === canonical(text, lists);
+
+  // Why the prompt box does not hold the typed message, for the error the terminal shows. Characters outside
+  // printable ASCII are spelled \uXXXX so look-alikes show up.
+  function draftMismatch(typedInto, text, images, lists) {
+    const live = findEditor();
+    if (!live) return "Gemini's prompt box disappeared after typing";
+    if (hasModal()) return 'a dialog opened over the chat';
+    const notes = [];
+    const actual = normalize(editorText(live), lists);
+    const expected = normalize(text, lists);
+    if (!sameText(actual, expected)) {
+      // The first difference, skipping spaces as the comparison does.
+      let a = 0;
+      let e = 0;
+      for (;;) {
+        while (actual[a] === ' ') a += 1;
+        while (expected[e] === ' ') e += 1;
+        if (a >= actual.length || e >= expected.length || actual[a] !== expected[e]) break;
+        a += 1;
+        e += 1;
+      }
+      const near = (value, at) => JSON.stringify(value.slice(Math.max(0, at - 15), at + 25))
+        .replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+      notes.push(`the box text (${actual.length} characters, ${expected.length} expected) differs at ` +
+        `character ${e}: ${near(actual, a)} instead of ${near(expected, e)}`);
+    } else if (images.length && !imagesReady(live, images)) {
+      notes.push(`${previews(live).length} of ${images.length} image previews are ready`);
+    }
+    if (live !== typedInto) notes.push('Gemini replaced the prompt box after typing');
+    const boxes = [...document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"], textarea')]
+      .filter(visible).length;
+    if (boxes > 1) notes.push(`${boxes} editable boxes are visible on the page`);
+    return notes.join('; ');
+  }
 
   async function send({ text, images = [], submit = true, timeout_ms: timeoutMs = 120_000,
                         chat_path: expectedPath = location.pathname } = {}) {
@@ -355,13 +484,15 @@
     const draft = editorText(editor);
     if (!submit) {
       // Put it in the box for the user to add a question; keep whatever they already typed.
-      insertText(editor, `${draft ? '\n\n' : ''}${text}\n\n`);
+      typeOrPaste(editor, `${draft ? '\n\n' : ''}${text}\n\n`);
       editor.focus();
       return { chat_path: location.pathname, submitted: false };
     }
     if (draft) {
       throw new Error("Gemini's prompt box already has unsent text. Send or clear it, then try again.");
     }
+    // A conversation that was just opened or reloaded shows its earlier turns a moment after the prompt box.
+    if (!isNewChat(location.pathname)) await waitFor(() => document.querySelector('user-query'), remaining(10_000), null);
     await waitFor(
       () => !generating(),
       deadline - Date.now(),
@@ -371,9 +502,8 @@
     // Gemini can replace the editor as it finishes its answer. Reacquire it before touching the draft.
     checkChat();
     editor = findEditor();
-    if (!editor || editorText(editor) || hasModal() || previews(editor).length) {
-      throw new Error("Check Gemini's prompt box for a dialog, draft, or existing attachment.");
-    }
+    const problem = composerProblem(editor);
+    if (problem) throw new Error(problem);
     if (images.length) {
       pasteImages(editor, images);
       await waitFor(() => imagesReady(findEditor(), images), remaining(20_000),
@@ -387,15 +517,26 @@
       if (!tracked.has(response)) handled.add(response);
     }
     const queriesBefore = new Set(document.querySelectorAll('user-query'));
-    const expected = normalize(text);
-    insertText(editor, text);
+    let pasted = false;
+    const typed = insertText(editor, text, 'type');
     const ownsDraft = () => {
       checkChat();
       const live = findEditor();
-      return live && !hasModal() && normalize(editorText(live)) === expected &&
+      return live && !hasModal() && sameText(editorText(live), text, pasted) &&
         (!images.length || imagesReady(live, images)) && live;
     };
-    await waitFor(ownsDraft, remaining(4000), 'Gemini did not accept the complete draft.');
+    if (!typed || !await waitFor(ownsDraft, remaining(2500), null)) {
+      // The page ignored or changed the typed text. The box was empty, so take it back out and paste instead.
+      const live = findEditor();
+      if (live && !hasModal() && clearDraft(live)) {
+        pasted = true;
+        insertText(live, text, 'paste');
+      }
+      if (!pasted || !await waitFor(ownsDraft, remaining(4000), null)) {
+        const detail = draftMismatch(editor, text, images, pasted);
+        throw new Error(`Gemini did not accept the complete draft${detail ? `: ${detail}` : ''}.`);
+      }
+    }
 
     const sendButton = () => inputButtons(findEditor()).find((b) => isSendButton(b) && !isDisabled(b));
     const button = await waitFor(sendButton, remaining(images.length ? 15_000 : 5000), null);
@@ -409,11 +550,13 @@
       checkChat();
       const queries = newQueries();
       const current = findEditor();
-      return generating() || queries.some((q) => normalize(q.innerText).includes(expected)) ||
+      return generating() || queries.some((q) => canonical(q.innerText, true).includes(canonical(text, true))) ||
         (queries.length && current && !editorText(current));
     };
     expectReply = true;
     sentPath = location.pathname;
+    promptsBeforeSend = queriesBefore;
+    if (document.hidden) pump();
     try {
       if (button) button.click();
       else pressEnter(live);

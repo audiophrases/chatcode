@@ -24,7 +24,7 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 
 1. Make sure Chrome is signed in to Gemini and the mode picker shows the model you want (for example Neon).
 2. Start `chatcode` in a terminal and type your first task. If the extension is still connecting, switch to your Gemini tab or click the extension icon. Press any key to use the clipboard instead.
-3. `chatcode` opens a new Gemini chat (it reuses a blank one if one is open) and sends the bootstrap prompt with your task.
+3. `chatcode` opens a new Gemini chat in a minimized Chrome window of its own and sends the bootstrap prompt with your task. Messages are typed there in the background, so the tab you are on, such as the chatcode web UI, stays in front. To watch the chat, open that window from the taskbar. If you close it, the next message opens the chat again in a new one. An empty Gemini chat that already has a window to itself is reused.
 4. From then on it runs by itself. Neon's tool calls run in the terminal; `[write]`, `[exec]` and `[desktop]` calls still wait for your approval, in the terminal or in the web UI's chat (`--mode auto` asks only for calls with a safety warning). The results are typed back into the same chat. When Neon answers without a tool call, the terminal shows the answer.
 5. Press **[t]** in the terminal for a follow-up task, or just type in the Gemini chat yourself: when Neon answers with a tool call, it's picked up either way.
 
@@ -38,7 +38,7 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 | **[r]** | Copy the last outbound message to the clipboard, for pasting it yourself. |
 | **[i]** | Copy a prepared image or screenshot. When a batch has several, choose the image by number. |
 
-If the extension isn't connected, or a message can't be typed into Gemini (the tab was closed, it now shows another chat, or the prompt box already holds unsent text), that message goes to the clipboard instead and the terminal says why. Nothing you typed yourself in Gemini's prompt box is ever overwritten.
+If the extension isn't connected, or a message can't be typed into Gemini, that message goes to the clipboard instead and the terminal says why: for example, the prompt box already holds unsent text, or a Gemini dialog, which the error names, covers the chat. Nothing you typed yourself in Gemini's prompt box is ever overwritten. A relay chat whose window was closed, or whose tab now shows another chat, is opened again in a new minimized window.
 
 ### Element picker
 
@@ -110,7 +110,7 @@ Each `chatcode` terminal listens on the first free port from 17337 to 17346, and
 ## Limitations
 
 - The autopilot drives Gemini's web page the way you would, so a redesign of gemini.google.com can break it until the selectors in `src/neon.js` are updated. When that happens, messages fall back to the clipboard, and **[s]** lists the Gemini tabs with what the extension could find in each.
-- Chrome pauses animation frames in hidden tabs (a minimized window, or one fully covered by the terminal), and Gemini only finishes updating its page on them. `src/neon-page.js` runs those callbacks on a timer while the tab is hidden, so the autopilot keeps working there, a little slower. It's loaded when a Gemini tab opens, so reload Gemini tabs that were open before the extension was installed or updated. Sending also brings the relay chat to the front of its window, without taking focus away from the terminal.
+- Chrome holds back hidden tabs (a minimized window, or one fully covered by the terminal). It pauses animation frames there, and after 5 minutes hidden it runs a page's timers only about once a minute and stops giving it idle time. Gemini relies on all three to send a message and finish its answer. While the relay chat is hidden and a message is being typed or answered, `src/neon.js` therefore waits on the service worker's clock, and `src/neon-page.js` runs the waiting frame and idle callbacks and the timers that are due on each tick, so the autopilot works there at normal speed. `src/neon-page.js` is loaded when a Gemini tab opens, so reload Gemini tabs that were open before the extension was installed or updated. Memory Saver doesn't unload a relay chat, and one that was unloaded earlier is reloaded before the next message.
 - A screenshot stays local until you paste it with **[i]** or approve an `image_view` request for it.
 - Chrome blocks extensions on `chrome://` pages, the Chrome Web Store and other extensions' pages. The tools say so in their error.
 - Only the top frame is inspected. Iframe contents and closed shadow roots are out of reach. Picks inside open shadow roots are supported, with a selector relative to the shadow root plus the host chain.
@@ -138,7 +138,7 @@ The tests in `tests/test_browser_tools.py` check that the shared constants in `s
 | `manifest.json` | MV3 manifest, including the pinned `key`, the Gemini content scripts and the Alt+Shift+P command. |
 | `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions and the Gemini relay (which tab, new chats, forwarding replies). |
 | `src/neon.js` | Content script on gemini.google.com: types messages into the chat and reports finished relay replies. |
-| `src/neon-page.js` | Runs in Gemini's own page world: keeps animation-frame callbacks running while the tab is hidden. |
+| `src/neon-page.js` | Runs in Gemini's own page world: keeps animation-frame and idle callbacks and due timers running while the tab is hidden. |
 | `src/inspector.js` | Injected on demand: queries, element descriptions, redaction and the picker overlay. |
 | `src/popup.*` | Toolbar popup: status, connected terminals, Pick button, last picked element and first-port setting. |
 | `src/shared.js` | Constants shared by the service worker and the popup. |

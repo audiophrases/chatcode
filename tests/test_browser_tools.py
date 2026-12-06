@@ -286,4 +286,9 @@ def test_js_constants_match_python():
     # neon.js is a classic content script, so it repeats these instead of importing shared.js.
     assert f"MSG_REPLY = '{messages['neonReply']}'" in neon
     assert f"MSG_WAKE = '{messages['wake']}'" in neon
+    assert f"MSG_TICK = '{messages['tick']}'" in neon
+    # neon.js asks src/neon-page.js, in the page's own world, to run waiting frame callbacks by this event.
+    page = (EXT_DIR / "src" / "neon-page.js").read_text(encoding="utf-8")
+    event = re.search(r"FRAMES_EVENT = '([\w-]+)'", neon).group(1)
+    assert f"addEventListener('{event}'" in page
     assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', 'web_chat']" in shared

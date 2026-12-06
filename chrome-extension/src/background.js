@@ -508,19 +508,30 @@ async function geminiTabs() {
   return tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 // Inject the Gemini content script (idempotent; the manifest usually has already) and call one command.
-async function callNeon(tab, command, params = {}) {
+// A page Chrome has frozen to save power answers nothing, so the call gives up after `timeoutMs`.
+async function callNeon(tab, command, params = {}, timeoutMs = 10_000) {
   const target = { tabId: tab.id };
+  const stuck = 'The Gemini tab did not answer in time. Chrome may have paused it to save power: ' +
+    'open its window once, then send again.';
   try {
-    await chrome.scripting.executeScript({ target, files: [NEON_FILE] });
+    await withTimeout(chrome.scripting.executeScript({ target, files: [NEON_FILE] }), 10_000, stuck);
   } catch (err) {
     throw new Error(`Cannot reach the Gemini tab ${tab.id}: ${errorMessage(err)}`);
   }
-  const [injection] = await chrome.scripting.executeScript({
+  const [injection] = await withTimeout(chrome.scripting.executeScript({
     target,
     func: (cmd, args) => globalThis.__winGeminiNeon?.run(cmd, args),
     args: [command, params],
-  });
+  }), timeoutMs, stuck);
   const reply = injection?.result;
   if (!reply) throw new Error('The Gemini tab returned no result (it may have navigated away). Try again.');
   if (!reply.ok) throw new Error(reply.error);
@@ -534,7 +545,22 @@ async function waitForTabLoaded(tabId, timeoutMs) {
     if (tab.status === 'complete' && isGeminiUrl(tab.url)) return tab;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error('The new Gemini tab did not finish loading in time.');
+  throw new Error('The Gemini tab did not finish loading in time. Check your connection and that Chrome is signed in to Gemini.');
+}
+
+// The relay chat in a minimized window of its own (see neonTargetTab), loaded and ready for neon.js.
+async function openChatWindow(path) {
+  const created = await chrome.windows.create({ url: `${GEMINI_ORIGIN}${path}`, focused: false, state: 'minimized' });
+  return waitForTabLoaded(created.tabs[0].id, 30_000);
+}
+
+// Memory Saver unloads tabs nobody looks at, and a minimized relay chat is one: keep it loaded, and reload
+// one that was unloaded before typing into it.
+async function keepLoaded(tab) {
+  if (tab.autoDiscardable !== false) await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});
+  if (!tab.discarded && tab.status !== 'unloaded') return tab;
+  await chrome.tabs.reload(tab.id);
+  return waitForTabLoaded(tab.id, 30_000);
 }
 
 // The connected terminal other than `link` whose relay chat `tab` shows, if any.
@@ -546,29 +572,37 @@ function chatOwner(tab, link) {
   return null;
 }
 
+async function aloneInWindow(tab) {
+  return (await chrome.tabs.query({ windowId: tab.windowId })).length === 1;
+}
+
 // Where a message from a terminal goes: the relay chat it names, a new chat, or else the Gemini tab the
 // user looked at last. Chats that other terminals use are never picked for it.
+//
+// A new relay chat opens in a minimized window of its own, so typing into it never covers the tab the user
+// is on, such as chatcode's web UI. src/neon-page.js keeps Gemini updating while the window is hidden.
 async function neonTargetTab({ tab_id: tabId, chat_path: expectedPath, new_chat: newChat }, link) {
   const tabs = await geminiTabs();
   if (newChat) {
-    const blank = tabs.find((tab) => tab.status === 'complete' && isNewChatPath(chatPath(tab.url)) && !chatOwner(tab, link));
-    if (blank) return blank;
+    for (const tab of tabs) {
+      if (tab.status === 'complete' && isNewChatPath(chatPath(tab.url)) && !chatOwner(tab, link) &&
+          await aloneInWindow(tab)) return tab;
+    }
     // Keep the account of the Gemini tab used last (…/u/1/app for a second signed-in account).
     const prefix = tabs.length ? chatPath(tabs[0].url).match(/^\/u\/\d+/)?.[0] || '' : '';
-    const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    const created = await chrome.tabs.create({
-      url: `${GEMINI_ORIGIN}${prefix}/app`,
-      active: true,
-      ...(focused ? { windowId: focused.windowId } : {}),
-    });
-    return waitForTabLoaded(created.id, 30_000);
+    return openChatWindow(`${prefix}/app`);
   }
   if (tabId !== undefined && tabId !== null) {
     const named = tabs.find((tab) => tab.id === Number(tabId));
     if (named && (!expectedPath || sameChat(expectedPath, chatPath(named.url)))) return named;
-    // The chat may now be open in another tab; otherwise refuse rather than post into the wrong conversation.
-    const moved = expectedPath && tabs.find((tab) => sameChat(expectedPath, chatPath(tab.url)));
+    // The chat may now be open in another tab. A blank /app path names no conversation and would match any.
+    const moved = expectedPath && !isNewChatPath(expectedPath) &&
+      tabs.find((tab) => sameChat(expectedPath, chatPath(tab.url)));
     if (moved) return moved;
+    // Its window was closed, or its tab went to another chat: open the conversation again at its address.
+    if (expectedPath && !isNewChatPath(expectedPath) && expectedPath.startsWith('/')) {
+      return openChatWindow(expectedPath);
+    }
     throw new Error(
       named
         ? 'The Gemini tab this terminal was using now shows a different chat.'
@@ -587,20 +621,26 @@ async function neonTargetTab({ tab_id: tabId, chat_path: expectedPath, new_chat:
 async function neonSend(params, link) {
   const submit = params.submit !== false;
   const timeoutMs = Math.min(Math.max(Number(params.timeout_ms) || 120_000, 5_000), MAX_SEND_TIMEOUT_MS);
-  const tab = await neonTargetTab(params, link);
-  // Chrome may hold back rendering in background tabs, so bring the chat to the front of its window; that
-  // does not take focus from the terminal. Text left in the box for the user to finish also focuses Chrome.
-  if (params.activate !== false || !submit) await chrome.tabs.update(tab.id, { active: true });
-  if (!submit) await chrome.windows.update(tab.windowId, { focused: true });
+  const tab = await keepLoaded(await neonTargetTab(params, link));
+  // A message is typed in the background and the tab the user is on stays in front (see neonTargetTab).
+  // Only text left in the box for the user to finish brings the chat forward, restoring a minimized window.
+  if (!submit) {
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+  }
   const result = await callNeon(tab, 'send', {
     text: String(params.text ?? ''), images: params.images || [], submit, timeout_ms: timeoutMs,
     chat_path: chatPath(tab.url),
-  });
+  }, timeoutMs + 10_000);
   const current = await chrome.tabs.get(tab.id);
+  // A new chat's own address, if Gemini has assigned it by now. It often does so only once it starts to answer:
+  // forwardReply then picks it up.
+  let path = String(result?.chat_path || chatPath(current.url));
+  if (isNewChatPath(path) && sameChat(path, chatPath(current.url))) path = chatPath(current.url);
   // This chat is now the terminal's: other terminals' messages go elsewhere, and the popup names it.
-  link.chat = { tabId: tab.id, path: String(result?.chat_path || chatPath(current.url)), title: current.title || '' };
+  link.chat = { tabId: tab.id, path, title: current.title || '' };
   refreshStatus();
-  return { tab: tabSummary(current), ...result };
+  return { tab: tabSummary(current), ...result, chat_path: path };
 }
 
 async function neonStatus(link) {
@@ -632,6 +672,11 @@ function forwardReply(tab, reply) {
     finished_at: Date.now(),
   };
   for (const link of links.values()) {
+    // A new relay chat (/app) has its own address by the time Gemini answers: follow it, since /app alone
+    // would match every chat when telling which tabs belong to which terminal.
+    if (link.chat?.tabId === tab.id && data.chat_path && sameChat(link.chat.path, data.chat_path)) {
+      link.chat.path = data.chat_path;
+    }
     if (link.state === 'connected') {
       if (link.server?.provider === 'gemini') send(link, { type: 'event', event: 'neon_reply', data });
     } else if (link.socket || link.opening) {
@@ -859,6 +904,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === MSG.wake) {
     connectAll({ now: true });
     return undefined;
+  }
+  if (msg?.type === MSG.tick && sender.tab) {
+    // A hidden Gemini page waits on this clock: the worker's timers are not held back like the page's.
+    setTimeout(() => sendResponse({}), Math.min(Math.max(Number(msg.ms) || 0, 0), 5_000));
+    return true;
   }
   const handler = POPUP_HANDLERS[msg?.type];
   if (!handler) return undefined;

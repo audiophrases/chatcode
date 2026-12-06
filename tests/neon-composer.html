@@ -2,10 +2,13 @@
 <meta charset="utf-8">
 <title>Relay composer regression fixture</title>
 <form><div role="textbox" contenteditable="true"></div><button type="button" class="send-button">Send</button></form>
-<section></section>
+<section><user-query>An earlier prompt</user-query></section>
 <output id="result">running</output>
 <script>
-  window.chrome.runtime = { id: 'fixture', getManifest: () => ({ version: 'test' }), sendMessage: async () => {} };
+  const reported = []; // what neon.js tells the service worker
+  window.chrome.runtime = {
+    id: 'fixture', getManifest: () => ({ version: 'test' }), sendMessage: async (message) => { reported.push(message); },
+  };
 </script>
 <script src="../chrome-extension/src/neon.js"></script>
 <script>
@@ -16,6 +19,21 @@
   const history = document.querySelector('section');
   let submissions = 0, clicks = 0, enters = 0, files = [], mode = 'ignore-click';
   const assert = (ok, message) => { if (!ok) throw Error(message); };
+  // What Gemini's paste does to Markdown (checked Dec 2026): "- item" lines become a list without markers.
+  const pasteAsRichText = (text) => {
+    editor.innerHTML = '';
+    let list = null;
+    for (const line of text.split('\n')) {
+      const item = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+      if (item) {
+        list ??= editor.appendChild(document.createElement('ul'));
+        list.appendChild(document.createElement('li')).textContent = item[1];
+      } else {
+        list = null;
+        editor.appendChild(document.createElement('p')).textContent = line;
+      }
+    }
+  };
   editor.addEventListener('paste', (event) => {
     event.preventDefault();
     if (event.clipboardData.files.length) {
@@ -26,7 +44,18 @@
         img.src = URL.createObjectURL(file);
         form.append(img);
       }
-    } else editor.innerText = event.clipboardData.getData('text/plain');
+    } else {
+      const text = event.clipboardData.getData('text/plain');
+      if (mode === 'lists' || mode === 'ignore-typing') pasteAsRichText(text);
+      else editor.innerText = mode === 'mangle' ? text.replace('Windows', 'Wind0ws') : text;
+    }
+  });
+  // Typing: 'ignore-typing' undoes it, 'mangle' changes it.
+  editor.addEventListener('input', () => {
+    if (mode === 'ignore-typing') editor.innerHTML = '';
+    if (mode === 'mangle' && editor.innerText.includes('Windows')) {
+      editor.innerText = editor.innerText.replace('Windows', 'Wind0ws');
+    }
   });
   function submit() {
     submissions++;
@@ -38,7 +67,7 @@
   }
   button.onclick = () => {
     clicks++;
-    if (mode === 'send') submit();
+    if (['send', 'lists', 'ignore-typing'].includes(mode)) submit();
     if (mode === 'delayed') {
       editor.innerText = '';
       setTimeout(() => {
@@ -75,6 +104,41 @@
   mode = 'delayed';
   const delayed = await send({ text: 'Result long enough to collapse' });
   assert(delayed.ok && clicks === 4 && submissions === 3 && enters === 1, 'delayed turn must be sent only once');
+  editor.innerText = '';
+  mode = 'mangle';
+  const mangled = await send({ text: 'Tool result from Windows', timeout_ms: 8000 });
+  assert(!mangled.ok && clicks === 4 && submissions === 3, 'a changed draft must not be sent');
+  assert(mangled.error.includes('(24 characters, 24 expected) differs at character 21: ' +
+    '"esult from Wind0ws" instead of "esult from Windows"'),
+    `the error must say where the draft differs: ${mangled.error}`);
+  editor.innerText = '';
+  mode = 'lists';
+  const typed = await send({ text: 'Saved Artifacts\n- `a.png`' });
+  assert(typed.ok && submissions === 4 && history.lastElementChild.innerText.includes('- `a.png`'),
+    `Markdown must be typed as written, not pasted: ${JSON.stringify(typed)}`);
+  mode = 'ignore-typing';
+  const pasted = await send({ text: 'Saved Artifacts\n- `b.png`' });
+  assert(pasted.ok && submissions === 5 && history.lastElementChild.innerText.includes('b.png'),
+    `a page that ignores typing gets the text pasted: ${JSON.stringify(pasted)}`);
+  // A finished turn that loads above the posted message is history; the answer comes below it.
+  const finishedResponse = (text) => {
+    const response = document.createElement('model-response');
+    response.innerHTML = '<message-content><div class="markdown"></div></message-content><div class="response-footer complete"></div>';
+    response.querySelector('.markdown').textContent = text;
+    return response;
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  mode = 'send';
+  const asked = await send({ text: 'Which file changed?' });
+  assert(asked.ok, `a plain question is sent: ${JSON.stringify(asked)}`);
+  history.prepend(finishedResponse('An old answer with {"tool_calls": []}'));
+  await sleep(2000);
+  assert(!reported.some((m) => m.type === 'wg:neon-reply'), 'an older turn that loads late is not the answer');
+  history.append(finishedResponse('README.md changed.'));
+  await sleep(2000);
+  const replies = reported.filter((m) => m.type === 'wg:neon-reply');
+  assert(replies.length === 1 && replies[0].reply.text === 'README.md changed.' && replies[0].reply.answered_send,
+    `the turn below the posted message is the answer: ${JSON.stringify(replies)}`);
   document.querySelector('output').textContent = 'passed';
 })().catch(err => { document.querySelector('output').textContent = err.message; });
 </script>

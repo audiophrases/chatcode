@@ -1,0 +1,93 @@
+
+D:\Admin\chatcode>chatcode
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ chatcode v0.6.0  |  Protocol: win-gemini-relay/v1                                                │
+│ Workspace (cwd): D:/Admin/chatcode  |  Session: chatcode-52ba                                    │
+│ Approval mode: tiered  |  Tools loaded: 34  |  Watch: AUTO                                       │
+│ Chrome bridge: ws://127.0.0.1:17337  (waiting for the chatcode bridge extension)                 │
+│ Chat delivery: Gemini  (clipboard while it is not connected)                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Web UI (source control and chat): http://127.0.0.1:61889
+Enter your first task here or in the web UI's chat, or press Enter to add one later.
+>
+Web UI: what do you see?
+✓ Chrome extension connected (chatcode bridge v0.6.0)
+Could not type into the chat: Gemini did not accept the complete draft.
+✓ Copied the bootstrap prompt (new chat) (6432 chars) to clipboard.
+Check the latest chat turn and draft. If the text is missing, paste it with Ctrl+V.
+Send the prompt in the chat if it is still pending. Click Copy on each JSON tool call.
+Once the Chrome extension connects, chat replies are picked up from the chat tab and the results
+typed back in, without copying.
+Shortcuts: [t] new task  [p] process clipboard now  [m] paste manually  [b] copy bootstrap  [r]
+re-copy last  [i] copy image  [e] picked element  [g] browser autopilot  [a] approval mode  [c]
+change cwd  [s] tools/stats  [w] web UI  [h] help  [q] quit
+Listening to Windows clipboard changes (Ctrl+C or [q] to quit)...
+  ▶ auto-run fs_list {"path": "."}
+  ▶ auto-run win_windows_list {}
+╭───────────────────────────────────── Tool Approval Required ─────────────────────────────────────╮
+│ Call 3/3: win_screenshot  [DESKTOP]                                                              │
+│ Arguments:                                                                                       │
+│ {}                                                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+You can also answer in the web UI's chat.
+Approve? ([y]es, [n]o, [a]lways this tool) [y/N]:
+Answered in the web UI: always allow this tool.
+
+  ID       Tool               Status   Time
+ ───────────────────────────────────────────
+  call_1   fs_list            OK        2ms
+  call_2   win_windows_list   OK        4ms
+  call_3   win_screenshot     OK       54ms
+
+Could not type into the chat: Gemini did not accept the complete draft.
+✓ Copied [WINDOWS TOOL RESULT] (2696 chars) to clipboard.
+Check the latest chat turn and draft. If the text is missing, paste it with Ctrl+V.
+Screenshot saved. Press [i] to copy it, or the chat can request image_view.
+╭───────────────────────────────────── Tool Approval Required ─────────────────────────────────────╮
+│ Call 1/1: image_view  [DESKTOP]                                                                  │
+│ Arguments:                                                                                       │
+│ {                                                                                                │
+│   "path": "C:/Users/Admin/AppData/Local/win-gemini-cli/captures/screen_20261206_205827_77.png"   │
+│ }                                                                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+You can also answer in the web UI's chat.
+Approve? ([y]es, [n]o, [a]lways this tool) [y/N]:
+Answered in the web UI: always allow this tool.
+
+  ID       Tool         Status   Time
+ ─────────────────────────────────────
+  call_1   image_view   OK       20ms
+
+Could not type into the chat: Gemini did not accept the complete draft.
+✓ Copied [WINDOWS TOOL RESULT] (508 chars) to clipboard.
+Check the latest chat turn and draft. If the text is missing, paste it with Ctrl+V.
+This result includes 1 image preview(s). Before sending the draft, use [i] to copy each missing
+preview and paste it into the same message. [r] restores the text.
+Approval mode: auto (Tool calls run without asking, except calls with a safety warning.)
+╭─────────────────────────────────────────── Chat reply ───────────────────────────────────────────╮
+│ In the attached screenshot (preview-c37e332148db4f5ab6ba2b44742036ac.jpg):                       │
+│ Rather than a normal Windows desktop, the image is a surreal, heavily distorted collage—similar  │
+│ to a DeepDream or glitched AI-generated image—made of swirling blue, orange, and green ribbons,  │
+│ warped button/icon fragments, and illegible text-like squiggles layered over a blurred           │
+│ background                                                                                       │
+│ . None of the actual desktop windows are legibly visible in it                                   │
+│ .                                                                                                │
+│ preview-c37e332148db4f5ab6ba2b44742036ac.jpg                                                     │
+│                                                                                                  │
+│ From the Windows tool results:                                                                   │
+│                                                                                                  │
+│ Working directory (D:/Admin/chatcode): Contains chrome-extension/, src/, tests/, USER TESTS/,    │
+│ chatcode.bat, chatcode.ps1, install.bat, pyproject.toml, README.md, and uv.lock.                 │
+│                                                                                                  │
+│ Open windows:                                                                                    │
+│                                                                                                  │
+│ Google Chrome: Google Gemini, Violent Night on Common Sense Media, and GuitarDrop (minimized).   │
+│                                                                                                  │
+│ VS Code (maximized, Administrator): chatcode and songhaven.                                      │
+│                                                                                                  │
+│ File Explorer: chatcode, Movies, and songhaven (minimized).                                      │
+│                                                                                                  │
+│ Terminal: Minimized cmd.exe (chatcode).                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Reply complete (no tool call). Press [t] to give it a follow-up task.
+Clipboard updated (plain text, no tool_calls JSON — still watching).

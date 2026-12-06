@@ -1,0 +1,1 @@
+when I send a message in the web ui chat I'm taken to the chatbot web tab and the prompt is pasted in the text area. so I only need to hit enter. Ideally it gets sent automatically and I don't want to see anything else other than the chatcode webui.

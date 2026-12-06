@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hidden-tab timer and frame shim fixture</title>
+<output id="result">running</output>
+<script>
+  // A controllable clock and visibility for src/neon-page.js, set up before it loads.
+  let now = 0;
+  let hidden = true;
+  performance.now = () => now;
+  Object.defineProperty(document, 'hidden', { get: () => hidden });
+</script>
+<script src="../chrome-extension/src/neon-page.js"></script>
+<script>
+(async () => {
+  const assert = (ok, message) => { if (!ok) throw Error(message); };
+  const wake = () => document.dispatchEvent(new CustomEvent('wg-run-frames'));
+  const nextTask = () => new Promise((resolve) => { const c = new MessageChannel(); c.port1.onmessage = resolve; c.port2.postMessage(0); });
+  const realWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const calls = [];
+
+  // A timer set while hidden runs on a wake-up once it is due, with its arguments, and only once.
+  setTimeout((a, b) => calls.push(`due ${a}${b}`), 1000, 'x', 'y');
+  const cancelled = setTimeout(() => calls.push('cancelled'), 1000);
+  clearTimeout(cancelled);
+  now = 500;
+  wake();
+  await nextTask();
+  assert(calls.length === 0, `nothing runs before its time: ${calls}`);
+  now = 1000;
+  wake();
+  await nextTask();
+  await nextTask();
+  assert(calls.join() === 'due xy', `the due timer runs on the wake-up: ${calls}`);
+  await realWait(1300); // the browser's own timer for it fires too, and must not run it again
+  assert(calls.join() === 'due xy', `a timer runs only once: ${calls}`);
+
+  // Frame callbacks run on a wake-up, once, with a timestamp.
+  calls.length = 0;
+  requestAnimationFrame((time) => calls.push(`frame ${typeof time}`));
+  const dropped = requestAnimationFrame(() => calls.push('dropped frame'));
+  cancelAnimationFrame(dropped);
+  wake();
+  await realWait(400);
+  assert(calls.join() === 'frame number', `frames: ${calls}`);
+
+  // Idle callbacks run on a wake-up (Chrome gives a long-hidden tab no idle periods), once, with a deadline.
+  calls.length = 0;
+  requestIdleCallback((deadline) => calls.push(`idle ${typeof deadline.timeRemaining()} ${deadline.didTimeout}`));
+  const skipped = requestIdleCallback(() => calls.push('cancelled idle'));
+  cancelIdleCallback(skipped);
+  wake();
+  await realWait(400);
+  wake();
+  await realWait(100);
+  assert(calls.join() === 'idle number false', `idle callbacks: ${calls}`);
+
+  // In a visible tab timers are the browser's own and wake-ups leave them alone.
+  hidden = false;
+  calls.length = 0;
+  now = 0;
+  setTimeout(() => calls.push('visible'), 300);
+  now = 5000;
+  wake();
+  await nextTask();
+  assert(calls.length === 0, `a visible tab's timers are untouched: ${calls}`);
+  await realWait(500);
+  assert(calls.join() === 'visible', `and still run on time: ${calls}`);
+
+  assert(document.documentElement.dataset.winGeminiFrames === '1', 'the page is marked for src/neon.js');
+  document.querySelector('output').textContent = 'passed';
+})().catch((err) => { document.querySelector('output').textContent = err.message; });
+</script>

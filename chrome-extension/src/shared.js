@@ -28,6 +28,7 @@ export const MSG = {
   pickCancelled: 'wg:pick-cancelled', // content script -> SW
   neonReply: 'wg:neon-reply',     // Gemini content script (src/neon.js) -> SW: a finished relay reply
   wake: 'wg:wake',                // Gemini content script -> SW: the user is back on Gemini, reconnect now
+  tick: 'wg:tick',                // Gemini content script -> SW: answer after `ms`, a clock for hidden tabs
 };
 
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.

@@ -340,7 +340,7 @@ To use a Windows tool, send one fenced JSON block like this and wait for the res
 {_tool_call_example(ctx.session_tag)}{session_line}
 Use forward slashes in paths. Batch up to 6 independent [read] calls. Wait for results before dependent steps.
 Request destructive actions only when the user explicitly asks. The terminal handles approvals.
-Base claims about local state on tool results. Describe images only after viewing them. If a preview is missing, ask the user to paste it.
+Base claims about local state on tool results. Never describe an image you cannot see: if a preview is missing, say so and ask the user to paste it.
 Answer or ask for clarification in Markdown when no tool call is needed.
 
 ## Tools
@@ -385,7 +385,8 @@ def format_tool_results(
         sections.append(
             "### Saved Artifacts\n"
             f"{artifact_lines}\n"
-            "(Use image_view to inspect a saved screenshot. For image_view results, inspect the accompanying images when visible.)"
+            "(Use image_view to see a saved screenshot. Each image_view preview should be attached to this message as an "
+            "image. If one is not attached, say so and ask the user to paste it. Never describe an image you cannot see.)"
         )
 
     joined = "\n\n".join(sections)

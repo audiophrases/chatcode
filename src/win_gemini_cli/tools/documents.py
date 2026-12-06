@@ -123,7 +123,7 @@ def handle_image_view(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecut
             raise
         return ToolExecutionOutput(
             ok=True,
-            output=f"{name}: {preview.width}×{preview.height} preview {output.name}.",
+            output=f"{name}: {preview.width}×{preview.height} preview {output.name}, to be attached to this message as an image.",
             artifacts=[str(output)],
         )
     except (OSError, ValueError, RuntimeError, BadZipFile, Image.DecompressionBombError) as exc:
