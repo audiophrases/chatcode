@@ -357,6 +357,7 @@ const METHODS = {
   'dom.pick': (params, link) => requestPick(params, link),
   'neon.send': (params, link) => neonSend(params, link),
   'chat.send': (params, link) => webChatSend(params, link),
+  'chat.finish': (params, link) => webChatFinish(params, link),
   'neon.status': (params, link) => neonStatus(link),
 };
 
@@ -593,6 +594,37 @@ async function webChatSend(params, link) {
     if (link.pendingChat === delivery) link.pendingChat = null;
     throw error;
   }
+}
+
+// Runs in the chat page's isolated world: has its watch (src/web-chat.js) report the answer now. False if no watch
+// runs for the delivery, as after the page reloaded.
+function finishWatch(deliveryId) {
+  if (globalThis.__webAIChatWatching !== deliveryId) return false;
+  globalThis.__webAIChatFinish = deliveryId;
+  return true;
+}
+
+// "Use the answer so far": the page's watch (src/web-chat.js) reports the answer it shows now, without waiting for it
+// to look finished. The report comes as the usual chat_reply event.
+async function webChatFinish(params, link) {
+  const pending = link.pendingChat;
+  if (!pending || pending.id !== params.delivery_id) throw new Error('This chat is not waiting for an answer.');
+  const stopped = `chatcode is no longer watching the ${pending.site} page: it may have reloaded. ` +
+    `Copy the answer from the ${pending.site} window yourself.`;
+  let injection;
+  try {
+    [injection] = await withTimeout(chrome.scripting.executeScript({
+      target: { tabId: pending.tab }, func: finishWatch, args: [pending.id],
+    }), 10_000, `The ${pending.site} page did not respond.`);
+  } catch (error) {
+    if (link.pendingChat === pending) link.pendingChat = null;
+    throw new Error(`${stopped} (${errorMessage(error)})`);
+  }
+  if (injection?.result !== true || injection.documentId !== pending.documentId) {
+    if (link.pendingChat === pending) link.pendingChat = null;
+    throw new Error(stopped);
+  }
+  return { finishing: true };
 }
 
 function isGeminiUrl(url) {
@@ -994,6 +1026,17 @@ const POPUP_HANDLERS = {
   },
 };
 
+// The one terminal whose delivery a chat page's report is about: its page, its document, its delivery.
+function linkWaitingFor(msg, sender) {
+  return [...links.values()].find((candidate) => {
+    const pending = candidate.pendingChat;
+    return candidate.server?.provider === 'web' && pending && sender.frameId === 0 &&
+      msg.delivery_id === pending.id && sender.tab?.id === pending.tab &&
+      sender.origin === pending.origin && sender.documentId === pending.documentId &&
+      msg.chat_path === sender.tab.url;
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return undefined;
   if (msg?.type === MSG.picked && sender.tab) {
@@ -1008,15 +1051,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     forwardReply(sender.tab, msg.reply);
     return undefined;
   }
+  if (msg?.type === 'wg:chat-progress') {
+    // What the chat page sees while it waits for the answer, for the terminal's chat view.
+    const link = linkWaitingFor(msg, sender);
+    if (link) {
+      send(link, { type: 'event', event: 'chat_progress', data: {
+        tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
+        chars: Math.max(0, Number(msg.chars) || 0), busy: msg.busy === true, guessed: msg.guessed === true,
+        preview: String(msg.preview || '').slice(0, 100),
+      } });
+    }
+    return undefined;
+  }
   if (msg?.type === 'wg:chat-reply') {
-    // The reply goes to the one terminal whose delivery it answers.
-    const link = [...links.values()].find((candidate) => {
-      const pending = candidate.pendingChat;
-      return candidate.server?.provider === 'web' && pending && sender.frameId === 0 &&
-        msg.delivery_id === pending.id && sender.tab?.id === pending.tab &&
-        sender.origin === pending.origin && sender.documentId === pending.documentId &&
-        msg.chat_path === sender.tab.url;
-    });
+    const link = linkWaitingFor(msg, sender);
     if (link) {
       link.pendingChat = null;
       const error = typeof msg.error === 'string' ? msg.error.slice(0, 1000) : '';

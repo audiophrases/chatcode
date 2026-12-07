@@ -33,7 +33,7 @@ export const MSG = {
 
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.
 // chat_targets: the extension follows the chat a terminal picks in its web UI (info messages carry chat_provider).
-export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets'];
+export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets', 'chat_progress'];
 
 export function errorMessage(err) {
   return (err && err.message) || String(err);

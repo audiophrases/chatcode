@@ -520,6 +520,13 @@ function renderChat(changed = []) {
   $("chat-delivery").title = status.label || "";
   $("chat-delivery").className = "chat-delivery " + (status.delivery || "");
   $("chat-delivery").hidden = !chat.available || !status.label;
+  // While the chat site's answer is awaited: what its page shows so far, and a way to stop waiting.
+  const waiting = chat.available && status.waiting;
+  $("chat-waiting").hidden = !waiting;
+  $("chat-waiting-text").textContent = waiting ? waiting.text : "";
+  $("chat-finish").hidden = !waiting || !waiting.can_finish;
+  if (!waiting) chat.finishing = false;
+  $("chat-finish").disabled = Boolean(chat.finishing);
   const last = Math.max(0, ...chat.entries.keys());
   if (state.view === "chat" && !document.hidden) chat.seen = Math.max(chat.seen, last);
   const all = [...chat.entries.values()];
@@ -601,6 +608,19 @@ async function answerApproval(id, decision, actions) {
   } catch (e) {
     notice(e.message, true);
     for (const button of buttons) button.disabled = false;
+    await pollChat();
+  }
+}
+
+async function finishAnswer() {
+  chat.finishing = true; $("chat-finish").disabled = true; notice();
+  try {
+    await post("/api/chat/finish", {});
+    setTimeout(pollChat, 500);  // the answer arrives within a moment
+    // If it does not, the page has stopped answering: pressing again says so, and stops the wait.
+    setTimeout(() => { chat.finishing = false; renderChat(); }, 10000);
+  } catch (e) {
+    chat.finishing = false; notice(e.message, true);
     await pollChat();
   }
 }
@@ -697,6 +717,7 @@ $("chat-input").onkeydown = e => {
 };
 $("chat-form").onsubmit = e => { e.preventDefault(); sendChat(); };
 $("chat-new").onclick = () => sendChat(true);
+$("chat-finish").onclick = finishAnswer;
 $("chat-mode").onchange = setMode;
 $("chat-target").onchange = () => {
   const value = $("chat-target").value;

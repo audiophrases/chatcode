@@ -36,6 +36,7 @@ class ChatLog:
         # Messages as (entry id, text, new chat, None), and chat switches as (0, "", False, target).
         self._queued: deque[tuple[int, str, bool, Any]] = deque()
         self._answers: dict[int, str] = {}
+        self._finish = False  # "Use the answer so far", until the relay acts on it
         self._next_id = 1
         self._rev = 0
 
@@ -150,6 +151,17 @@ class ChatLog:
             if self._queued and self._queued[0][3] is not None:
                 return self._queued.popleft()[3]
             return None
+
+    def finish_answer(self) -> None:
+        """Ask the relay to take the chat's answer as it stands, without waiting for it to look finished."""
+        with self._lock:
+            self._finish = True
+
+    def take_finish(self) -> bool:
+        """Whether "Use the answer so far" was pressed since the last call."""
+        with self._lock:
+            finish, self._finish = self._finish, False
+            return finish
 
     def pending_target(self) -> Any | None:
         """The chat the latest queued switch goes to, until the relay makes it."""

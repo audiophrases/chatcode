@@ -35,8 +35,11 @@ an images array of {name, data} JPEG previews (base64) and returns image_count. 
 methods with an error, and older CLIs ignore events they do not know, so features need no protocol bump.
 With "web_chat", chat.send types into another chat site (src/web-chat.js) and its replies come as chat_reply
 events: {"tab", "chat_path", "delivery_id", "text", "code_blocks"}, or {"tab", "chat_path", "delivery_id",
-"error"} when the site dropped the message or its tab closed. With "chat_targets" (extension 0.7+), the extension follows the chat_provider of info messages, so the
-terminal can switch chats while connected.
+"error"} when the site dropped the message or its tab closed. With "chat_targets" (extension 0.7+), the extension
+follows the chat_provider of info messages, so the terminal can switch chats while connected. With "chat_progress"
+(extension 0.8+), the chat page reports what it sees while the answer is awaited, at least every 2 seconds, as
+chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed", "preview"}. And chat.finish
+{"delivery_id"} has the page send the answer it shows now, finished or not, as the usual chat_reply event.
 """
 
 from __future__ import annotations
@@ -412,7 +415,8 @@ class BrowserBridge:
             if msg.get("event") == "element_picked":
                 self.last_picked = data
                 self._events.put(BridgeEvent("element_picked", data))
-            elif (self.chat_provider, msg.get("event")) in (("gemini", "neon_reply"), ("web", "chat_reply")):
+            elif (self.chat_provider, msg.get("event")) in (("gemini", "neon_reply"), ("web", "chat_reply"),
+                                                             ("web", "chat_progress")):
                 self._events.put(BridgeEvent(msg["event"], data))
 
     def _resolve(self, msg: dict[str, Any]) -> None:

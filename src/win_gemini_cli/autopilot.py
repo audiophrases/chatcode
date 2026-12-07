@@ -16,6 +16,11 @@ from .chat_targets import BUILT_IN, ChatTarget
 
 NEON_FEATURE = "neon"
 WEB_CHAT_FEATURE = "web_chat"
+# Extension 0.8+: chat pages report what they see while the answer is awaited (chat_progress events), and
+# chat.finish takes the answer shown so far.
+PROGRESS_FEATURE = "chat_progress"
+# A watch that has said nothing for this long has stopped: chat pages report every 2 seconds.
+PROGRESS_SILENCE_SEC = 10.0
 IMAGE_FEATURE = "neon_images"
 MAX_IMAGE_BATCH_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_AUTO_TURNS = 30
@@ -84,6 +89,10 @@ class ChatAutopilot:
                       else ChatTarget("custom", "the chat tab", provider, chat_url, dict(selectors or {})))
         self.target = target
         self.pending_delivery: str | None = None
+        self.sent_at = 0.0  # time.monotonic() of the delivery awaiting its answer
+        # What the chat page last reported about the answer it awaits, and when (time.monotonic()).
+        self.progress: dict[str, Any] | None = None
+        self.progress_at = 0.0
         self.enabled = enabled and target.provider != "clipboard"
         self.max_auto_turns = max_auto_turns
         self.auto_turns = 0  # messages sent in a row without the user stepping in
@@ -222,7 +231,45 @@ class ChatAutopilot:
             self.tab_id, self.tab_title, self.chat_path = receipt.tab_id, receipt.title, receipt.chat_path or None
             if self.provider == "web":
                 self.pending_delivery = params["delivery_id"]
+                self.sent_at = time.monotonic()
         return receipt
+
+    def note_progress(self, data: dict[str, Any]) -> None:
+        """Keep what the chat page reports while it waits for the answer to this terminal's message."""
+        if self.accepts_reply(data):
+            self.progress, self.progress_at = dict(data), time.monotonic()
+
+    def waiting(self) -> dict[str, Any] | None:
+        """The answer this terminal waits for, as the chat page last described it, or None when nothing is awaited.
+
+        Returns {"seconds": time since the message was sent, "report": the page's last report or None,
+        "silent": seconds since that report, "can_finish": whether the extension can take the answer so far}.
+        """
+        if self.provider != "web" or self.pending_delivery is None:
+            return None
+        now = time.monotonic()
+        report = self.progress if self.progress and self.progress.get("delivery_id") == self.pending_delivery else None
+        supported = self.bridge is not None and self.bridge.supports(PROGRESS_FEATURE)
+        return {"seconds": max(0.0, now - self.sent_at), "report": report,
+                "silent": now - (self.progress_at if report is not None else self.sent_at),
+                "can_finish": supported and self.bridge.is_connected, "reports": supported}
+
+    def finish_now(self) -> None:
+        """Have the chat page send the answer it shows now, finished or not. It comes back as a chat reply.
+
+        Raises BridgeError if it cannot, and then no longer waits for the answer.
+        """
+        delivery = self.pending_delivery
+        if self.provider != "web" or delivery is None:
+            raise BridgeError(f"{self.name} is not answering a message from chatcode.")
+        try:
+            if self.bridge is None or not self.bridge.supports(PROGRESS_FEATURE):
+                raise BridgeError("Reload the chatcode bridge extension in chrome://extensions to use the answer so far.")
+            self.bridge.request("chat.finish", {"delivery_id": delivery}, timeout=20)
+        except BridgeError:
+            if self.pending_delivery == delivery:
+                self.pending_delivery = None
+            raise
 
     def note_reply(self, data: dict[str, Any]) -> None:
         """Follow the chat a reply came from, so the answer to it goes back to the same conversation."""

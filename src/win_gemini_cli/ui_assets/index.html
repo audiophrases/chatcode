@@ -63,6 +63,8 @@
           <label id="chat-mode-pick" class="mode-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield"></use></svg><select id="chat-mode" aria-label="Approval mode"></select></label>
           <button id="chat-new" class="small-tool" title="Start a new relay chat. Text in the box becomes its first task."><svg class="icon" aria-hidden="true"><use href="/icons.svg#compose"></use></svg> <span>New chat</span></button></div>
         <div id="chat-log" aria-live="polite"></div>
+        <div id="chat-waiting" class="chat-waiting" role="status" hidden><span class="waiting-dot" aria-hidden="true"></span><span id="chat-waiting-text"></span>
+          <button id="chat-finish" class="small-tool" title="Take the answer the chat shows now, without waiting for it to look finished.">Use the answer so far</button></div>
         <form id="chat-form" class="chat-compose">
           <textarea id="chat-input" rows="2" maxlength="20000" placeholder="Ask the assistant to do something…" aria-label="Message"></textarea>
           <button type="submit" id="chat-send" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#send"></use></svg> Send</button>

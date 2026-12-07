@@ -50,6 +50,7 @@ class FakeNeonBridge:
 
     def __init__(self, fail: str | None = None, features: tuple[str, ...] = ("neon",)) -> None:
         self.fail = fail
+        self.fail_finish: str | None = None  # why chat.finish fails, as when the chat page has reloaded
         self.features = features
         self.sent: list[dict[str, Any]] = []
         self.methods: list[str] = []
@@ -65,10 +66,14 @@ class FakeNeonBridge:
         self.providers.append(provider)
 
     def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
-        assert method in ("neon.send", "chat.send"), method
+        assert method in ("neon.send", "chat.send", "chat.finish"), method
         params = dict(params or {})
         self.sent.append(params)
         self.methods.append(method)
+        if method == "chat.finish":
+            if self.fail_finish:
+                raise BridgeError(self.fail_finish)
+            return {"finishing": True}
         if self.fail:
             raise BridgeError(self.fail)
         if method == "chat.send":
@@ -349,6 +354,70 @@ def test_a_chat_site_that_drops_the_message_is_reported_and_the_message_copied(t
     # A reply that turns up afterwards no longer runs anything.
     cli._handle_chat_reply(session, {**failure, "error": None, "text": "", "code_blocks": [{"code": CALL_JSON}]})
     assert len(bridge.sent) == 1
+
+
+def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_far(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    delivery = ap.pending_delivery
+    waiting = lambda: session.chat_log.snapshot()["status"]["waiting"]
+    assert waiting() == {"text": "Waiting for ChatGPT to answer (0 s).", "can_finish": True}
+
+    report = {"provider": "web", "tab": {"id": 77, "title": "ChatGPT"}, "chat_path": "https://chatgpt.com/c/1",
+              "delivery_id": delivery, "chars": 0, "busy": True, "guessed": False, "preview": ""}
+    ap.note_progress({**report, "delivery_id": "an earlier one"})  # not this message: ignored
+    assert waiting()["text"] == "Waiting for ChatGPT to answer (0 s)."
+    ap.note_progress(report)
+    assert waiting()["text"] == "ChatGPT is working on an answer (0 s): no answer text on its page yet."
+    ap.note_progress({**report, "chars": 1234, "preview": "Here is what"})
+    assert waiting()["text"] == ('ChatGPT is answering (0 s): 1,234 characters so far, and it shows a stop button. '
+                                 'It starts: "Here is what…"')
+    ap.note_progress({**report, "chars": 12, "busy": False, "preview": "Here is what"})
+    assert waiting()["text"] == ('ChatGPT\'s answer has 12 characters (0 s). It counts as finished once it stops '
+                                 'changing for 3 seconds. It starts: "Here is what"')
+    ap.sent_at -= 75
+    ap.progress_at -= 12  # the page has not reported for 12 seconds
+    assert waiting()["text"].startswith("ChatGPT's page stopped reporting 12 s ago: it may have reloaded.")
+    ap.progress = None
+    assert waiting()["text"].startswith("Waiting for ChatGPT to answer (1 min 15 s), but its page has not reported")
+
+    # "Use the answer so far": the page sends what it shows, which arrives as the reply.
+    session.chat_log.finish_answer()
+    cli._deliver_web_messages(session)
+    assert bridge.methods[-1] == "chat.finish" and bridge.sent[-1] == {"delivery_id": delivery}
+    assert ap.pending_delivery == delivery
+    cli._handle_chat_reply(session, {**report, "chars": None, "text": "Here is what I found so far.", "code_blocks": []})
+    assert waiting() is None
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Here is what I found so far."
+    asked = len(bridge.methods)
+    session.chat_log.finish_answer()  # pressed again once the answer is in: nothing more to take
+    cli._deliver_web_messages(session)
+    assert len(bridge.methods) == asked
+
+    # The page reloaded while the next answer came: nothing watches for it there any more.
+    session.chat_log.submit("and then?")
+    cli._deliver_web_messages(session)
+    assert ap.pending_delivery and ap.pending_delivery != delivery
+    bridge.fail_finish = ("chatcode is no longer watching the ChatGPT page: it may have reloaded. "
+                          "Copy the answer from the ChatGPT window yourself.")
+    session.chat_log.finish_answer()
+    cli._deliver_web_messages(session)
+    assert ap.pending_delivery is None and waiting() is None
+    assert session.chat_log.snapshot()["entries"][-1] == {**session.chat_log.snapshot()["entries"][-1],
+                                                          "role": "notice", "text": bridge.fail_finish}
+
+
+def test_an_extension_without_progress_reports_shows_only_that_the_answer_is_awaited(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    assert session.chat_log.snapshot()["status"]["waiting"] == {
+        "text": "Waiting for ChatGPT to answer (0 s). Reload the chatcode bridge extension to see its progress.",
+        "can_finish": False}
 
 
 def test_messages_typed_before_a_switch_go_to_the_chat_they_were_typed_for(tmp_path, clipboard_spy):

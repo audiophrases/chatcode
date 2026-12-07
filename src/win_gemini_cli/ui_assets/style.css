@@ -199,6 +199,13 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .msg.notice { align-self: center; max-width: 92%; text-align: center; font-size: .78rem; color: var(--muted) }
 .chat-empty { margin: auto; text-align: center; color: var(--muted); display: grid; justify-items: center; gap: 6px; max-width: 420px; font-size: .88rem }
 .chat-empty > .icon { width: 36px; height: 36px; color: #637eb0 }.chat-empty strong { color: #20283a; font-size: .95rem }
+.chat-waiting { display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding: 8px 14px; background: #f6f8fb; font-size: .82rem; color: var(--muted) }
+.chat-waiting[hidden] { display: none }
+.chat-waiting #chat-waiting-text { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.chat-waiting button { flex-shrink: 0 }
+.waiting-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: #3bb383; animation: waiting-pulse 1.4s ease-in-out infinite }
+@keyframes waiting-pulse { 50% { opacity: .25 } }
+@media (prefers-reduced-motion: reduce) { .waiting-dot { animation: none } }
 .chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 12px 14px; background: white }
 .chat-compose textarea { min-height: 44px; max-height: 200px }
 .chat-compose button { min-height: 44px }

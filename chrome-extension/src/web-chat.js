@@ -5,6 +5,8 @@
 // - the site took the message back (signed-out ChatGPT does, with "Sign in to continue");
 // - the tab went to another conversation;
 // - no answer could be found on the page within 3 minutes, or none finished within 10.
+// While it waits it reports what it sees (wg:chat-progress). chatcode's "Use the answer so far" sets
+// __webAIChatFinish to the delivery's id (src/background.js), and the answer then on the page is reported as it is.
 //
 // Each site's selectors come from chatcode (src/win_gemini_cli/chat_targets.py), and any of them may be left out.
 // Where one is left out, or finds nothing because the site has changed its page, it works out the page as a person
@@ -258,12 +260,33 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
+    // What this watch sees while it waits, for chatcode's chat view: how much answer there is so far, and whether the
+    // site still shows that it is answering.
+    const progress = data => chrome.runtime.sendMessage({ type: 'wg:chat-progress', delivery_id: deliveryId, chat_path: location.href, ...data })
+      .catch(() => {});
+    // The code itself, without the language label and Copy button some sites put inside <pre>.
+    const codeBlocks = parts => parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
+      const code = pre.querySelector('code');
+      const lang = code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '';
+      return { lang, code: (code || pre).textContent };
+    });
+    const noAnswerHint = selectors.reply ? ` Check its reply selector: ${selectors.reply}` :
+      ' If it did answer, choose "Other website…" with its address, and set the reply selector under Page selectors.';
     // What the site says when it drops a turn, such as "Sign in to continue".
     const alerts = () => all('[role="alert"], [role="status"], [aria-live="assertive"]')
       .map(el => el.innerText.trim().split('\n')[0]).filter(Boolean).slice(0, 2).map(line => ` ${site} says: "${line.slice(0, 120)}".`).join('');
     const watch = async () => {
+      // Whether a watch still runs for this delivery, for "Use the answer so far" (src/background.js).
+      globalThis.__webAIChatWatching = deliveryId;
+      try {
+        await watchUntilAnswered();
+      } finally {
+        if (globalThis.__webAIChatWatching === deliveryId) globalThis.__webAIChatWatching = null;
+      }
+    };
+    const watchUntilAnswered = async () => {
       const deadline = Date.now() + 10 * 60_000;
-      let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0;
+      let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline) {
           await report({ error: `${site} did not finish an answer within 10 minutes.` });
@@ -287,13 +310,18 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         }
         const parts = newReplies() || [];
         const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
-        if (answer !== previous || busy()) { previous = answer; since = Date.now(); }
-        if (answer || busy()) quiet = Date.now();
+        const working = busy();
+        // "Use the answer so far" in chatcode's chat view: take what the page shows now, finished or not.
+        if (globalThis.__webAIChatFinish === deliveryId) {
+          await report(answer ? { text: answer, code_blocks: codeBlocks(parts) }
+            : { error: `Found no answer from ${site} on its page.${noAnswerHint}${alerts()}${obstacle()}` });
+          return;
+        }
+        if (answer !== previous || working) { previous = answer; since = Date.now(); }
+        if (answer || working) quiet = Date.now();
         if (!answer && Date.now() - quiet >= 3 * 60_000) {
           // Nothing on the page looks like an answer, and nothing says one is coming.
-          const hint = selectors.reply ? ` Check its reply selector: ${selectors.reply}` :
-            ' If it did answer, choose "Other website…" with its address, and set the reply selector under Page selectors.';
-          await report({ error: `Found no answer from ${site} on its page within 3 minutes.${hint}${alerts()}${obstacle()}` });
+          await report({ error: `Found no answer from ${site} on its page within 3 minutes.${noAnswerHint}${alerts()}${obstacle()}` });
           return;
         }
         if (answer && Date.now() - since >= 3000) {
@@ -305,14 +333,17 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
               `sign in to ${site} in Chrome, then start a new chat.` });
             return;
           }
-          // The code itself, without the language label and Copy button some sites put inside <pre>.
-          const code_blocks = parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
-            const code = pre.querySelector('code');
-            const lang = code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '';
-            return { lang, code: (code || pre).textContent };
-          });
-          await report({ text: answer, code_blocks });
+          await report({ text: answer, code_blocks: codeBlocks(parts) });
           return;
+        }
+        // Tell chatcode what the page shows: at once when that changes, else every 2 seconds, which also says the
+        // watch is still running.
+        const state = `${working}|${Boolean(answer)}|${guessed}`;
+        if (state !== told || Date.now() - toldAt >= 2000) {
+          told = state;
+          toldAt = Date.now();
+          progress({ chars: answer.length, busy: working, guessed: guessed && Boolean(answer),
+            preview: normalize(answer).slice(0, 100) });
         }
         await sleep(300);
       }

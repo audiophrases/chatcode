@@ -13,6 +13,7 @@ let nextWindowId = 10;
 let onMessage = null; // the worker's runtime.onMessage listener
 const onTabRemoved = []; // the worker's tabs.onRemoved listeners
 const events = []; // events the worker sent the terminal
+const watching = new Map(); // tab id -> the delivery its page watches for an answer (src/web-chat.js)
 
 function addTab(props) {
   const tab = { id: nextTabId++, windowId: nextWindowId++, status: 'complete', active: true, discarded: false,
@@ -89,7 +90,12 @@ globalThis.chrome = {
         calls.push(['deliver', target.tabId, params]);
         const tab = tabs.get(target.tabId);
         if (params.new_chat && params.submit) tab.url = `${CHATGPT}/c/assigned${tab.id}`;
+        if (params.submit) watching.set(tab.id, params.delivery_id);
         return [{ documentId: `doc${tab.id}`, result: { submitted: params.submit, chat_path: tab.url } }];
+      }
+      if (func?.name === 'finishWatch') {
+        calls.push(['finish', target.tabId, ...args]);
+        return [{ documentId: `doc${target.tabId}`, result: watching.get(target.tabId) === args[0] }];
       }
       const [command, params] = args;
       calls.push(['page', target.tabId, command, params]);
@@ -280,6 +286,42 @@ check(event?.event === 'chat_reply' && event.data.delivery_id === 'dropped' && e
   !('text' in event.data), `dropped message: ${JSON.stringify(events.slice(heard))}`);
 onMessage({ type: 'wg:chat-reply', delivery_id: 'dropped', chat_path: tabs.get(reopened).url, text: 'late' }, page);
 check(events.length === heard + 1, 'nothing more is forwarded for a delivery already answered');
+
+// While ChatGPT answers, the page tells the terminal what it sees.
+reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'slow' });
+heard = events.length;
+const progress = { type: 'wg:chat-progress', delivery_id: 'slow', chat_path: tabs.get(reopened).url, chars: 42, busy: true,
+  guessed: false, preview: 'Here is' };
+onMessage(progress, page);
+onMessage({ ...progress, delivery_id: 'dropped' }, page);
+onMessage(progress, { ...page, documentId: 'another-document' });
+event = events[heard];
+check(event?.event === 'chat_progress' && event.data.delivery_id === 'slow' && event.data.chars === 42 &&
+  event.data.busy === true && event.data.guessed === false && event.data.preview === 'Here is' && event.data.tab?.id === reopened,
+  `progress: ${JSON.stringify(events.slice(heard))}`);
+check(events.length === heard + 1, `only progress about the awaited answer is forwarded: ${JSON.stringify(events.slice(heard))}`);
+
+// "Use the answer so far": the page is asked for the answer it shows, which comes as the reply.
+mark = calls.length;
+reply = await request('chat.finish', { delivery_id: 'slow' });
+check(reply.ok && reply.result.finishing === true &&
+  since(mark).some(([api, id, delivery]) => api === 'finish' && id === reopened && delivery === 'slow'),
+  `finish: ${JSON.stringify(reply)}`);
+reply = await request('chat.finish', { delivery_id: 'dropped' });
+check(!reply.ok && /not waiting for an answer/.test(reply.error), `finish an answered delivery: ${JSON.stringify(reply)}`);
+heard = events.length;
+onMessage({ type: 'wg:chat-reply', delivery_id: 'slow', chat_path: tabs.get(reopened).url, text: 'Here is the start', code_blocks: [] }, page);
+check(events[heard]?.event === 'chat_reply' && events[heard].data.text === 'Here is the start',
+  `answer so far: ${JSON.stringify(events.slice(heard))}`);
+
+// The page reloaded while ChatGPT answered, so nothing watches for the answer there: say so, and stop waiting.
+reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'reloaded' });
+watching.delete(reopened);
+reply = await request('chat.finish', { delivery_id: 'reloaded' });
+check(!reply.ok && /no longer watching the ChatGPT page: it may have reloaded/.test(reply.error), `finish after a reload: ${JSON.stringify(reply)}`);
+heard = events.length;
+onMessage({ type: 'wg:chat-reply', delivery_id: 'reloaded', chat_path: tabs.get(reopened).url, text: 'late' }, page);
+check(events.length === heard, 'the terminal no longer waits for that answer');
 
 // The ChatGPT tab closes while it answers: the terminal stops waiting.
 reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'closing' });

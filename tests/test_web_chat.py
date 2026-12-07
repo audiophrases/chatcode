@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from win_gemini_cli.autopilot import ChatAutopilot
-from win_gemini_cli.bridge import BRIDGE_PORT_COUNT, BrowserBridge
+from win_gemini_cli.bridge import BRIDGE_PORT_COUNT, BridgeError, BrowserBridge
 from win_gemini_cli.chat_targets import custom_target
 
 SELECTORS = {"reply": ".answer", "send": "#post", "user": ".my-message"}
@@ -40,7 +40,8 @@ PLAIN_PAGE = b"""<!doctype html><div id="side"></div>
             answer.querySelector('code').textContent = '{"ok": true}';
             thread.append(answer);
         }, 400);
-        setTimeout(() => stop.remove(), 1200);
+        // "stuck": like a site whose stop button outlasts its answer.
+        if (!location.pathname.includes('stuck')) setTimeout(() => stop.remove(), 1200);
     });</script>"""
 # "turns": like Grok, each turn an element with role=article, a rich-text message box, and a send button outside
 # any form; a new chat gets its own address.
@@ -328,5 +329,47 @@ def test_a_sign_up_box_instead_of_an_answer_is_reported(tmp_path):
             assert ap.accepts_reply(reply) and "text" not in reply
             assert reply["error"] == ('127.0.0.1 asks you to sign in instead of answering ("Continue your conversation"): '
                                       'sign in to 127.0.0.1 in Chrome, then start a new chat.')
+    finally:
+        bridge.stop()
+
+
+def test_an_answer_that_never_looks_finished_can_be_taken_as_it_stands(tmp_path):
+    # The page keeps showing a stop button after its answer: the chat view shows the answer coming in, and
+    # "Use the answer so far" takes it.
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/plain/stuck"))
+            _wait_until(lambda: ap.available, 15)
+            prompt = "[USER TASK | relay] a message whose answer never looks finished"
+            ap.send(prompt, new_chat=True)
+            replies: list[dict] = []
+
+            def answer_shown() -> bool:
+                for event in bridge.poll_events():
+                    data = {**event.data, "provider": "web"}
+                    if event.kind == "chat_progress":
+                        ap.note_progress(data)
+                    elif event.kind == "chat_reply":
+                        replies.append(data)
+                report = ap.waiting()["report"]
+                return bool(report and report["chars"])
+
+            _wait_until(answer_shown, 10)
+            report = ap.waiting()["report"]
+            assert report["busy"] and report["preview"].startswith(f"Got {len(prompt)} characters."), report
+            time.sleep(4)  # long past the 3 seconds an answer needs to stand still
+            answer_shown()
+            assert not replies and ap.waiting()["silent"] < 3  # still waiting, and still hearing from the page
+
+            ap.finish_now()
+            _wait_until(lambda: answer_shown() or replies, 10)
+            (reply,) = replies
+            assert ap.accepts_reply(reply) and reply["text"].startswith(f"Got {len(prompt)} characters."), reply
+            assert reply["code_blocks"] == [{"lang": "json", "code": '{"ok": true}'}]
+            ap.note_reply(reply)
+            with pytest.raises(BridgeError, match="not answering"):
+                ap.finish_now()
     finally:
         bridge.stop()

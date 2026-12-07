@@ -208,6 +208,13 @@ def test_chat_approval_and_mode_endpoints(repo: Path):
                                    headers={**headers, "Origin": "https://other.test"}).status_code == 403
                 assert log.take_switch().id == "chatgpt" and log.pending_target().id == "chatgpt"
 
+                # "Use the answer so far": the relay acts on it once.
+                assert not log.take_finish()
+                assert client.post("/api/chat/finish", json={}, headers=headers).json() == {"ok": True}
+                assert client.post("/api/chat/finish", json={},
+                                   headers={**headers, "Origin": "https://other.test"}).status_code == 403
+                assert log.take_finish() and not log.take_finish()
+
                 card = log.ask(options=["yes", "no", "always"], web=True, tool="fs_write")
                 terminal_only = log.ask(options=["yes", "no"], web=False, tool="fs_write")
                 danger = log.ask(options=["no"], web=True, tool="win_powershell", high_danger=True)

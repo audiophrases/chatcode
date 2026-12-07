@@ -23,7 +23,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__, chat_targets, clipboard
-from .autopilot import DEFAULT_MAX_AUTO_TURNS, ChatAutopilot, reply_to_relay_text
+from .autopilot import DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
     DEFAULT_BRIDGE_PORT,
@@ -225,6 +225,7 @@ def _print_picked_element(picked: dict) -> None:
 def _process_bridge_events(
     bridge: Any,
     on_chat_reply: Callable[[dict[str, Any]], None] | None = None,
+    on_chat_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Surface connection changes and picks queued by the browser bridge thread; pass chat replies on."""
     if bridge is None:
@@ -234,6 +235,9 @@ def _process_bridge_events(
         if event.kind in {"neon_reply", "chat_reply"}:
             if on_chat_reply is not None:
                 on_chat_reply({**data, "provider": "web" if event.kind == "chat_reply" else "gemini"})
+        elif event.kind == "chat_progress":
+            if on_chat_progress is not None:
+                on_chat_progress({**data, "provider": "web"})
         elif event.kind == "connected":
             console.print(
                 f"[green]✓ Chrome extension connected[/green] [dim](chatcode bridge v{escape(str(data.get('extension_version')))})[/dim]"
@@ -788,7 +792,9 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
         label += " They are sent after your next terminal command."
     pending = session.chat_log.pending_target()
     target = ap.target
+    waiting = ap.waiting()
     return {"delivery": via, "label": label, "mode": session.runner.mode.value,
+            "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"]} if waiting else None,
             "modes": [[mode.value, name, note] for mode, (name, note) in _MODES.items()],
             "target": target.id, "target_name": target.name,
             "target_pending": pending.id if pending is not None else None,
@@ -825,6 +831,8 @@ def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool
 def _deliver_web_messages(session: RelaySession) -> None:
     """Send the messages typed in the web UI's chat, in order, as [t] and [b] would, and make its chat switches."""
     _announce_mode(session)
+    if session.chat_log.take_finish():
+        _use_answer_so_far(session)
     ctx = session.runner.ctx
     while True:
         target = session.chat_log.take_switch()
@@ -842,6 +850,48 @@ def _deliver_web_messages(session: RelaySession) -> None:
             else:
                 via = _deliver(session, _format_followup_task(text, ctx), "your task")
             session.chat_log.update(entry_id, state=via)
+
+
+def _use_answer_so_far(session: RelaySession) -> None:
+    """The web UI's "Use the answer so far": the chat page sends the answer it shows now, finished or not."""
+    ap = session.autopilot
+    if ap.waiting() is None:
+        return  # the answer came in meanwhile
+    try:
+        ap.finish_now()
+    except BridgeError as exc:
+        console.print(f"[yellow]{escape(str(exc))}[/yellow]")
+        session.chat_log.add("notice", str(exc))
+        return
+    console.print(f"[dim]Taking {escape(ap.name)}'s answer as it stands (Use the answer so far, in the web UI).[/dim]")
+
+
+def _waiting_text(name: str, waiting: dict[str, Any]) -> str:
+    """What the chat view says while the chat site's answer is awaited, from the page's last report."""
+    seconds = int(waiting["seconds"])
+    waited = f"{seconds // 60} min {seconds % 60:02d} s" if seconds >= 60 else f"{seconds} s"
+    report = waiting["report"]
+    if not waiting["reports"]:
+        return f"Waiting for {name} to answer ({waited}). Reload the chatcode bridge extension to see its progress."
+    if waiting["silent"] >= PROGRESS_SILENCE_SEC:
+        if report is None:
+            return (f"Waiting for {name} to answer ({waited}), but its page has not reported anything. "
+                    f"Open the {name} window from the taskbar to see what it shows.")
+        return (f"{name}'s page stopped reporting {int(waiting['silent'])} s ago: it may have reloaded. "
+                f"Open the {name} window from the taskbar to see what it shows.")
+    if report is None:
+        return f"Waiting for {name} to answer ({waited})."
+    chars = int(report.get("chars") or 0)
+    if not chars:
+        if report.get("busy"):
+            return f"{name} is working on an answer ({waited}): no answer text on its page yet."
+        return f"No answer from {name} on its page yet ({waited})."
+    shown = str(report.get("preview") or "")
+    found = f' It starts: "{shown}{"…" if chars > len(shown) else ""}"' if shown else ""
+    if report.get("busy"):
+        return f"{name} is answering ({waited}): {chars:,} characters so far, and it shows a stop button.{found}"
+    return (f"{name}'s answer has {chars:,} characters ({waited}). It counts as finished once it stops changing for "
+            f"3 seconds.{found}")
 
 
 def _read_multiline_from_stdin() -> str:
@@ -1355,12 +1405,14 @@ def _relay_commands(session: RelaySession) -> int:
     def on_chat_reply(data: dict[str, Any]) -> None:
         _handle_chat_reply(session, data)
 
+    on_chat_progress = session.autopilot.note_progress
+
     _print_shortcuts(auto_watch)
     if auto_watch:
         console.print(r"[dim]Listening to Windows clipboard changes (Ctrl+C or \[q] to quit)...[/dim]")
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress)
                 _deliver_web_messages(session)
                 new_text = session.relay_state.poll_new_text()
                 if new_text is not None:
@@ -1379,7 +1431,7 @@ def _relay_commands(session: RelaySession) -> int:
     else:
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress)
                 _deliver_web_messages(session)
                 cmd = input("relay [p/m/t/b/r/i/e/g/a/c/s/w/h/q]> ").strip().lower()
                 if not cmd:
