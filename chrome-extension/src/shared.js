@@ -28,11 +28,12 @@ export const MSG = {
   pickCancelled: 'wg:pick-cancelled', // content script -> SW
   neonReply: 'wg:neon-reply',     // Gemini content script (src/neon.js) -> SW: a finished relay reply
   wake: 'wg:wake',                // Gemini content script -> SW: the user is back on Gemini, reconnect now
-  tick: 'wg:tick',                // Gemini content script -> SW: answer after `ms`, a clock for hidden tabs
+  tick: 'wg:tick',                // chat page script -> SW: answer after `ms`, a clock for hidden tabs
 };
 
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.
-export const FEATURES = ['neon', 'neon_images', 'web_chat'];
+// chat_targets: the extension follows the chat a terminal picks in its web UI (info messages carry chat_provider).
+export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets'];
 
 export function errorMessage(err) {
   return (err && err.message) || String(err);

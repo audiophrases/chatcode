@@ -1,6 +1,6 @@
 [project]
 name = "win-gemini-cli"
-version = "0.6.0"
+version = "0.7.0"
 description = "Use local Windows tools from a web chat through the clipboard or Chrome."
 authors = [
     { name = "audiophrases", email = "emonfor3@xtec.cat" }

@@ -142,6 +142,15 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .mode-pick select:focus-visible { outline: 2px solid #5b85ea; outline-offset: 2px }
 .mode-pick.auto { border-color: #e2b45c; background: #fff7e6; color: #7a5200 }
 .mode-pick.auto .icon { color: #b07a10 }
+.target-pick select { max-width: 190px }
+.target-pick.pending { border-style: dashed; color: var(--muted) }
+.site-form { display: grid; gap: 8px }
+.site-form > label { font-size: .85rem; font-weight: 600 }
+.site-form .field { height: 34px; width: 100%; font-family: var(--mono); font-size: .8rem }
+.site-selectors { margin: 4px 0 6px; font-size: .85rem }
+.site-selectors summary { cursor: pointer; color: var(--muted); width: fit-content }
+.site-selectors p { margin: 6px 0 8px; font-size: .82rem }
+.site-selectors label { display: grid; gap: 3px; margin-bottom: 7px; font-size: .8rem; color: #3d4b63 }
 .nav-count.attention { background: #e2a73a; color: #2b1d00; font-weight: 700 }
 #chat-log { flex: 1; overflow: auto; padding: 20px clamp(14px,2.5vw,32px); display: flex; flex-direction: column; gap: 14px; background: #fbfcfe }
 .msg { max-width: min(780px, 88%); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; line-height: 1.5 }
@@ -197,4 +206,4 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 @media (min-width: 1650px) { .page { padding-top: 42px }.panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
 @media (max-width: 1060px) { body { grid-template-columns: 166px 1fr }.rail { padding: 0 9px }.page { padding: 23px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px } }
 @media (max-width: 800px) { body { display: block }.rail { min-height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px }.brand { height: 52px;font-size: 1rem }.nav-group { margin: 0 }.rail-label,.rail-bottom,.nav-count { display: none }nav { display: flex }.rail button { min-height: 32px;font-size: .8rem }.rail .active { box-shadow: none }.topbar { height: 44px }.panes { height: max(450px,calc(100vh - 340px)) }.nav-count.attention { display: inline-block } }
-@media (max-width: 620px) { .actions { flex-shrink: 1; justify-content: flex-start }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page-heading { flex-wrap: wrap;gap: 12px }.page { padding: 17px 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }#chat-view { height: calc(100vh - 230px); min-height: 420px }.chat-delivery { display: none }.mode-pick { margin-left: auto }.mode-pick select { max-width: 150px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
+@media (max-width: 620px) { .actions { flex-shrink: 1; justify-content: flex-start }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page-heading { flex-wrap: wrap;gap: 12px }.page { padding: 17px 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }#chat-view { height: calc(100vh - 230px); min-height: 420px }.chat-delivery { display: none }.mode-pick { margin-left: auto }.mode-pick select { max-width: 150px }.target-pick + .mode-pick { margin-left: 6px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }

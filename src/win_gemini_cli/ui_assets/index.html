@@ -59,6 +59,7 @@
       <section id="chat-view" class="panel" aria-label="Chat" hidden>
         <div class="panel-title"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg></span><h2>Relay chat</h2>
           <span id="chat-delivery" class="chat-delivery"></span>
+          <label id="chat-target-pick" class="mode-pick target-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"></use></svg><select id="chat-target" aria-label="Chat to type into"></select></label>
           <label id="chat-mode-pick" class="mode-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield"></use></svg><select id="chat-mode" aria-label="Approval mode"></select></label>
           <button id="chat-new" class="small-tool" title="Start a new relay chat. Text in the box becomes its first task."><svg class="icon" aria-hidden="true"><use href="/icons.svg#compose"></use></svg> <span>New chat</span></button></div>
         <div id="chat-log" aria-live="polite"></div>
@@ -78,6 +79,20 @@
       <div id="branch-list" class="branch-list"></div>
       <form id="branch-form" class="inline-form"><input id="branch-name" class="field" placeholder="New branch name" aria-label="New branch name" autocomplete="off" spellcheck="false"><button type="submit" id="branch-create" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#plus"></use></svg> Create</button></form></section>
     <section id="discard-panel" hidden><span class="dialog-icon danger"><svg class="icon" aria-hidden="true"><use href="/icons.svg#undo"></use></svg></span><h2 id="discard-title">Discard changes</h2><p id="discard-detail"></p><button id="discard-submit" class="danger"><svg class="icon" aria-hidden="true"><use href="/icons.svg#undo"></use></svg> <span id="discard-label">Discard changes</span></button></section>
+    <section id="site-panel" hidden><span class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"></use></svg></span><h2>Other chat website</h2><p>chatcode opens this address in a minimized Chrome window, types each message there and reads the replies. Sign in to the site in Chrome first if it needs it.</p>
+      <form id="site-form" class="site-form">
+        <label for="site-url">Chat address</label>
+        <input id="site-url" class="field" type="url" placeholder="https://chat.example.com/" autocomplete="off" spellcheck="false" required>
+        <details id="site-selectors" class="site-selectors"><summary>Page selectors (optional)</summary>
+          <p>chatcode works out most chat pages by itself. If it types in the wrong place or misses the answers, give CSS selectors for the parts it gets wrong, and leave the rest empty.</p>
+          <label>Message box<input class="field" data-selector="composer" placeholder="textarea, [contenteditable=&quot;true&quot;]" autocomplete="off" spellcheck="false"></label>
+          <label>Send button<input class="field" data-selector="send" placeholder="button[type=&quot;submit&quot;]" autocomplete="off" spellcheck="false"></label>
+          <label>Assistant reply<input class="field" data-selector="reply" placeholder="[data-message-author-role=&quot;assistant&quot;]" autocomplete="off" spellcheck="false"></label>
+          <label>Your message<input class="field" data-selector="user" placeholder="[data-message-author-role=&quot;user&quot;]" autocomplete="off" spellcheck="false"></label>
+          <label>Still answering<input class="field" data-selector="busy" placeholder="button[aria-label^=&quot;Stop&quot;]" autocomplete="off" spellcheck="false"></label>
+        </details>
+        <button type="submit" id="site-submit" class="primary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"></use></svg> Use this chat</button>
+      </form></section>
     <section id="help-panel" hidden><span class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg></span><h2>Keyboard shortcuts</h2>
       <dl><dt>Refresh workspace</dt><dd><kbd>R</kbd></dd><dt>Filter files or history</dt><dd><kbd>/</kbd></dd><dt>Switch or create a branch</dt><dd><kbd>B</kbd></dd><dt>Commit staged changes</dt><dd><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd></dd><dt>Send a chat message</dt><dd><kbd>Enter</kbd></dd><dt>New line in a chat message</dt><dd><kbd>Shift</kbd> + <kbd>Enter</kbd></dd><dt>Close dialog</dt><dd><kbd>Esc</kbd></dd></dl></section>
     <p id="dialog-error" role="alert" hidden></p>

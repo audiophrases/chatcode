@@ -1,21 +1,75 @@
 // Chrome serializes this function into the chosen tab's isolated world. Keep its helpers local.
-export async function deliverToChat({ url, text, selectors, submit, new_chat: newChat, delivery_id: deliveryId }) {
+//
+// It types `text` into a chat site's message box, sends it, and reports the reply to this message only (not
+// history, not other conversations) as wg:chat-reply. Or it reports why no reply is coming:
+// - the site took the message back (signed-out ChatGPT does, with "Sign in to continue");
+// - the tab went to another conversation;
+// - no answer could be found on the page within 3 minutes, or none finished within 10.
+//
+// Each site's selectors come from chatcode (src/win_gemini_cli/chat_targets.py), and any of them may be left out.
+// Without them it works out the page as a person would:
+// - the message box is the one text box on the page;
+// - the send button is the submit or "Send" button next to it, or else Enter sends;
+// - your message is where the page shows its opening words;
+// - the answer is the rendered markdown (or the conversation turn) that comes after your message.
+// The chat usually sits in a minimized window: src/neon-page.js keeps the page going there, and waits here
+// use the service worker's clock, as in src/neon.js.
+export async function deliverToChat({ url, text, selectors, submit, new_chat: newChat, delivery_id: deliveryId, site }) {
+  site = site || location.host;
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
+  // Why the page may not be taking the message: a dialog over it, or a sign-in page.
+  const obstacle = () => {
+    const dialog = all('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+      .find(el => el.innerText.trim());
+    if (dialog) {
+      const lines = dialog.innerText.split('\n').map(line => line.trim()).filter(Boolean);
+      const title = (lines.find(line => line.split(/\s+/).length >= 3) || lines[0] || '').slice(0, 80);
+      return ` ${site} shows a dialog ("${title}"): answer it in the ${site} window (it is minimized), then send again.`;
+    }
+    if (/log-?in|sign-?in|auth/i.test(location.pathname)) {
+      return ` ${site} shows a sign-in page: sign in in the ${site} window (it is minimized), then start a new chat.`;
+    }
+    return '';
+  };
+  const fail = message => { throw new Error(message + obstacle()); };
   try {
     const start = location.href;
-    if (start !== url) throw new Error('The selected tab changed URL before delivery.');
-    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
-    const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
+    if (start !== url) throw new Error(`The ${site} tab changed address before the message was typed.`);
+    // Chrome holds back a hidden tab's timers: wake on the service worker's clock instead, and let the page catch
+    // up on the frames and timers it was owed (src/neon-page.js).
+    const sleep = ms => new Promise(resolve => {
+      if (!document.hidden) return setTimeout(resolve, ms);
+      const fallback = setTimeout(resolve, ms);
+      try {
+        chrome.runtime.sendMessage({ type: 'wg:tick', ms }).then(() => {
+          clearTimeout(fallback);
+          document.dispatchEvent(new CustomEvent('wg-run-frames'));
+          resolve();
+        }, () => {});
+      } catch {
+        // the extension was reloaded: the timer still ends the wait
+      }
+    });
     const editorSelector = selectors.composer || 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"]';
-    const replySelector = selectors.reply || '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid="assistant-message"]';
-    const busySelector = selectors.busy || 'button[aria-label^="stop" i], [data-testid="stop-button"], [aria-busy="true"]';
-    const userSelector = selectors.user || '[data-message-author-role="user"], [data-role="user"], [data-testid="user-message"]';
-    const sendSelector = selectors.send || 'button[type="submit"], button[aria-label^="send" i], button[data-testid="send-button"]';
+    const replySelector = selectors.reply || '[data-message-author-role="assistant"], [data-message-role="assistant"], [data-role="assistant"], [data-testid="assistant-message"]';
+    const busySelector = selectors.busy || 'button[aria-label^="stop" i], [data-testid^="stop" i], [aria-busy="true"]';
+    const userSelector = selectors.user || '[data-message-author-role="user"], [data-message-role="user"], [data-role="user"], [data-testid="user-message"]';
+    const sendSelector = selectors.send || 'button[type="submit"], button[aria-label^="send" i], button[data-testid="send-button"], [role="button"][aria-label^="send" i]';
+    // Where an answer usually is when the site does not mark it: rendered markdown, else a conversation turn
+    // (else, below, whatever follows your message's turn).
+    const guessedReplies = ['[class*="markdown" i], [class*="prose" i]', 'article, [role="article"]'];
     const normalize = s => s.replace(/\s+/gu, ' ').trim();
+    const canonical = s => s.normalize('NFC').replace(/[\s\p{Cf}]+/gu, '');
+    // Text as a page may show it: rendered markdown drops the #, *, _ and backticks.
+    const loose = s => canonical(s).replace(/[#*_`>~|\\-]/g, '');
     const textOf = el => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : el.innerText;
     const busy = () => all(busySelector).length > 0;
-    // Validate all selectors before modifying a draft.
-    for (const selector of [editorSelector, replySelector, sendSelector, busySelector, userSelector]) document.querySelector(selector);
+    // Check every selector before touching the draft: a typo fails here, with nothing typed.
+    for (const [name, selector] of [['message box', editorSelector], ['reply', replySelector], ['send button', sendSelector],
+      ['busy', busySelector], ['your message', userSelector]]) {
+      try { document.querySelector(selector); } catch { throw new Error(`The ${name} selector for ${site} is not valid CSS: ${selector}`); }
+    }
     async function waitFor(check, ms) {
       const deadline = Date.now() + ms;
       do { const value = check(); if (value) return value; await sleep(100); } while (Date.now() < deadline);
@@ -24,70 +78,220 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     const getEditor = () => {
       const editors = all(editorSelector).filter(el => !el.disabled && !el.readOnly &&
         (el.isContentEditable || el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement));
-      if (editors.length > 1) throw new Error('Multiple editors matched. Set --composer-selector.');
+      if (editors.length > 1) throw new Error(`More than one message box matched on ${site}. Set the message box selector.`);
       return editors[0];
     };
     const editor = await waitFor(getEditor, 8000);
-    if (!editor || location.href !== start) throw new Error('Chat editor unavailable. Check the URL and --composer-selector.');
-    const before = textOf(editor);
+    if (!editor || location.href !== start) fail(`No message box found on ${site}.`);
+    // An empty message box may still hold blank lines (a rich-text editor's empty paragraph): replace those.
+    const before = textOf(editor).trim() ? textOf(editor) : '';
     if (submit && (before.trim() || busy() || [...(editor.closest('form')?.querySelectorAll('input[type=file]') || [])].some(el => el.files.length))) {
-      throw new Error('The chat is generating or already has a draft. Check it before continuing.');
+      throw new Error(`${site} is still answering, or its message box already has a draft. Check it, then send again.`);
     }
+
+    // Your message on the page. Long messages may show collapsed, and some sites label them ("You said:"), so
+    // their opening identifies them.
+    const opening = loose(text).slice(0, 60);
+    const firstLine = loose(text.split('\n').find(line => line.trim()) || '').slice(0, 24);
+    const matchesPrompt = el => loose(el.innerText).includes(opening);
+    // Without the site's own marking: each place the page shows the message's first line, widened to the
+    // element that holds its opening. The message box and the copy some sites keep beside it to size it do not
+    // count, nor does navigation. (Hidden-from-screen-readers does not mean hidden: a modal dialog, such as a
+    // cookie notice, marks the whole page behind it aria-hidden.)
+    const composer = editor.closest('form') || editor.parentElement || editor;
+    const shownCopies = () => {
+      if (!firstLine) return [];
+      const found = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.data.length < firstLine.length || !loose(node.data).includes(firstLine)) continue;
+        let el = node.parentElement;
+        if (!el || composer.contains(el) || el.closest('nav, aside, [role="navigation"], [contenteditable="true"], textarea, script, style') ||
+          !visible(el)) continue;
+        for (let up = 0; el && el !== document.body && !matchesPrompt(el) && up < 8; up++) el = el.parentElement;
+        if (el && el !== document.body && matchesPrompt(el) && !el.contains(editor)) found.push(el);
+      }
+      return found.filter(el => !found.some(other => other !== el && el.contains(other)));
+    };
     const oldReplies = all(replySelector).length, oldUsers = all(userSelector).length;
+    const oldCopies = selectors.user ? 0 : shownCopies().length;
+    // A page may show the message twice, as in a list of chats titled by their first message: the copy in the
+    // conversation is the one closest to the message box.
+    const depth = el => { let d = 0; for (let a = el; a; a = a.parentElement) d++; return d; };
+    const nearEditor = el => { let a = el; while (a && !a.contains(editor)) a = a.parentElement; return a ? depth(a) : 0; };
+    // This message as the page shows it, once sent: the site's marking for your messages, or else its text.
+    // One look at the page serves every check made at the same moment.
+    let seen = null, seenAt = 0;
+    const userTurns = () => {
+      if (seen && Date.now() - seenAt < 50) return seen;
+      seenAt = Date.now();
+      const marked = all(userSelector).slice(oldUsers);
+      if (marked.length || selectors.user) return seen = marked;
+      const copies = shownCopies().slice(oldCopies);
+      return seen = copies.length ? [copies.reduce((best, el) => nearEditor(el) >= nearEditor(best) ? el : best)] : [];
+    };
+
     const value = before ? before + '\n\n' + text : text;
     editor.focus();
     if (editor.isContentEditable) {
       const range = document.createRange();
-      range.selectNodeContents(editor); range.collapse(false);
+      range.selectNodeContents(editor);
+      if (before) range.collapse(false);
       const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
       document.execCommand('insertText', false, (before ? '\n\n' : '') + text);
     } else {
-      const proto = editor instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(editor, value);
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      try { editor.setSelectionRange(before.length, editor.value.length); } catch { /* a box without a caret */ }
+      if (!document.execCommand('insertText', false, (before ? '\n\n' : '') + text) || textOf(editor) !== value) {
+        // A text box that ignores insertText takes the value directly, as typing would leave it.
+        const proto = editor instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(editor, value);
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     }
     const ownsDraft = () => location.href === start && getEditor() === editor && normalize(textOf(editor)) === normalize(value);
-    if (!ownsDraft()) throw new Error('The editor did not accept the complete draft.');
+    if (!ownsDraft()) fail(`${site}'s message box did not take the whole message.`);
     if (!submit) return { submitted: false, chat_path: start };
-    const button = await waitFor(() => {
-      const buttons = all(sendSelector, selectors.send ? document : editor.closest('form') || document);
-      if (buttons.length > 1) throw new Error('Multiple send buttons matched. Set --send-selector.');
+    // Some sites take a moment to notice the draft: a send pressed at once may send nothing (Grok, Dec 2026).
+    await sleep(500);
+
+    // The send button: the one given, else a submit or "Send" button around the message box.
+    const sendScope = () => {
+      if (selectors.send) return document;
+      const form = editor.closest('form');
+      if (form) return form;
+      let el = editor;
+      for (let up = 0; up < 6 && el.parentElement; up++) {
+        el = el.parentElement;
+        if (all(sendSelector, el).length) return el;
+      }
+      return el;
+    };
+    const waitedFrom = Date.now();
+    const send = await waitFor(() => {
+      const buttons = all(sendSelector, sendScope());
+      if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
+      // No send button at all: most chats send on Enter.
+      if (!buttons.length && !selectors.send && Date.now() - waitedFrom >= 1000) return 'enter';
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
     }, 4000);
-    if (!button || !ownsDraft() || busy()) throw new Error('Could not confirm the send button and draft. Check --send-selector.');
-    const expected = normalize(text);
-    const recentUsers = () => all(userSelector).slice(oldUsers);
-    const matchesPrompt = user => normalize(user.innerText) === expected;
+    if (!send || !ownsDraft() || busy()) fail(`Could not find ${site}'s send button for the message.`);
+    // A guessed answer is new: a footer that was already there is not one.
+    const earlier = new WeakSet(selectors.reply ? [] : document.body.querySelectorAll('*'));
+    // Only watch the reply to this submission. History and unrelated conversations stay in the tab.
+    globalThis.__webAIChatDelivery = deliveryId;
+    if (send === 'enter') {
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        editor.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+    } else {
+      send.click();
+    }
+
     let conversationUrl = start;
     const sameTurn = () => {
-      const users = recentUsers();
+      const users = userTurns();
       if (users.length > 1 || (users.length && !matchesPrompt(users[0]))) return false;
       if (location.href === conversationUrl) return true;
-      // Some apps assign the conversation URL only after the first prompt appears.
+      // A new chat gets its own address once its first message is in.
       if (!newChat || conversationUrl !== start || location.origin !== new URL(start).origin || users.length !== 1) return false;
       conversationUrl = location.href;
       return true;
     };
-    const newReply = () => {
-      const replies = all(replySelector);
-      return replies.length === oldReplies + 1 ? replies.at(-1) : null;
+    const follows = (first, el) => first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !first.contains(el) && !el.contains(first);
+    const outermost = list => list.filter(el => !list.some(other => other !== el && other.contains(el)));
+    const answerLike = el => !earlier.has(el) && visible(el) && el.innerText.trim() && !el.contains(editor) && !matchesPrompt(el);
+    // A message's own caption, shown with it before any answer: "just now", "10:31 PM", "Edited", "Copy".
+    const caption = el => /^(\d{1,2}:\d{2}(\s?[ap]\.?m\.?)?|just now|now|edited|today|yesterday|\d+\s?(s|sec|m|min|h|hr|d)s?( ago)?|copy|edit|retry)$/i
+      .test(el.innerText.trim());
+    // The last guess: the new elements right after your message's turn, with the turn's own tag (an <li> after an
+    // <li>). Going up from the message, the first level with them is the turn.
+    const turnAfter = user => {
+      for (let turn = user, up = 0; turn.parentElement && up < 12; turn = turn.parentElement, up++) {
+        const next = [];
+        for (let el = turn.nextElementSibling; el && !el.contains(editor); el = el.nextElementSibling) {
+          if (el.tagName === turn.tagName && answerLike(el) && !caption(el)) next.push(el);
+        }
+        if (next.length) return next;
+        if (turn.parentElement.contains(editor)) break;
+      }
+      return [];
     };
-    // Only watch the reply to this submission. History and unrelated conversations stay in the tab.
-    globalThis.__webAIChatDelivery = deliveryId;
-    button.click();
-    const accepted = await waitFor(() => sameTurn() && (recentUsers().some(matchesPrompt) || busy() || newReply()), 8000);
-    if (!accepted) throw new Error('Submission was not confirmed. Inspect the chat before pasting again.');
+    // This message's answer: every reply below it (a turn may have several parts).
+    const newReplies = () => {
+      const user = userTurns().at(-1);
+      let replies = user ? all(replySelector).filter(el => follows(user, el)) : all(replySelector).slice(oldReplies);
+      if (!replies.length && user && !selectors.reply) {
+        for (const guess of guessedReplies) {
+          replies = outermost(all(guess).filter(el => follows(user, el) && answerLike(el) &&
+            !el.closest('nav, aside, [role="navigation"]')));
+          if (replies.length) break;
+        }
+        if (!replies.length) replies = turnAfter(user);
+      }
+      return replies.length ? replies : null;
+    };
+    const accepted = await waitFor(() => sameTurn() && (userTurns().some(matchesPrompt) || busy() || newReplies()), 8000);
+    if (!accepted) {
+      fail(send === 'enter'
+        ? `${site} did not show the message as sent: no send button was found, and Enter did not send it. Set the send button selector, or check the chat.`
+        : `${site} did not show the message as sent. Check the chat before sending it again.`);
+    }
+    // The answer ({ text, code_blocks }), or why none is coming ({ error }).
+    const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
+    // What the site says when it drops a turn, such as "Sign in to continue".
+    const alerts = () => all('[role="alert"], [role="status"], [aria-live="assertive"]')
+      .map(el => el.innerText.trim().split('\n')[0]).filter(Boolean).slice(0, 2).map(line => ` ${site} says: "${line.slice(0, 120)}".`).join('');
     const watch = async () => {
       const deadline = Date.now() + 10 * 60_000;
-      let previous = '', since = Date.now();
-      while (Date.now() < deadline && globalThis.__webAIChatDelivery === deliveryId && sameTurn()) {
-        const el = newReply();
-        const answer = el?.innerText.trim() || '';
+      let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0;
+      while (globalThis.__webAIChatDelivery === deliveryId) {
+        if (Date.now() > deadline) {
+          await report({ error: `${site} did not finish an answer within 10 minutes.` });
+          return;
+        }
+        if (!sameTurn()) {
+          await report({ error: `${site} left the conversation before it answered.${alerts()}${obstacle()}` });
+          return;
+        }
+        // A site that refuses a message takes it back out of the conversation, often into the message box again.
+        // Pages re-render while they settle, so only a turn gone for 3 seconds counts.
+        if (userTurns().length) {
+          shown = true;
+          gone = 0;
+        } else if (shown && !newReplies()) {
+          gone ||= Date.now();
+          if (Date.now() - gone >= 3000) {
+            await report({ error: `${site} took the message back without answering.${alerts()}${obstacle()}` });
+            return;
+          }
+        }
+        const parts = newReplies() || [];
+        const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
         if (answer !== previous || busy()) { previous = answer; since = Date.now(); }
+        if (answer || busy()) quiet = Date.now();
+        if (!answer && Date.now() - quiet >= 3 * 60_000) {
+          // Nothing on the page looks like an answer, and nothing says one is coming.
+          const hint = selectors.reply ? ` Check its reply selector: ${selectors.reply}` :
+            ' If it did answer, choose "Other website…" with its address, and set the reply selector under Page selectors.';
+          await report({ error: `Found no answer from ${site} on its page within 3 minutes.${hint}${alerts()}${obstacle()}` });
+          return;
+        }
         if (answer && Date.now() - since >= 3000) {
-          const code_blocks = [...el.querySelectorAll('pre')].map(pre => ({ code: pre.textContent }));
-          await chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId,
-            chat_path: location.href, text: answer, code_blocks });
+          // Guessing from the page, a site's "Sign up to continue" box looks like an answer: it has the buttons.
+          const wall = !selectors.reply && parts.some(el => [...el.querySelectorAll('a, button, [role="button"]')]
+            .some(button => /^(sign|log) ?(in|up)\b/i.test(button.innerText.trim())));
+          if (wall) {
+            await report({ error: `${site} asks you to sign in instead of answering ("${answer.split('\n')[0].slice(0, 80)}"): ` +
+              `sign in to ${site} in Chrome, then start a new chat.` });
+            return;
+          }
+          // The code itself, without the language label and Copy button some sites put inside <pre>.
+          const code_blocks = parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
+            const code = pre.querySelector('code');
+            const lang = code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '';
+            return { lang, code: (code || pre).textContent };
+          });
+          await report({ text: answer, code_blocks });
           return;
         }
         await sleep(300);

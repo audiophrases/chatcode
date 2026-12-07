@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 const state = { repo: null, view: "tree", sourceView: "tree", selected: null, busy: false, pendingFiles: [], push: null, discard: null };
-const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false };
+const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false, targetBusy: false };
 const pageTitle = document.title;
 let diffRequest = 0, refreshRequest = 0;
 let diffLayout = "unified", currentPatch = "";
@@ -91,6 +91,8 @@ function controls() {
   $("chat-new").disabled = !chat.available || chat.sending;
   $("chat-input").disabled = !chat.available;
   $("chat-mode").disabled = !chat.available || chat.modeBusy;
+  $("chat-target").disabled = !chat.available || chat.targetBusy;
+  $("site-submit").disabled = chat.targetBusy;
 }
 
 function rowButton(name, title, className, onclick) {
@@ -323,7 +325,7 @@ function switchView(view) {
   if (view === "chat") { renderChat(true); pollChat(); $("chat-input").focus(); }
 }
 function showPanel(name) {
-  for (const id of ["upload", "push", "help", "branch", "discard"]) $(id + "-panel").hidden = id !== name;
+  for (const id of ["upload", "push", "help", "branch", "discard", "site"]) $(id + "-panel").hidden = id !== name;
   $("dialog-error").hidden = true;
   if (!$("dialog").open) $("dialog").showModal();
 }
@@ -530,7 +532,47 @@ function renderChat(changed = []) {
   badge.hidden = !chat.waiting && !unread;
   document.title = (chat.waiting ? "Approval needed · " : "") + pageTitle;
   renderMode(status);
+  renderTarget(status);
   controls();
+}
+
+// The chat picker: the chat messages go to, or the one the terminal is about to switch to.
+function renderTarget(status) {
+  const pick = $("chat-target-pick"), select = $("chat-target"), targets = status.targets || [];
+  const current = status.target_pending || status.target;
+  // A website picked before keeps its own entry; "Other website…" picks a new one.
+  const custom = status.target === "custom" && !status.target_pending ? [["custom-current", status.target_name, status.custom?.url || ""]] : [];
+  const options = [...targets.slice(0, 3), ...custom, ...targets.slice(3)];
+  const key = JSON.stringify(options);
+  if (select.dataset.options !== key) {
+    select.dataset.options = key;
+    select.replaceChildren(...options.map(([value, label, note]) => {
+      const option = node("option", "", label);
+      option.value = value; option.title = note;
+      return option;
+    }));
+  }
+  if (!chat.targetBusy && current) select.value = current === "custom" && custom.length ? "custom-current" : current;
+  const name = options.find(o => o[0] === select.value)?.[1] || "";
+  pick.classList.toggle("pending", Boolean(status.target_pending));
+  pick.title = status.target_pending ? "Switching to " + name + " once the terminal takes it…" : "Chat: " + name;
+  pick.hidden = !chat.available || !targets.length;
+}
+
+async function pickTarget(data) {
+  chat.targetBusy = true; controls(); notice();
+  try { await post("/api/chat/target", data); return true; }
+  catch (e) { if ($("dialog").open) { $("dialog-error").textContent = e.message; $("dialog-error").hidden = false; } else notice(e.message, true); return false; }
+  finally { chat.targetBusy = false; await pollChat(); }
+}
+
+function openSiteDialog() {
+  const custom = chat.status.custom || {};
+  $("site-url").value = custom.url || "";
+  for (const input of document.querySelectorAll("[data-selector]")) input.value = custom.selectors?.[input.dataset.selector] || "";
+  $("site-selectors").open = Object.values(custom.selectors || {}).some(Boolean);
+  showPanel("site");
+  $("site-url").focus();
 }
 
 function renderMode(status) {
@@ -656,6 +698,17 @@ $("chat-input").onkeydown = e => {
 $("chat-form").onsubmit = e => { e.preventDefault(); sendChat(); };
 $("chat-new").onclick = () => sendChat(true);
 $("chat-mode").onchange = setMode;
+$("chat-target").onchange = () => {
+  const value = $("chat-target").value;
+  if (value === "custom") { renderTarget(chat.status); openSiteDialog(); }  // the picker shows the current chat until one is set
+  else if (value !== "custom-current") pickTarget({target:value});
+};
+$("site-form").onsubmit = async e => {
+  e.preventDefault();
+  const selectors = {};
+  for (const input of document.querySelectorAll("[data-selector]")) if (input.value.trim()) selectors[input.dataset.selector] = input.value.trim();
+  if (await pickTarget({target:"custom", url:$("site-url").value.trim(), selectors})) $("dialog").close();
+};
 $("upload-open").onclick = () => openUpload();
 $("picker").onchange = e => setUploads(e.target.files);
 $("upload-submit").onclick = () => mutate(async () => {

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from win_gemini_cli import cli, clipboard
-from win_gemini_cli.autopilot import IMAGE_FEATURE, NEON_FEATURE, GeminiAutopilot
+from win_gemini_cli.autopilot import IMAGE_FEATURE, NEON_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot
 from win_gemini_cli.bridge import (
     BRIDGE_PORT_COUNT,
     BRIDGE_PROTOCOL,
@@ -20,6 +20,7 @@ from win_gemini_cli.bridge import (
     DEFAULT_EXTENSION_ID,
     EXTENSION_HEADER,
     PROBE_PATH,
+    TARGETS_FEATURE,
     BridgeError,
     BridgeNotConnected,
 )
@@ -64,6 +65,7 @@ class FakeBridge:
         self.connected = connected
         self.calls: list[tuple[str, dict, float]] = []
         self.last_picked: dict | None = None
+        self.provider_synced = True
 
     @property
     def is_connected(self) -> bool:
@@ -291,4 +293,7 @@ def test_js_constants_match_python():
     page = (EXT_DIR / "src" / "neon-page.js").read_text(encoding="utf-8")
     event = re.search(r"FRAMES_EVENT = '([\w-]+)'", neon).group(1)
     assert f"addEventListener('{event}'" in page
-    assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', 'web_chat']" in shared
+    # src/web-chat.js is serialized into the page by itself, so it spells out the tick message and the event too.
+    web_chat = (EXT_DIR / "src" / "web-chat.js").read_text(encoding="utf-8")
+    assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
+    assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}']" in shared

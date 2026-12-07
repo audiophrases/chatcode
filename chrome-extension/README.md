@@ -2,7 +2,7 @@
 
 Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. With several terminals running, it connects to each of them (see [Several terminals](#several-terminals)).
 
-- **Gemini autopilot:** `chatcode` types its messages (bootstrap prompt, tool results, your follow-up tasks) into the Gemini chat itself, and the extension reports each of Neon's finished replies back to it. No more copying and pasting between the terminal and Chrome.
+- **Chat autopilot:** `chatcode` types its messages (bootstrap prompt, tool results, your follow-up tasks) into the chat itself, and the extension reports each finished reply back to it. No more copying and pasting between the terminal and Chrome. The chat is Gemini unless you pick ChatGPT, Claude or another chat site in `chatcode`'s web UI.
 - **Element picking:** pick an element (toolbar popup or **Alt+Shift+P**) and press **[e]** in `chatcode` to put its details in Gemini's prompt box.
 - **Browser tools:** Neon can call `browser_tabs`, `browser_query`, `browser_inspect` and `browser_pick` like any other relay tool.
 
@@ -14,11 +14,11 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 4. Reload any Gemini tab that was already open, so it gets the extension's Gemini scripts.
 5. Optional: to inspect `file://` pages, open the extension's **Details** and enable **Allow access to file URLs**.
 
-**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version).
+**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later.
 
 ## Choose the destination
 
-`chatcode` types into Gemini by default once the extension is connected. Start `chatcode --chat-url URL` to automate another HTTP or HTTPS chat instead. The extension opens a tab at that address and returns new assistant messages for CLI submissions. Start `chatcode --no-autopilot` to relay every message through the clipboard, with the extension serving only the browser tools. The [CLI guide](../README.md#choose-a-chat) lists selector overrides and the image fallback.
+`chatcode` types into Gemini by default once the extension is connected. To use ChatGPT, Claude, Grok, DeepSeek or another chat site, pick it in the chat view of `chatcode`'s web UI; the extension follows the switch without reconnecting, and `chatcode` remembers it for its next run. Each site's chat opens in a minimized window of its own, as Gemini's does. Pick **Clipboard** there, or start `chatcode --no-autopilot`, to relay every message through the clipboard, with the extension serving only the browser tools. The [CLI guide](../README.md#choose-a-chat) covers page selectors for other sites and the image fallback.
 
 ## Use the built-in Gemini adapter
 
@@ -104,13 +104,14 @@ Each `chatcode` terminal listens on the first free port from 17337 to 17346, and
 
 - A message from a terminal goes to that terminal's chat tab. A terminal with no chat yet never gets a tab that another terminal is using.
 - Every finished relay reply goes to every terminal. Each terminal keeps only replies tagged with its session, or untagged replies from its own chat tab. The [CLI guide](../README.md#several-terminals) explains session tags.
-- `--chat-url` replies go only to the terminal whose message they answer.
+- Replies from ChatGPT, Claude and other chat sites go only to the terminal whose message they answer.
 - `browser_pick` answers the terminal that asked. A pick from the popup or **Alt+Shift+P** goes to every terminal; press **[e]** in the one you want.
 
 ## Limitations
 
 - The autopilot drives Gemini's web page the way you would, so a redesign of gemini.google.com can break it until the selectors in `src/neon.js` are updated. When that happens, messages fall back to the clipboard, and **[s]** lists the Gemini tabs with what the extension could find in each.
 - Chrome holds back hidden tabs (a minimized window, or one fully covered by the terminal). It pauses animation frames there, and after 5 minutes hidden it runs a page's timers only about once a minute and stops giving it idle time. Gemini relies on all three to send a message and finish its answer. While the relay chat is hidden and a message is being typed or answered, `src/neon.js` therefore waits on the service worker's clock, and `src/neon-page.js` runs the waiting frame and idle callbacks and the timers that are due on each tick, so the autopilot works there at normal speed. `src/neon-page.js` is loaded when a Gemini tab opens, so reload Gemini tabs that were open before the extension was installed or updated. Memory Saver doesn't unload a relay chat, and one that was unloaded earlier is reloaded before the next message.
+- ChatGPT, Claude, Grok, DeepSeek and other chat sites are typed into by `src/web-chat.js`, with whatever page selectors `chatcode` sends (`src/win_gemini_cli/chat_targets.py`). Where none are given, it works the page out: the one text box, the send button beside it or else Enter, your message by its opening words, and the answer as the new markdown or conversation turn after it. A site redesign can break either way. For those sites, `src/neon-page.js` is registered when a terminal first sends a message there and also injected into the chat already open, so hidden chats keep going. Signed-out ChatGPT may take a message back and ask you to sign in: the terminal says so, and the message goes to the clipboard.
 - A screenshot stays local until you paste it with **[i]** or approve an `image_view` request for it.
 - Chrome blocks extensions on `chrome://` pages, the Chrome Web Store and other extensions' pages. The tools say so in their error.
 - Only the top frame is inspected. Iframe contents and closed shadow roots are out of reach. Picks inside open shadow roots are supported, with a selector relative to the shadow root plus the host chain.
@@ -122,12 +123,12 @@ Before each connection attempt, the extension sends a plain `GET /probe`, which 
 
 The protocol uses one JSON object per text frame. `src/win_gemini_cli/bridge.py` has the full description; in short:
 
-- **CLI → extension:** `welcome` (with the terminal's `folder` and `session` tag), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, and (feature `neon`) `neon.send` and `neon.status`. `info {folder, session}` reports a folder change. An older extension ignores both fields and `info`.
-- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, and a `ping` every 20 s, which keeps the MV3 service worker alive.
+- **CLI → extension:** `welcome` (with the terminal's `folder`, `session` tag and `chat_provider`), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, (feature `neon`) `neon.send` and `neon.status`, and (feature `web_chat`) `chat.send`. `info {folder, session, chat_provider}` reports a folder change or a chat picked in the web UI. An older extension ignores these fields and `info`.
+- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, `event chat_reply {tab, chat_path, delivery_id, text, code_blocks}` (or `{…, error}` when the site dropped the message or its tab closed), and a `ping` every 20 s, which keeps the MV3 service worker alive.
 
 New abilities are announced in `hello.features` rather than by bumping the protocol: an older extension answers unknown methods with an error (so `chatcode` falls back to the clipboard), and an older `chatcode` ignores events it doesn't know.
 
-The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission.
+The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission. With `chat_targets` (0.7), the extension follows the `chat_provider` of `info` messages; `chatcode` asks you to reload an extension without it before typing into another chat site.
 
 The tests in `tests/test_browser_tools.py` check that the shared constants in `src/shared.js` (and those repeated in `src/neon.js`) match the Python side and that the manifest key still derives the trusted ID.
 
@@ -136,9 +137,10 @@ The tests in `tests/test_browser_tools.py` check that the shared constants in `s
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | MV3 manifest, including the pinned `key`, the Gemini content scripts and the Alt+Shift+P command. |
-| `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions and the Gemini relay (which tab, new chats, forwarding replies). |
+| `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions and the chat relay (which tab, new chats, forwarding replies). |
 | `src/neon.js` | Content script on gemini.google.com: types messages into the chat and reports finished relay replies. |
-| `src/neon-page.js` | Runs in Gemini's own page world: keeps animation-frame and idle callbacks and due timers running while the tab is hidden. |
+| `src/web-chat.js` | Injected into ChatGPT, Claude or another picked chat site: types a message and reports the reply to it, or why none came. |
+| `src/neon-page.js` | Runs in the chat page's own world (Gemini, and any other site picked): keeps animation-frame and idle callbacks and due timers running while the tab is hidden. |
 | `src/inspector.js` | Injected on demand: queries, element descriptions, redaction and the picker overlay. |
 | `src/popup.*` | Toolbar popup: status, connected terminals, Pick button, last picked element and first-port setting. |
 | `src/shared.js` | Constants shared by the service worker and the popup. |

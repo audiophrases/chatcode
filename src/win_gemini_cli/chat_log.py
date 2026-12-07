@@ -6,6 +6,9 @@ message from the browser never races a tool result for the chat tab or the clipb
 
 Tool approvals work the same way: the main thread posts an approval entry and waits, the web UI may leave an
 answer for it, and the main thread collects that answer (or the terminal's) and resolves the entry.
+
+Picking another chat in the web UI queues a switch in line with the messages, so a message typed before the switch
+still goes to the chat it was typed for, and one typed after it goes to the new chat.
 """
 
 from __future__ import annotations
@@ -26,9 +29,12 @@ class ChatLog:
         self.describe = describe
         # Set by the relay session: switches its approval mode, raising ValueError for an unknown one.
         self.set_mode: Callable[[str], None] | None = None
+        # Set by the relay session: checks the web UI's choice of chat and returns it, raising ValueError if invalid.
+        self.check_target: Callable[[Any], Any] | None = None
         self._lock = threading.Lock()
         self._entries: list[dict[str, Any]] = []
-        self._queued: deque[tuple[int, str, bool]] = deque()
+        # Messages as (entry id, text, new chat, None), and chat switches as (0, "", False, target).
+        self._queued: deque[tuple[int, str, bool, Any]] = deque()
         self._answers: dict[int, str] = {}
         self._next_id = 1
         self._rev = 0
@@ -113,14 +119,42 @@ class ChatLog:
             if len(self._queued) >= MAX_QUEUED:
                 raise ValueError("Earlier messages are still waiting for the terminal. Try again once they are sent.")
             entry_id = self._add("user", text, {"state": "queued", "new_chat": new_chat})
-            self._queued.append((entry_id, text, new_chat))
+            self._queued.append((entry_id, text, new_chat, None))
             return entry_id
 
-    def take(self, limit: int | None = None) -> list[tuple[int, str, bool]]:
-        """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat)."""
+    def change_target(self, data: Any) -> None:
+        """Queue the web UI's switch to another chat for the relay to make."""
+        if self.check_target is None:
+            raise ValueError("This session cannot change the chat.")
+        target = self.check_target(data)
         with self._lock:
-            count = len(self._queued) if limit is None else min(limit, len(self._queued))
-            return [self._queued.popleft() for _ in range(count)]
+            if len(self._queued) >= MAX_QUEUED:
+                raise ValueError("Earlier messages are still waiting for the terminal. Try again once they are sent.")
+            self._queued.append((0, "", False, target))
+
+    def take(self, limit: int | None = None) -> list[tuple[int, str, bool]]:
+        """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat).
+
+        Stops at a queued chat switch: take_switch() returns that.
+        """
+        taken = []
+        with self._lock:
+            while self._queued and self._queued[0][3] is None and (limit is None or len(taken) < limit):
+                entry_id, text, new_chat, _ = self._queued.popleft()
+                taken.append((entry_id, text, new_chat))
+        return taken
+
+    def take_switch(self) -> Any | None:
+        """The chat switch next in the queue, removed from it, if it comes before any message."""
+        with self._lock:
+            if self._queued and self._queued[0][3] is not None:
+                return self._queued.popleft()[3]
+            return None
+
+    def pending_target(self) -> Any | None:
+        """The chat the latest queued switch goes to, until the relay makes it."""
+        with self._lock:
+            return next((item[3] for item in reversed(self._queued) if item[3] is not None), None)
 
     def snapshot(self, since: int = 0) -> dict[str, Any]:
         """Entries added or changed after revision ``since``, plus the current delivery status."""

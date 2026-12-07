@@ -14,7 +14,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from rich import box
 from rich.console import Console
@@ -23,7 +22,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, clipboard
+from . import __version__, chat_targets, clipboard
 from .autopilot import DEFAULT_MAX_AUTO_TURNS, ChatAutopilot, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
@@ -34,6 +33,7 @@ from .bridge import (
     extension_origin,
 )
 from .chat_log import ChatLog
+from .chat_targets import ChatTarget
 from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolCallOutcome, ToolSpec
 from .protocol import (
     PROTOCOL_VERSION,
@@ -144,10 +144,12 @@ def _print_banner(
         body.append("off", style="yellow")
     body.append("\nChat delivery: ", style="bold")
     if autopilot.enabled:
-        body.append(autopilot.chat_url or "Gemini", style="bright_green")
-        body.append("  (clipboard while it is not connected)", style="dim")
+        body.append(autopilot.name, style="bright_green")
+        body.append("  (clipboard while it is not connected; pick another chat in the web UI)", style="dim")
     else:
         body.append("clipboard (copy and paste)", style="yellow")
+        if autopilot.provider == "clipboard":
+            body.append("  (pick a chat in the web UI to have messages typed in)", style="dim")
     console.print(Panel(body, border_style="cyan", box=box.ROUNDED))
 
 
@@ -381,10 +383,13 @@ class RelaySession:
     mode_shown: ApprovalMode | None = None
     # The other chatcode terminals on this computer, which share the clipboard and the Chrome extension.
     registry: SessionRegistry | None = None
+    # Where the chat picked in the web UI is remembered for the next run.
+    target_file: Path | None = None
 
     def __post_init__(self) -> None:
         self.chat_log.describe = lambda: _chat_status(self)
         self.chat_log.set_mode = lambda value: _set_mode(self, value)
+        self.chat_log.check_target = chat_targets.parse_target
         self.mode_shown = self.runner.mode
 
     def close_workspace(self) -> None:
@@ -436,6 +441,7 @@ def _deliver(
     """
     ap = session.autopilot
     check_draft = False
+    browser_error = ""
     if ap.active and automatic and ap.auto_turns >= ap.max_auto_turns:
         ap.enabled = False
         session.held_outbound = (text, what, images)
@@ -453,7 +459,8 @@ def _deliver(
             receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
         except BridgeError as exc:
             check_draft = True
-            console.print(f"[yellow]Could not type into the chat: {escape(str(exc))}[/yellow]")
+            browser_error = str(exc)
+            console.print(f"[yellow]Could not type into {escape(ap.name)}: {escape(browser_error)}[/yellow]")
         else:
             ap.auto_turns = ap.auto_turns + 1 if automatic else 0
             session.relay_state.remember_outbound(text)
@@ -485,6 +492,11 @@ def _deliver(
             f"[cyan]This result includes {len(images)} image preview(s). Before sending the draft, "
             r"use \[i] to copy each missing preview and paste it into the same message. \[r] restores the text.[/cyan]"
         )
+    if browser_error:
+        # The web UI's user may not be watching the terminal.
+        fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
+                    if via == "clipboard" else " Copy the message from the terminal.")
+        session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}")
     return via
 
 
@@ -530,6 +542,9 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     ap = session.autopilot
     if not ap.accepts_reply(data) or ap.is_stale(data):
         return
+    if isinstance(data.get("error"), str) and data["error"].strip():
+        _chat_did_not_answer(session, data["error"].strip())
+        return
     text = reply_to_relay_text(data)
     parsed = parse_relay_message(text)
     if not _is_for_this_terminal(session, parsed.session, "browser", from_my_chat=ap.owns_chat(data)):
@@ -544,6 +559,29 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         return
     ap.note_reply(data)
     _handle_inbound_text(text, session, source="browser")
+
+
+def _chat_did_not_answer(session: RelaySession, error: str) -> None:
+    """The extension saw the chat site drop the last message (or its tab close) instead of answering it."""
+    session.autopilot.pending_delivery = None
+    error = error[:1000]
+    console.print(f"[yellow]{escape(error)}[/yellow]")
+    text = session.relay_state.last_outbound_text
+    copied = False
+    if text:
+        try:
+            session.relay_state.publish_outbound(text)
+        except clipboard.ClipboardError as exc:
+            console.print(f"[red]Clipboard write failed: {escape(str(exc))}[/red]")
+        else:
+            copied = True
+            console.print(
+                f"[bold green]✓ Copied the message ({len(text)} chars) to the clipboard.[/bold green] "
+                r"Paste it into the chat yourself, or press \[b] to start a new chat."
+            )
+    tail = (" The message was copied to the clipboard: paste it into the chat yourself, or start a new chat or pick "
+            "another one." if copied else " Start a new chat, or pick another one.")
+    session.chat_log.add("notice", error + tail)
 
 
 def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard") -> None:
@@ -730,31 +768,80 @@ def _announce_mode(session: RelaySession) -> None:
 def _chat_status(session: RelaySession) -> dict[str, Any]:
     """How a message typed in the web UI reaches the chat, for the chat view's header."""
     ap = session.autopilot
-    if ap.active and ap.provider == "web" and ap.tab_id is None:
-        via, label = "clipboard", "No automated chat is open yet: start a new chat to open one. Until then, messages are copied to the clipboard."
-    elif ap.active:
-        target = ap.tab_title or ("Gemini" if ap.provider == "gemini" else "the chat tab")
-        via, label = "browser", f"Messages are typed into {target}."
+    via, until = "clipboard", "Until then, messages are copied to the clipboard."
+    if ap.provider == "clipboard" or ap.bridge is None:
+        label = "Messages are copied to the clipboard. Paste each one into your chat."
+    elif not session.auto_watch:
+        label = (f"Messages are copied to the clipboard: typing into {ap.name} needs chatcode's clipboard watch, "
+                 "which --manual turns off.")
+    elif not ap.enabled:
+        label = "The browser autopilot is paused, so messages are copied to the clipboard. Press G in the terminal to resume."
+    elif ap.extension_too_old:
+        label = f"Reload the chatcode bridge extension in chrome://extensions to type into {ap.name}. {until}"
+    elif not ap.available:
+        label = f"Waiting for the chatcode bridge extension to connect. {until}"
+    elif ap.provider == "web" and ap.tab_id is None:
+        label = f"No {ap.name} chat is open yet: start a new chat to open one. {until}"
     else:
-        via, label = "clipboard", "Messages are copied to the clipboard. Paste each one into your chat."
+        via, label = "browser", f"Messages are typed into {ap.tab_title or ap.name}."
     if not session.auto_watch:
         label += " They are sent after your next terminal command."
+    pending = session.chat_log.pending_target()
+    target = ap.target
     return {"delivery": via, "label": label, "mode": session.runner.mode.value,
-            "modes": [[mode.value, name, note] for mode, (name, note) in _MODES.items()]}
+            "modes": [[mode.value, name, note] for mode, (name, note) in _MODES.items()],
+            "target": target.id, "target_name": target.name,
+            "target_pending": pending.id if pending is not None else None,
+            "custom": {"url": target.url, "selectors": target.selectors} if target.id == "custom" else None,
+            "targets": [list(choice) for choice in chat_targets.CHOICES]}
+
+
+def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool = True) -> None:
+    """Switch to the chat picked in the web UI, remember it for the next run, and open a relay chat there.
+
+    The relay chat starts with the bootstrap prompt, as [b] would. ``start_chat`` is False before the first task,
+    whose bootstrap goes to the new chat anyway.
+    """
+    ap, ctx = session.autopilot, session.runner.ctx
+    if target == ap.target:
+        return
+    ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
+    if ctx.bridge is not None:
+        ctx.bridge.set_chat_provider(target.provider)
+    if session.target_file is not None:
+        chat_targets.save(session.target_file, target)
+    console.print(f"[cyan]Chat: {escape(target.name)}[/cyan] [dim](picked in the web UI)[/dim]")
+    if target.provider == "clipboard":
+        session.chat_log.add("notice", "Chat: Clipboard. Messages are copied for you to paste into your chat. "
+                                       "New chat copies the setup prompt for a new conversation.")
+        return
+    session.chat_log.add("notice", f"Chat: {target.name}.")
+    if start_chat:
+        prompt = build_bootstrap_prompt(get_all_tools(), ctx)
+        via = _deliver(session, prompt, f"the bootstrap prompt (new {target.name} chat)", new_chat=True)
+        session.chat_log.add("user", "", state=via, new_chat=True)
 
 
 def _deliver_web_messages(session: RelaySession) -> None:
-    """Send the messages typed in the web UI's chat, in order, as [t] and [b] would."""
+    """Send the messages typed in the web UI's chat, in order, as [t] and [b] would, and make its chat switches."""
     _announce_mode(session)
     ctx = session.runner.ctx
-    for entry_id, text, new_chat in session.chat_log.take():
-        console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
-        if new_chat:
-            prompt = build_bootstrap_prompt(get_all_tools(), ctx, task=text or None)
-            via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True)
-        else:
-            via = _deliver(session, _format_followup_task(text, ctx), "your task")
-        session.chat_log.update(entry_id, state=via)
+    while True:
+        target = session.chat_log.take_switch()
+        if target is not None:
+            _apply_target(session, target)
+            continue
+        queued = session.chat_log.take()
+        if not queued:
+            return
+        for entry_id, text, new_chat in queued:
+            console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
+            if new_chat:
+                prompt = build_bootstrap_prompt(get_all_tools(), ctx, task=text or None)
+                via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True)
+            else:
+                via = _deliver(session, _format_followup_task(text, ctx), "your task")
+            session.chat_log.update(entry_id, state=via)
 
 
 def _read_multiline_from_stdin() -> str:
@@ -778,7 +865,9 @@ def _cycle_mode(current: ApprovalMode) -> ApprovalMode:
 
 def _print_autopilot_status(session: RelaySession) -> None:
     ap = session.autopilot
-    if ap.bridge is None:
+    if ap.provider == "clipboard":
+        state = "[yellow]off[/yellow]: the web UI's chat view has Clipboard picked; pick a chat there to have messages typed in"
+    elif ap.bridge is None:
         state = "[yellow]off[/yellow] (the Chrome bridge is off)"
     elif not ap.enabled:
         state = r"[yellow]off[/yellow] (\[g] turns it on); messages go through the clipboard"
@@ -786,12 +875,13 @@ def _print_autopilot_status(session: RelaySession) -> None:
         state = "[yellow]unavailable[/yellow]: click the extension's reload icon in chrome://extensions to update it"
     elif not ap.available:
         state = "[yellow]waiting for the Chrome extension[/yellow]; messages go through the clipboard meanwhile"
-    elif ap.tab_id is None and ap.chat_url:
-        state = f"[green]on[/green], selected URL: {escape(ap.chat_url)}"
+    elif ap.tab_id is None and ap.provider == "web":
+        state = f"[green]on[/green] for {escape(ap.name)} [dim]({escape(ap.chat_url or '')})[/dim]; a new chat opens one"
     elif ap.tab_id is None:
-        state = "[green]on[/green]; the next message goes to the last Gemini tab"
+        state = "[green]on[/green] for Gemini; the next message goes to the last Gemini tab"
     else:
-        state = f"[green]on[/green]; relay chat: {escape(ap.tab_title or 'chat tab')} [dim]{escape(ap.chat_path or '')}[/dim]"
+        state = (f"[green]on[/green] for {escape(ap.name)}; relay chat: {escape(ap.tab_title or 'chat tab')} "
+                 f"[dim]{escape(ap.chat_path or '')}[/dim]")
     console.print(f"[bold]browser autopilot:[/bold] {state}")
     if not ap.available or ap.provider != "gemini":
         return
@@ -951,6 +1041,9 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
             return True
         if ap.bridge is None:
             console.print("[yellow]The Chrome bridge is off (--no-bridge), so messages go through the clipboard.[/yellow]")
+            return True
+        if ap.provider == "clipboard":
+            console.print("Messages go through the clipboard. To have them typed in, pick a chat in the web UI's chat view ([bold]w[/bold] opens it).")
             return True
         ap.enabled = not ap.enabled
         ap.auto_turns = 0
@@ -1112,7 +1205,7 @@ def _start_bridge(args: argparse.Namespace, ctx: ExecutionContext) -> BrowserBri
     fixed = args.bridge_port is not None
     bridge = BrowserBridge(
         port=args.bridge_port if fixed else DEFAULT_BRIDGE_PORT, allowed_origins=origins,
-        chat_provider=_chat_provider(args), port_count=1 if fixed else BRIDGE_PORT_COUNT,
+        chat_provider=chat_targets.load(_target_file()).provider, port_count=1 if fixed else BRIDGE_PORT_COUNT,
         folder=ctx.cwd.as_posix(), session=ctx.session_tag or "",
     )
     try:
@@ -1167,11 +1260,10 @@ def _run_relay_session(
     auto_watch: bool,
     registry: SessionRegistry | None = None,
 ) -> int:
+    target_file = _target_file()
     autopilot = ChatAutopilot(
         ctx.bridge,
-        provider=_chat_provider(args), chat_url=args.chat_url,
-        selectors={key: value for key in ("composer", "reply", "send", "busy", "user")
-                   if (value := getattr(args, key + "_selector"))},
+        target=chat_targets.load(target_file),  # picked in the web UI, last time
         # The autopilot needs the watch loop: in --manual mode replies would wait for the next command.
         enabled=ctx.bridge is not None and auto_watch and not args.no_autopilot,
         max_auto_turns=max(1, args.max_auto_turns),
@@ -1186,6 +1278,7 @@ def _run_relay_session(
         auto_watch=auto_watch,
         ui_port=args.ui_port,
         registry=registry,
+        target_file=target_file,
     )
 
     try:
@@ -1214,7 +1307,7 @@ def _run_relay_session(
                     "Send the prompt in the chat if it is still pending. Click [bold]Copy[/bold] on each JSON tool call."
                 )
                 if autopilot.provider == "web" and autopilot.enabled:
-                    console.print(r"[dim]Press \[b] to start a new automated chat once the extension is ready.[/dim]")
+                    console.print(rf"[dim]Press \[b] to start a new {escape(autopilot.name)} chat once the extension is ready.[/dim]")
                 elif autopilot.enabled:
                     console.print(
                         "[dim]Once the Chrome extension connects, chat replies are picked up from the chat tab "
@@ -1240,6 +1333,12 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
     sys.stdout.flush()
     # kbhit() leaves the key in the console buffer, so input() still gets it, with the console's own line editing.
     while not msvcrt.kbhit():
+        if (target := session.chat_log.take_switch()) is not None:
+            console.print()
+            _apply_target(session, target, start_chat=False)  # the bootstrap goes there once the task is in
+            sys.stdout.write("> ")
+            sys.stdout.flush()
+            continue
         if queued := session.chat_log.take(limit=1):
             entry_id, text, _ = queued[0]
             console.print()
@@ -1294,27 +1393,16 @@ def _relay_commands(session: RelaySession) -> int:
     return 0
 
 
-def _chat_provider(args: argparse.Namespace) -> str:
-    """Gemini by default; --chat-url picks the generic adapter. --no-autopilot only starts it switched off."""
-    return "web" if args.chat_url else "gemini"
-
-
-def _chat_url(value: str) -> str:
-    try:
-        url = urlsplit(value)
-        if url.scheme in {"http", "https"} and url.hostname and url.username is None and url.password is None:
-            if url.port is None or url.port > 0:
-                return value
-    except ValueError:
-        pass
-    raise argparse.ArgumentTypeError("Use an http(s) chat URL without embedded credentials.")
+def _target_file() -> Path:
+    """Where the chat picked in the web UI is kept between runs."""
+    return get_app_data_dir() / "chat-target.json"
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chatcode",
-        description="Use Windows tools from a web chat. With the Chrome extension, chatcode types into Gemini "
-                    "(or the chat at --chat-url) itself; otherwise it relays through the clipboard.",
+        description="Use Windows tools from a web chat. With the Chrome extension, chatcode types into Gemini, "
+                    "or the chat picked in its web UI, itself; otherwise it relays through the clipboard.",
     )
     parser.add_argument("-t", "--task", default=None, help="Initial task to embed into the relay bootstrap prompt.")
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Initial working directory for Windows tools.")
@@ -1346,10 +1434,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "and the extension connects to all of them.",
     )
     parser.add_argument("--no-bridge", action="store_true", help="Do not start the Chrome extension bridge.")
-    parser.add_argument("--chat-url", type=_chat_url, help="Automate the chat at this URL in Chrome instead of Gemini.")
-    for key, label in (("composer", "message editor"), ("reply", "assistant response"),
-                       ("send", "send button"), ("busy", "visible generation indicator"), ("user", "posted user message")):
-        parser.add_argument(f"--{key}-selector", metavar="CSS", help=f"CSS selector for the {label} with --chat-url.")
     parser.add_argument(
         "--no-autopilot",
         action="store_true",
@@ -1382,8 +1466,6 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
-    if not args.chat_url and any((args.composer_selector, args.reply_selector, args.send_selector, args.busy_selector, args.user_selector)):
-        parser.error("Chat UI selectors require --chat-url.")
     return run_interactive_relay(args)
 
 

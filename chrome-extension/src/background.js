@@ -1,6 +1,7 @@
 // Service worker: keeps a WebSocket open to every chatcode terminal on 127.0.0.1, answers their DOM
 // requests, runs the element picker (started from the popup, the keyboard shortcut, or browser_pick), and
-// relays messages to and from the Gemini chat (src/neon.js) so the user does not copy and paste them.
+// relays messages to and from the chat each terminal picked in its web UI: Gemini (src/neon.js) or another
+// chat site (src/web-chat.js), so the user does not copy and paste them.
 import {
   BRIDGE_PROTOCOL,
   CLOSE_BUSY,
@@ -17,6 +18,8 @@ import { deliverToChat } from './web-chat.js';
 
 const INSPECTOR_FILE = 'src/inspector.js';
 const NEON_FILE = 'src/neon.js';
+const PAGE_SHIM_FILE = 'src/neon-page.js'; // keeps a hidden chat page going; the manifest loads it on Gemini
+const PAGE_SHIM_ID = 'wg-page-shim'; // its registration for the other chat sites terminals picked
 const GEMINI_ORIGIN = 'https://gemini.google.com';
 const KEEPALIVE_MS = 20_000; // Chrome keeps a worker alive while WebSocket traffic flows at least every 30 s.
 const RECONNECT_ALARM = 'wg-reconnect'; // wakes a suspended worker to look for terminals again
@@ -44,8 +47,8 @@ function newLink(port) {
     retryTimer: null,
     retryDelay: 1000,
     opening: null, // in-flight openSocket() promise, so concurrent wake-ups open one socket
-    chat: null, // { tabId, path, title }: the Gemini chat this terminal last typed into
-    pendingChat: null, // the --chat-url delivery waiting for its reply
+    chat: null, // { tabId, path, title, web }: the chat this terminal last typed into (path is a URL when web)
+    pendingChat: null, // the delivery to another chat site (src/web-chat.js) waiting for its reply
     held: [], // finished replies that arrived while this link was still opening
   };
 }
@@ -198,8 +201,13 @@ function onSocketMessage(link, socket, raw) {
     setLinkState(link, 'connected', `Connected to ${msg.server} ${msg.version} on port ${link.port}.`);
     flushHeldReplies(link);
   } else if (msg?.type === 'info' && link.server) {
-    // The terminal changed folder ([c]); its session tag stays.
-    link.server = { ...link.server, folder: String(msg.folder ?? link.server.folder) };
+    // The terminal changed folder ([c]), or the chat picked in its web UI; its session tag stays.
+    const provider = msg.chat_provider ?? link.server.provider;
+    if (provider !== link.server.provider) {
+      link.chat = null; // its next message starts a chat on the new site
+      link.pendingChat = null;
+    }
+    link.server = { ...link.server, folder: String(msg.folder ?? link.server.folder), provider };
     refreshStatus();
   } else if (msg?.type === 'request') {
     handleRequest(link, msg);
@@ -439,41 +447,148 @@ function stopPickerIn(tabId) {
 const MAX_SEND_TIMEOUT_MS = 10 * 60_000;
 const HELD_REPLY_TTL_MS = 30_000;
 
-async function webChatSend(params, link) {
-  const url = new URL(params.url);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || link.server?.provider !== 'web') {
-    throw new Error('Select an HTTP or HTTPS chat URL in the CLI.');
-  }
-  let tab;
-  if (params.new_chat) {
-    link.pendingChat = null;
-    tab = await chrome.tabs.create({ url: url.href, active: true });
-    const deadline = Date.now() + 20000;
-    do {
-      tab = await chrome.tabs.get(tab.id);
-      if (tab.status === 'complete' && tab.url === url.href) break;
-      if (Date.now() >= deadline) throw new Error('The chat URL did not load. Use the final signed-in URL.');
-      await new Promise(resolve => setTimeout(resolve, 200));
-    } while (true);
-  } else {
-    if (!Number.isInteger(params.tab_id)) throw new Error('Open a relay chat first with [b].');
-    tab = await chrome.tabs.get(params.tab_id);
-    if (!tab.url || new URL(tab.url).origin !== url.origin || tab.url !== params.chat_path) {
-      throw new Error('The selected tab now shows a different chat.');
-    }
-    await chrome.tabs.update(tab.id, { active: true });
-  }
-  const delivery = { id: params.delivery_id, tab: tab.id, origin: url.origin };
-  if (params.submit) link.pendingChat = delivery;
+// ---------------------------------------------------------------------------- other chat sites (src/web-chat.js)
+
+function originOf(url) {
   try {
-    const [injection] = await chrome.scripting.executeScript({
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
+const withoutHash = (url) => String(url || '').replace(/#.*$/, '');
+
+// Wait until the chat site's page in `tabId` has loaded. `reloading`: it was just told to load its address again,
+// so the page there now is the one going away. A site that sends it to another address, such as a sign-in page,
+// is reported.
+async function waitForChatPage(tabId, origin, site, { reloading = false, timeoutMs = 30_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const settled = Date.now() + 3_000; // a load quick enough to finish between two looks is over by then
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId);
+    const url = tab.url || '';
+    if (tab.status !== 'complete') reloading = false;
+    if (tab.status === 'complete' && !tab.discarded && /^https?:/.test(url) && (!reloading || Date.now() > settled)) {
+      if (originOf(url) !== origin) {
+        throw new Error(`${site} sent its window to ${new URL(url).host}: sign in there (the window is minimized), then start a new chat.`);
+      }
+      return tab;
+    }
+    if (Date.now() > deadline) throw new Error(`${site} did not finish loading in time. Check your connection, then start a new chat.`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+// src/neon-page.js, which keeps a page going in a minimized window, runs on Gemini from the manifest. Other chat
+// sites get it once a terminal picks them: from their next page load, so it is in place before the page's own
+// scripts, and in the tab at hand now.
+async function keepPageGoing(origin, tabId) {
+  try {
+    const url = new URL(origin);
+    const pattern = `${url.protocol}//${url.hostname}/*`; // any port
+    const [current] = await chrome.scripting.getRegisteredContentScripts({ ids: [PAGE_SHIM_ID] });
+    if (!current?.matches?.includes(pattern)) {
+      const script = { id: PAGE_SHIM_ID, js: [PAGE_SHIM_FILE], runAt: 'document_start', world: 'MAIN',
+        matches: [...(current?.matches || []), pattern].slice(-10) };
+      await (current ? chrome.scripting.updateContentScripts([script]) : chrome.scripting.registerContentScripts([script]));
+    }
+  } catch (err) {
+    console.warn('chatcode bridge: cannot register the page shim', errorMessage(err));
+  }
+  if (tabId !== undefined) {
+    await chrome.scripting.executeScript({ target: { tabId }, files: [PAGE_SHIM_FILE], world: 'MAIN' }).catch(() => {});
+  }
+}
+
+// The connected terminal other than `link` that last typed into `tab`, if any.
+function webChatOwner(tab, link) {
+  for (const other of links.values()) {
+    if (other !== link && other.state === 'connected' && other.chat?.web && other.chat.tabId === tab.id) return other;
+  }
+  return null;
+}
+
+async function openChatSite(url, origin, site) {
+  const created = await chrome.windows.create({ url, focused: false, state: 'minimized' });
+  return waitForChatPage(created.tabs[0].id, origin, site);
+}
+
+// Where a message goes on a chat site: like Gemini's (see neonTargetTab), a new chat opens in a minimized window of
+// its own, which the terminal's next new chat reuses; a chat whose window was closed, or whose tab went elsewhere,
+// opens again at its address.
+async function webChatTab(params, link, url, site) {
+  if (params.new_chat) {
+    await keepPageGoing(url.origin);
+    const reuse = Number.isInteger(params.reuse_tab_id) ? await chrome.tabs.get(params.reuse_tab_id).catch(() => null) : null;
+    if (reuse && originOf(reuse.url) === url.origin && !webChatOwner(reuse, link) && await aloneInWindow(reuse)) {
+      // Load the new-chat address afresh, even where the tab shows it already: some sites keep it for a conversation.
+      const reloading = withoutHash(reuse.url) === withoutHash(url.href);
+      await chrome.tabs.update(reuse.id, { url: url.href });
+      return waitForChatPage(reuse.id, url.origin, site, { reloading });
+    }
+    return openChatSite(url.href, url.origin, site);
+  }
+  const path = String(params.chat_path || '');
+  if (!Number.isInteger(params.tab_id) || originOf(path) !== url.origin) {
+    throw new Error(`No ${site} chat is open yet: start a new chat to open one.`);
+  }
+  const named = await chrome.tabs.get(params.tab_id).catch(() => null);
+  if (named && withoutHash(named.url) === withoutHash(path)) return named;
+  // A new chat moves to an address of its own once its first message is in, perhaps after the terminal last heard.
+  const sentFromNewChat = withoutHash(path) === withoutHash(url.href);
+  if (named && sentFromNewChat && originOf(named.url) === url.origin && !webChatOwner(named, link)) {
+    return named;
+  }
+  if (sentFromNewChat) throw new Error(`The ${site} chat this terminal was using has been closed: start a new chat.`);
+  // Its window was closed, or its tab went to another chat: open the conversation again at its address.
+  await keepPageGoing(url.origin);
+  return openChatSite(path, url.origin, site);
+}
+
+async function webChatSend(params, link) {
+  let url;
+  try {
+    url = new URL(params.url);
+  } catch {
+    url = null;
+  }
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('Pick the chat again in chatcode\'s web UI: its address is not an http(s) address.');
+  }
+  if (link.server?.provider !== 'web') throw new Error("This terminal has not picked a chat site in chatcode's web UI.");
+  const site = String(params.name || url.host);
+  const submit = params.submit !== false;
+  if (params.new_chat) link.pendingChat = null;
+  const found = await webChatTab(params, link, url, site);
+  // Memory Saver unloads tabs nobody looks at: keep this one, and load it again if it was unloaded.
+  if (found.autoDiscardable !== false) await chrome.tabs.update(found.id, { autoDiscardable: false }).catch(() => {});
+  let tab = found;
+  if (found.discarded || found.status === 'unloaded') {
+    await chrome.tabs.reload(found.id);
+    tab = await waitForChatPage(found.id, url.origin, site);
+  }
+  await keepPageGoing(url.origin, tab.id);
+  // As with Gemini, only a draft left for the user to finish brings the chat to the front.
+  if (!submit) {
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+  }
+  const delivery = { id: params.delivery_id, tab: tab.id, origin: url.origin, site };
+  if (submit) link.pendingChat = delivery;
+  try {
+    const stuck = `${site} did not answer in time. Chrome may have paused its window to save power: open it once, then send again.`;
+    const [injection] = await withTimeout(chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: deliverToChat,
-      args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit: params.submit,
+      args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site,
         new_chat: Boolean(params.new_chat), delivery_id: delivery.id }],
-    });
-    if (!injection?.result || injection.result.error) throw new Error(injection?.result?.error || 'Check the chat draft and selectors.');
+    }), 60_000, stuck);
+    if (!injection?.result || injection.result.error) throw new Error(injection?.result?.error || `${site} returned no result. Try again.`);
     delivery.documentId = injection.documentId;
-    return { ...injection.result, tab: tabSummary(tab) };
+    const current = await chrome.tabs.get(tab.id);
+    link.chat = { tabId: tab.id, path: injection.result.chat_path, title: current.title || site, web: true };
+    refreshStatus();
+    return { ...injection.result, tab: tabSummary(current) };
   } catch (error) {
     if (link.pendingChat === delivery) link.pendingChat = null;
     throw error;
@@ -839,6 +954,16 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (pick && pick.tabId === tabId) pick.tabId = null;
+  // A chat site closed while it answered: its terminal should not wait for a reply that cannot come.
+  for (const link of links.values()) {
+    const pending = link.pendingChat;
+    if (pending?.tab !== tabId) continue;
+    link.pendingChat = null;
+    send(link, { type: 'event', event: 'chat_reply', data: {
+      tab: { id: tabId, title: '', url: '' }, chat_path: '', delivery_id: pending.id, finished_at: Date.now(),
+      error: `The ${pending.site} tab was closed before it answered.`,
+    } });
+  }
 });
 
 // ---------------------------------------------------------------------------- messages, commands, wake-ups
@@ -894,9 +1019,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     if (link) {
       link.pendingChat = null;
+      const error = typeof msg.error === 'string' ? msg.error.slice(0, 1000) : '';
+      // A new chat's own address, which it got once its first message was in.
+      if (!error && link.chat?.web && link.chat.tabId === sender.tab.id) link.chat = { ...link.chat, path: msg.chat_path };
       send(link, { type: 'event', event: 'chat_reply', data: {
-        tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
-        text: msg.text, code_blocks: msg.code_blocks, finished_at: Date.now(),
+        tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id, finished_at: Date.now(),
+        ...(error ? { error } : { text: msg.text, code_blocks: msg.code_blocks }),
       } });
     }
     return undefined;
@@ -906,7 +1034,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return undefined;
   }
   if (msg?.type === MSG.tick && sender.tab) {
-    // A hidden Gemini page waits on this clock: the worker's timers are not held back like the page's.
+    // A hidden chat page waits on this clock: the worker's timers are not held back like the page's.
     setTimeout(() => sendResponse({}), Math.min(Math.max(Number(msg.ms) || 0, 0), 5_000));
     return true;
   }

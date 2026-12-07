@@ -261,6 +261,44 @@ def test_welcome_names_the_terminal_and_folder_changes_are_sent():
             ws.send(json.dumps({"type": "hello", "protocol": BRIDGE_PROTOCOL}))
             _wait_for_event(bridge, "connected")
             bridge.set_folder("D:/other")
-            assert json.loads(ws.recv(timeout=3)) == {"type": "info", "folder": "D:/other", "session": "repo-3f9a"}
+            assert json.loads(ws.recv(timeout=3)) == {"type": "info", "folder": "D:/other", "session": "repo-3f9a",
+                                                      "chat_provider": "gemini"}
+    finally:
+        bridge.stop()
+
+
+def test_a_chat_picked_in_the_web_ui_reaches_the_extension():
+    bridge = BrowserBridge(port=0, allowed_origins={ORIGIN})
+    bridge.start()
+    try:
+        bridge.set_chat_provider("web")  # no extension yet: the welcome carries it
+        with connect(bridge.url, origin=ORIGIN, open_timeout=3) as ws:
+            assert json.loads(ws.recv(timeout=3))["chat_provider"] == "web"
+            ws.send(json.dumps({"type": "hello", "protocol": BRIDGE_PROTOCOL, "features": ["neon", "web_chat", "chat_targets"]}))
+            _wait_for_event(bridge, "connected")
+            assert bridge.provider_synced
+            bridge.set_chat_provider("gemini")
+            assert json.loads(ws.recv(timeout=3))["chat_provider"] == "gemini"
+            assert bridge.provider_synced
+            # Only replies from the chat now picked come through.
+            for event in ("chat_reply", "neon_reply"):
+                ws.send(json.dumps({"type": "event", "event": event, "data": {"text": event}}))
+            seen: list = []
+            deadline = time.monotonic() + 3
+            while "neon_reply" not in [event.kind for event in seen] and time.monotonic() < deadline:
+                seen += bridge.poll_events()
+                time.sleep(0.01)
+            assert [(event.kind, event.data["text"]) for event in seen] == [("neon_reply", "neon_reply")]
+        _wait_for_event(bridge, "disconnected")
+
+        # An extension older than 0.7 reads the chat only from the welcome: after a switch it is out of step.
+        with connect(bridge.url, origin=ORIGIN, open_timeout=3) as ws:
+            assert json.loads(ws.recv(timeout=3))["chat_provider"] == "gemini"
+            ws.send(json.dumps({"type": "hello", "protocol": BRIDGE_PROTOCOL, "features": ["neon", "web_chat"]}))
+            _wait_for_event(bridge, "connected")
+            assert bridge.provider_synced
+            bridge.set_chat_provider("web")
+            assert json.loads(ws.recv(timeout=3))["type"] == "info"
+            assert not bridge.provider_synced
     finally:
         bridge.stop()

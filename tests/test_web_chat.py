@@ -13,8 +13,73 @@ import pytest
 
 from win_gemini_cli.autopilot import ChatAutopilot
 from win_gemini_cli.bridge import BRIDGE_PORT_COUNT, BrowserBridge
+from win_gemini_cli.chat_targets import custom_target
 
 SELECTORS = {"reply": ".answer", "send": "#post", "user": ".my-message"}
+
+
+# Pages laid out unlike any site chatcode knows, for chats picked with no selectors at all.
+# "plain": no send button (Enter sends), unmarked turns, the answer in a markdown block while a Stop button shows,
+# the message repeated as the chat's title in a side list, and a "prose" footer that was there all along.
+PLAIN_PAGE = b"""<!doctype html><div id="side"></div>
+    <main><div id="thread"></div><div class="prose">The bot can make mistakes.</div>
+    <div class="composer"><div class="box"><textarea id="editor"></textarea></div></div></main>
+    <script>editor.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        const text = editor.value; editor.value = '';
+        const title = document.createElement('p'); title.textContent = text; side.append(title);
+        const mine = document.createElement('div'); mine.innerHTML = '<span>You said</span><p></p>';
+        mine.querySelector('p').textContent = text; thread.append(mine);
+        const stop = document.createElement('button'); stop.setAttribute('aria-label', 'Stop');
+        document.querySelector('.composer').append(stop);
+        setTimeout(() => {
+            const answer = document.createElement('div');
+            answer.innerHTML = '<div class="md-markdown"><p></p><pre><code class="language-json"></code></pre></div><div>Copy</div>';
+            answer.querySelector('p').textContent = 'Got ' + text.length + ' characters.';
+            answer.querySelector('code').textContent = '{"ok": true}';
+            thread.append(answer);
+        }, 400);
+        setTimeout(() => stop.remove(), 1200);
+    });</script>"""
+# "turns": like Grok, each turn an element with role=article, a rich-text message box, and a send button outside
+# any form; a new chat gets its own address.
+TURNS_PAGE = b"""<!doctype html><main><section id="thread"></section>
+    <div class="bar"><div class="ProseMirror" contenteditable="true" role="textbox" id="editor"></div>
+    <button type="submit" aria-label="Send" id="go">Up</button></div></main>
+    <script>go.onclick = () => {
+        const text = editor.innerText.trim(); editor.textContent = '';
+        const mine = document.createElement('div'); mine.setAttribute('role', 'article');
+        mine.innerHTML = '<span>You</span><p></p>'; mine.querySelector('p').textContent = text; thread.append(mine);
+        if (location.pathname === '/turns/new') history.replaceState(null, '', '/turns/c/42');
+        setTimeout(() => {
+            if (text.includes('signed out')) {
+                // Like signed-out Grok: a box asking you to sign up, instead of an answer.
+                const wall = document.createElement('div');
+                wall.innerHTML = '<p>Continue your conversation</p><a href="/signup">Sign up for free</a>';
+                thread.append(wall);
+                return;
+            }
+            const theirs = document.createElement('div'); theirs.setAttribute('role', 'article');
+            theirs.innerHTML = '<span>Bot</span><p></p>';
+            theirs.querySelector('p').textContent = 'Answer of ' + text.length + ' characters.'; thread.append(theirs);
+        }, 300);
+    };</script>"""
+# "list": like ChatGPT in Dec 2026, turns are <li> elements with generated class names, and nothing marks which is
+# whose. Your message shows a "just now" caption at once; the answer takes 4 seconds to come.
+LIST_PAGE = b"""<!doctype html><main><ul id="thread"></ul>
+    <form id="compose"><textarea id="editor"></textarea><button type="submit" aria-label="Send prompt">Go</button></form></main>
+    <script>compose.onsubmit = e => {
+        e.preventDefault();
+        const text = editor.value; editor.value = '';
+        const mine = document.createElement('li');
+        mine.innerHTML = '<div class="x1a"><div class="x2b"></div><div class="x3c">just now</div></div>';
+        mine.querySelector('.x2b').textContent = text; thread.append(mine);
+        setTimeout(() => {
+            const theirs = document.createElement('li'); theirs.innerHTML = '<div class="x4d"></div>';
+            theirs.querySelector('.x4d').textContent = 'Answer of ' + text.length + ' characters.'; thread.append(theirs);
+        }, 4000);
+    };</script>"""
 
 
 class ChatPage(BaseHTTPRequestHandler):
@@ -22,12 +87,25 @@ class ChatPage(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        for prefix, page in (("/plain", PLAIN_PAGE), ("/turns", TURNS_PAGE), ("/list", LIST_PAGE)):
+            if self.path.startswith(prefix):
+                self.wfile.write(page)
+                return
         self.wfile.write(b"""<!doctype html><article class="answer">History</article>
             <form><textarea id="editor"></textarea><button type="button" id="post">Go</button></form>
             <script>post.onclick = () => {
                 const user = document.createElement('p'); user.className = 'my-message';
                 user.textContent = editor.value; editor.value = ''; document.body.append(user);
                 history.replaceState(null, '', '/thread/one');
+                if (user.textContent.includes('signed out')) {
+                    // Like signed-out ChatGPT: the message goes back into the box and no answer comes.
+                    setTimeout(() => {
+                        user.remove(); editor.value = user.textContent;
+                        const alert = document.createElement('div'); alert.setAttribute('role', 'alert');
+                        alert.textContent = 'Sign in to continue'; document.body.append(alert);
+                    }, 500);
+                    return;
+                }
                 const reply = document.createElement('article'); reply.className = 'answer';
                 reply.textContent = 'Reply to ' + user.textContent; document.body.append(reply);
             };</script>""")
@@ -133,3 +211,97 @@ def test_one_extension_serves_two_terminals_each_with_its_own_chat(tmp_path):
     finally:
         second.stop()
         first.stop()
+
+
+def test_a_terminal_switches_to_a_chat_site_while_connected(tmp_path):
+    bridge = BrowserBridge(port=0)  # on Gemini, as a terminal starts when nothing else was picked
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, provider="gemini")
+            _wait_until(lambda: ap.available, 15)
+            # Picked in the web UI: the extension follows without reconnecting.
+            ap.switch(custom_target(url + "/start", SELECTORS), enabled=True)
+            bridge.set_chat_provider("web")
+            assert ap.active and bridge.provider_synced
+            first_tab = None
+            for prompt in ("first chat", "second chat"):
+                ap.send(prompt, new_chat=True)
+                first_tab = first_tab or ap.tab_id
+                assert ap.tab_id == first_tab  # a new chat reuses the window of the last one
+                replies: list[dict] = []
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+                (reply,) = replies
+                assert ap.accepts_reply(reply) and reply["text"] == "Reply to " + prompt
+                ap.note_reply(reply)
+            # src/neon-page.js runs on the picked site, to keep its page going in a minimized window.
+            found = bridge.request("dom.query", {"tab_id": ap.tab_id, "selector": "html[data-win-gemini-frames]"})
+            assert found["total"] == 1
+    finally:
+        bridge.stop()
+
+
+def test_a_chat_site_that_takes_the_message_back_is_reported(tmp_path):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/start", SELECTORS))
+            _wait_until(lambda: ap.available, 15)
+            ap.send("a message while signed out", new_chat=True)
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            (reply,) = replies
+            assert ap.accepts_reply(reply) and "text" not in reply
+            assert reply["error"] == ('127.0.0.1 took the message back without answering. '
+                                      '127.0.0.1 says: "Sign in to continue".')
+    finally:
+        bridge.stop()
+
+
+@pytest.mark.parametrize("path, expected", [("/plain/new", "Got {} characters."),
+                                            ("/turns/new", "Bot\n\nAnswer of {} characters."),
+                                            ("/list/new", "Answer of {} characters.")])
+def test_a_chat_site_with_no_selectors_is_worked_out_from_its_page(tmp_path, path, expected):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + path))
+            _wait_until(lambda: ap.available, 15)
+            for new_chat, prompt in [(True, "[USER TASK | relay] first message for a page without selectors"),
+                                     (False, "[USER TASK | relay] and a follow-up in the same chat")]:
+                ap.send(prompt, new_chat=new_chat)
+                replies: list[dict] = []
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+                (reply,) = replies
+                assert ap.accepts_reply(reply) and "error" not in reply, reply
+                assert reply["text"].startswith(expected.format(len(prompt))), reply["text"]
+                if path.startswith("/plain"):
+                    assert reply["code_blocks"] == [{"lang": "json", "code": '{"ok": true}'}]
+                    assert "mistakes" not in reply["text"]  # the footer was there before the message
+                elif path.startswith("/turns"):
+                    assert reply["chat_path"] == url + "/turns/c/42"
+                else:
+                    assert reply["text"] == expected.format(len(prompt))  # not the "just now" under the message
+                ap.note_reply(reply)
+    finally:
+        bridge.stop()
+
+
+def test_a_sign_up_box_instead_of_an_answer_is_reported(tmp_path):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/turns/new"))
+            _wait_until(lambda: ap.available, 15)
+            ap.send("[USER TASK | relay] a message while signed out", new_chat=True)
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            (reply,) = replies
+            assert ap.accepts_reply(reply) and "text" not in reply
+            assert reply["error"] == ('127.0.0.1 asks you to sign in instead of answering ("Continue your conversation"): '
+                                      'sign in to 127.0.0.1 in Chrome, then start a new chat.')
+    finally:
+        bridge.stop()

@@ -5,7 +5,7 @@ from threading import Thread
 import httpx
 import pytest
 
-from win_gemini_cli import cli, clipboard
+from win_gemini_cli import chat_targets, cli, clipboard
 from win_gemini_cli.chat_log import ChatLog
 from win_gemini_cli.web_ui import WorkspaceServer
 from win_gemini_cli.workspace import Workspace
@@ -196,6 +196,17 @@ def test_chat_approval_and_mode_endpoints(repo: Path):
                 assert client.post("/api/chat/mode", json={"mode": 3}, headers=headers).status_code == 400
                 assert modes == ["auto"]
                 assert client.get("/api/chat/mode").status_code == 404
+
+                # Picking a chat: checked here, made by the relay.
+                assert client.post("/api/chat/target", json={"target": "chatgpt"}, headers=headers).status_code == 400
+                log.check_target = chat_targets.parse_target
+                pick = lambda data: client.post("/api/chat/target", json=data, headers=headers)
+                assert pick({"target": "custom", "url": "javascript:alert(1)"}).status_code == 400
+                assert pick({"target": "chatgpt"}).json() == {"ok": True}
+                assert pick({"target": "chatgpt"}, ).status_code == 200
+                assert client.post("/api/chat/target", json={"target": "claude"},
+                                   headers={**headers, "Origin": "https://other.test"}).status_code == 403
+                assert log.take_switch().id == "chatgpt" and log.pending_target().id == "chatgpt"
 
                 card = log.ask(options=["yes", "no", "always"], web=True, tool="fs_write")
                 terminal_only = log.ask(options=["yes", "no"], web=False, tool="fs_write")

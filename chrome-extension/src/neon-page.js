@@ -1,18 +1,19 @@
-// Runs in gemini.google.com's own JavaScript world at document_start (see manifest.json).
+// Runs in the chat page's own JavaScript world at document_start: on gemini.google.com from manifest.json, and on
+// the other chat sites a terminal picks (ChatGPT, Claude, ...) from the registration in src/background.js.
 //
 // Chrome holds back hidden tabs: a background tab, a minimized window, or one fully covered by the terminal.
 // It pauses requestAnimationFrame there. Once a tab has been hidden for 5 minutes, it also runs a chain of
 // timers only once a minute and no longer gives the page idle periods. Gemini finishes updating its page on
 // animation frames (the reply's action row, the stop button turning back into send) and submits a message
 // through timers and idle callbacks, so without this an autopilot turn stalls until the user looks at Chrome
-// (checked Dec 2026).
+// (checked Dec 2026). Other chat sites are built the same way.
 //
 // - Each frame request also gets a timer; whichever comes first runs the callback. In a visible tab the frame
 //   wins and the timer is cancelled, so nothing changes there.
-// - While src/neon.js types a message or waits for a reply in a hidden tab, it wakes on the service worker's
-//   clock and dispatches 'wg-run-frames' on each wake-up. Then the waiting frame callbacks and idle callbacks
-//   run, and so do the timers that are due, each in a task of its own like the real thing. Nothing runs before
-//   its time, and in a visible tab nothing changes.
+// - While src/neon.js (or src/web-chat.js) types a message or waits for a reply in a hidden tab, it wakes on the
+//   service worker's clock and dispatches 'wg-run-frames' on each wake-up. Then the waiting frame callbacks and
+//   idle callbacks run, and so do the timers that are due, each in a task of its own like the real thing.
+//   Nothing runs before its time, and in a visible tab nothing changes.
 (() => {
   if (window.__winGeminiFrames) return;
   window.__winGeminiFrames = true;

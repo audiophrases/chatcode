@@ -14,11 +14,11 @@ import pytest
 from PIL import Image
 from websockets.sync.client import connect
 
-from win_gemini_cli import cli, clipboard
+from win_gemini_cli import chat_targets, cli, clipboard
 from win_gemini_cli.autopilot import ChatAutopilot, GeminiAutopilot, reply_to_relay_text, same_chat
 from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BrowserBridge
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
-from win_gemini_cli.protocol import parse_relay_message
+from win_gemini_cli.protocol import BOOTSTRAP_HEADER, parse_relay_message
 from win_gemini_cli.runner import RelayRunner
 from win_gemini_cli.sessions import SessionInfo
 
@@ -52,18 +52,29 @@ class FakeNeonBridge:
         self.fail = fail
         self.features = features
         self.sent: list[dict[str, Any]] = []
+        self.methods: list[str] = []
+        self.providers: list[str] = []  # chat switches told to the extension
         self.last_picked: dict | None = None
         self.is_connected = True
+        self.provider_synced = True  # the extension knows the chat picked in the web UI
 
     def supports(self, feature: str) -> bool:
         return feature in self.features
 
+    def set_chat_provider(self, provider: str) -> None:
+        self.providers.append(provider)
+
     def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
-        assert method == "neon.send", method
+        assert method in ("neon.send", "chat.send"), method
         params = dict(params or {})
         self.sent.append(params)
+        self.methods.append(method)
         if self.fail:
             raise BridgeError(self.fail)
+        if method == "chat.send":
+            tab_id = params.get("tab_id", 77)
+            return {"tab": {"id": tab_id, "title": "ChatGPT", "url": params["url"]},
+                    "chat_path": params.get("chat_path") or params["url"], "submitted": params.get("submit", True)}
         tab_id = params.get("tab_id", 41)
         return {
             "tab": {**GEMINI_TAB, "id": tab_id},
@@ -250,15 +261,155 @@ def test_web_target_requires_current_delivery_and_capability():
     assert not ap.accepts_reply(reply)
 
 
-def test_chat_command_line_defaults_to_gemini_and_validates_the_chat_url():
-    parser = cli.build_arg_parser()
-    assert cli._chat_provider(parser.parse_args([])) == "gemini"
-    assert cli._chat_provider(parser.parse_args(["--no-autopilot"])) == "gemini"  # starts off; [g] turns it on
-    assert cli._chat_provider(parser.parse_args(["--chat-url", "http://localhost:3000/"])) == "web"
-    for argv in (["--gemini"], ["--chat-url", "file:///local"],
-                 ["--chat-url", "https://user:pass@example.test/"], ["--reply-selector", ".reply"]):
+def test_the_chat_is_picked_in_the_web_ui_not_on_the_command_line(tmp_path):
+    for argv in (["--gemini"], ["--chat-url", "https://chatgpt.com/"], ["--reply-selector", ".reply"]):
         with pytest.raises(SystemExit):
             cli.main(argv)
+    saved = tmp_path / "chat-target.json"
+    assert chat_targets.load(saved) == chat_targets.BUILT_IN["gemini"]  # nothing picked yet
+    for data in ({"target": "chatgpt"}, {"target": "custom", "url": " https://chat.example.test/new ",
+                                         "selectors": {"composer": "#box", "reply": " "}}):
+        target = chat_targets.parse_target(data)
+        chat_targets.save(saved, target)
+        assert chat_targets.load(saved) == target
+    assert target.name == "chat.example.test" and target.selectors == {"composer": "#box"}
+    saved.write_text("{not json", encoding="utf-8")
+    assert chat_targets.load(saved) == chat_targets.BUILT_IN["gemini"]
+    for bad in ({"target": "bard"}, {"target": "custom", "url": "file:///C:/chat.html"},
+                {"target": "custom", "url": "https://me:secret@chat.example.test/"},
+                {"target": "custom", "url": "https://chat.example.test/", "selectors": {"script": "x"}}, "gemini"):
+        with pytest.raises(ValueError):
+            chat_targets.parse_target(bad)
+
+
+def _web_session(tmp_path: Path, bridge: Any) -> cli.RelaySession:
+    session = _session(tmp_path, bridge)
+    session.target_file = tmp_path / "data" / "chat-target.json"
+    return session
+
+
+def test_picking_a_chat_in_the_web_ui_starts_a_relay_chat_there(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    with pytest.raises(ValueError, match="listed chats"):
+        session.chat_log.change_target({"target": "nope"})
+    session.chat_log.change_target({"target": "chatgpt"})
+    assert session.chat_log.snapshot()["status"]["target_pending"] == "chatgpt"
+    cli._deliver_web_messages(session)
+
+    ap = session.autopilot
+    assert (ap.provider, ap.name, ap.chat_url) == ("web", "ChatGPT", "https://chatgpt.com/")
+    assert bridge.providers == ["web"] and bridge.methods == ["chat.send"]
+    sent = bridge.sent[-1]
+    assert sent["new_chat"] and sent["url"] == "https://chatgpt.com/" and sent["selectors"]["composer"]
+    assert BOOTSTRAP_HEADER in sent["text"]
+    assert ap.tab_id == 77 and not clipboard_spy
+    status = session.chat_log.snapshot()["status"]
+    assert (status["target"], status["target_pending"], status["delivery"]) == ("chatgpt", None, "browser")
+    assert [t[0] for t in status["targets"]] == ["gemini", "chatgpt", "claude", "grok", "deepseek", "custom", "clipboard"]
+    # Every listed chat can be picked.
+    for choice, name, _ in status["targets"]:
+        if choice != "custom":
+            assert chat_targets.parse_target({"target": choice}).name == name
+    notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert notices == ["Chat: ChatGPT."]
+    # Remembered for the next run.
+    assert chat_targets.load(session.target_file).id == "chatgpt"
+
+    # A follow-up goes to the same ChatGPT tab; a new chat reuses its window.
+    session.chat_log.submit("list my files")
+    session.chat_log.submit("", new_chat=True)
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-2]["tab_id"] == 77 and "new_chat" not in bridge.sent[-2]
+    assert bridge.sent[-1]["new_chat"] and bridge.sent[-1]["reuse_tab_id"] == 77
+
+
+def test_a_chat_site_that_drops_the_message_is_reported_and_the_message_copied(tmp_path, clipboard_spy, capsys):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    delivery = ap.pending_delivery
+    assert delivery and not clipboard_spy
+    failure = {"provider": "web", "tab": {"id": 77, "title": "ChatGPT"}, "chat_path": "https://chatgpt.com/",
+               "delivery_id": delivery, "finished_at": time.time() * 1000,
+               "error": 'ChatGPT took the message back without answering. ChatGPT says: "Sign in to continue".'}
+
+    cli._handle_chat_reply(session, {**failure, "delivery_id": "an earlier one"})  # not this message: ignored
+    assert ap.pending_delivery == delivery and not clipboard_spy
+
+    cli._handle_chat_reply(session, failure)
+    assert ap.pending_delivery is None
+    assert clipboard_spy == [bridge.sent[-1]["text"]]  # the bootstrap, ready to paste by hand
+    assert '"Sign in to continue"' in _flat(capsys.readouterr().out)
+    notice =session.chat_log.snapshot()["entries"][-1]
+    assert notice["role"] == "notice" and notice["text"].startswith("ChatGPT took the message back")
+    assert "copied to the clipboard" in notice["text"]
+    # A reply that turns up afterwards no longer runs anything.
+    cli._handle_chat_reply(session, {**failure, "error": None, "text": "", "code_blocks": [{"code": CALL_JSON}]})
+    assert len(bridge.sent) == 1
+
+
+def test_messages_typed_before_a_switch_go_to_the_chat_they_were_typed_for(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.submit("for gemini")
+    session.chat_log.change_target({"target": "claude"})
+    session.chat_log.submit("for claude")
+    cli._deliver_web_messages(session)
+    assert bridge.methods == ["neon.send", "chat.send", "chat.send"]
+    assert "for gemini" in bridge.sent[0]["text"]
+    assert bridge.sent[1]["new_chat"] and bridge.sent[1]["url"] == "https://claude.ai/new"
+    assert "for claude" in bridge.sent[2]["text"] and bridge.sent[2]["tab_id"] == 77
+
+
+def test_clipboard_pick_stops_typing_into_chats_until_another_chat_is_picked(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "clipboard"})
+    session.chat_log.submit("copy me")
+    cli._deliver_web_messages(session)
+    assert not bridge.sent and bridge.providers == ["clipboard"]
+    assert len(clipboard_spy) == 1 and "copy me" in clipboard_spy[0]
+    assert session.chat_log.snapshot()["status"]["delivery"] == "clipboard"
+    cli._handle_command_action("g", session)  # [g] cannot type into a chat that is not picked
+    assert not session.autopilot.enabled
+
+    session.chat_log.change_target({"target": "gemini"})
+    cli._deliver_web_messages(session)
+    assert session.autopilot.active and bridge.methods == ["neon.send"] and bridge.sent[0]["new_chat"]
+
+
+def test_a_failed_switch_is_reported_in_the_web_ui(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(fail="ChatGPT shows a dialog: “Stay logged out”.", features=("neon", "web_chat", "chat_targets"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    assert len(clipboard_spy) == 1  # the bootstrap is on the clipboard instead
+    notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert notices[-1].startswith("Could not type into ChatGPT: ChatGPT shows a dialog") and "clipboard" in notices[-1]
+
+
+def test_an_extension_that_cannot_follow_a_switch_asks_to_be_reloaded(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat"))
+    session = _web_session(tmp_path, bridge)
+    bridge.set_chat_provider = lambda provider: setattr(bridge, "provider_synced", provider == "gemini")
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    assert not bridge.sent and len(clipboard_spy) == 1
+    assert "Reload the chatcode bridge extension" in session.chat_log.snapshot()["status"]["label"]
+
+
+def test_the_chat_picked_last_time_gets_the_bootstrap(tmp_path, clipboard_spy, monkeypatch):
+    chat_targets.save(cli._target_file(), chat_targets.BUILT_IN["chatgpt"])
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
+    args = cli.build_arg_parser().parse_args(["--task", "Check my files"])
+    ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
+    monkeypatch.setattr(cli, "_relay_commands", lambda session: 0)
+    assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
+    assert bridge.methods == ["chat.send"] and bridge.sent[0]["url"] == "https://chatgpt.com/"
+    assert "Check my files" in bridge.sent[0]["text"]
 
 
 def test_unconfirmed_submission_keeps_a_clipboard_copy(tmp_path, clipboard_spy, monkeypatch):

@@ -17,7 +17,8 @@ Wire format: one JSON object per text frame.
 Server -> extension
   {"type": "welcome", "protocol": BRIDGE_PROTOCOL, "server": "...", "version": "...", "chat_provider": "...",
    "folder": "D:/repo", "session": "repo-3f9a"}
-  {"type": "info", "folder": "...", "session": "..."}  (the terminal changed folder)
+  {"type": "info", "folder": "...", "session": "...", "chat_provider": "..."}  (the terminal changed folder, or
+   the chat picked in its web UI; extensions without the "chat_targets" feature read only the folder)
   {"type": "request", "id": "r1", "method": "dom.query", "params": {...}}
   {"type": "pong", "t": ...}
 Extension -> server
@@ -32,6 +33,10 @@ Request methods: tabs.list, dom.query, dom.inspect, dom.pick, and with the "neon
 neon.send (type a message into the Gemini chat) and neon.status. With "neon_images", neon.send accepts
 an images array of {name, data} JPEG previews (base64) and returns image_count. Extensions without a feature answer its
 methods with an error, and older CLIs ignore events they do not know, so features need no protocol bump.
+With "web_chat", chat.send types into another chat site (src/web-chat.js) and its replies come as chat_reply
+events: {"tab", "chat_path", "delivery_id", "text", "code_blocks"}, or {"tab", "chat_path", "delivery_id",
+"error"} when the site dropped the message or its tab closed. With "chat_targets" (extension 0.7+), the extension follows the chat_provider of info messages, so the
+terminal can switch chats while connected.
 """
 
 from __future__ import annotations
@@ -63,6 +68,7 @@ EXTENSION_HEADER = "X-Win-Gemini-Extension"  # how the extension identifies itse
 CLOSE_BUSY = 4002
 CLOSE_PROTOCOL_MISMATCH = 4003
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+TARGETS_FEATURE = "chat_targets"  # the extension follows chat switches sent in info messages
 
 _logger = logging.getLogger("win_gemini_cli.bridge")
 # websockets logs handshake noise; keep it off the Rich console unless someone configures logging.
@@ -139,6 +145,7 @@ class BrowserBridge:
         self.server_name = server_name
         self.chat_provider = chat_provider
         self.last_picked: dict[str, Any] | None = None
+        self._client_provider: str | None = None  # the chat provider the connected extension was told
 
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -229,10 +236,36 @@ class BrowserBridge:
             self.folder = folder
             conn = self._conn if self._client_info is not None else None
         if conn is not None:
-            try:
-                self._send(conn, {"type": "info", "folder": folder, "session": self.session})
-            except ConnectionClosed:
-                pass
+            self._send_info(conn)
+
+    def set_chat_provider(self, provider: str) -> None:
+        """Switch the chat whose replies this terminal takes ("gemini", "web" or "clipboard"), telling the extension."""
+        with self._lock:
+            self.chat_provider = provider
+            conn = self._conn if self._client_info is not None else None
+        if conn is not None:
+            self._send_info(conn)
+
+    @property
+    def provider_synced(self) -> bool:
+        """The connected extension knows the current chat provider. An extension without the "chat_targets"
+        feature learns it only from the welcome, so it is out of step after a switch until it reconnects."""
+        with self._lock:
+            return self._client_provider == self.chat_provider
+
+    def _send_info(self, conn: ServerConnection) -> None:
+        with self._lock:
+            provider = self.chat_provider
+            follows = self._client_info is not None and TARGETS_FEATURE in self._client_info.get("features", ())
+            payload = {"type": "info", "folder": self.folder, "session": self.session, "chat_provider": provider}
+        try:
+            self._send(conn, payload)
+        except ConnectionClosed:
+            return
+        if follows:
+            with self._lock:
+                if self._conn is conn:
+                    self._client_provider = provider
 
     def poll_events(self) -> list[BridgeEvent]:
         """Drain events queued by the server thread (non-blocking)."""
@@ -300,6 +333,16 @@ class BrowserBridge:
             if not busy:
                 self._conn = conn
                 self._client_info = None
+                self._client_provider = self.chat_provider
+                welcome = {
+                    "type": "welcome",
+                    "protocol": BRIDGE_PROTOCOL,
+                    "server": self.server_name,
+                    "chat_provider": self.chat_provider,
+                    "version": __version__,
+                    "folder": self.folder,
+                    "session": self.session,
+                }
             report_busy = busy and not self._busy_reported
             if report_busy:
                 self._busy_reported = True
@@ -310,18 +353,7 @@ class BrowserBridge:
             return
 
         try:
-            self._send(
-                conn,
-                {
-                    "type": "welcome",
-                    "protocol": BRIDGE_PROTOCOL,
-                    "server": self.server_name,
-                    "chat_provider": self.chat_provider,
-                    "version": __version__,
-                    "folder": self.folder,
-                    "session": self.session,
-                },
-            )
+            self._send(conn, welcome)
             for raw in conn:
                 self._on_message(conn, raw)
         except ConnectionClosed:
@@ -333,6 +365,7 @@ class BrowserBridge:
                 if was_current:
                     self._conn = None
                     self._client_info = None
+                    self._client_provider = None
                     self._busy_reported = False
             if was_current:
                 self._fail_all_pending("The Chrome extension disconnected before answering.")
@@ -366,6 +399,9 @@ class BrowserBridge:
                 return
             with self._lock:
                 self._client_info = info
+                stale = self._client_provider != self.chat_provider  # switched after the welcome went out
+            if stale:
+                self._send_info(conn)
             self._events.put(BridgeEvent("connected", info))
         elif kind == "response":
             self._resolve(msg)

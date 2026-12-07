@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .bridge import BridgeError, BrowserBridge
+from .chat_targets import BUILT_IN, ChatTarget
 
 NEON_FEATURE = "neon"
 WEB_CHAT_FEATURE = "web_chat"
@@ -64,12 +65,13 @@ def reply_to_relay_text(data: dict[str, Any]) -> str:
 
 
 class ChatAutopilot:
-    """Route messages to the browser provider selected for this session."""
+    """Route messages to the chat picked for this session: Gemini, another chat site, or the clipboard."""
 
     def __init__(
         self,
         bridge: BrowserBridge | None,
         *,
+        target: ChatTarget | None = None,
         provider: str = "clipboard",
         chat_url: str | None = None,
         selectors: dict[str, str] | None = None,
@@ -77,11 +79,12 @@ class ChatAutopilot:
         max_auto_turns: int = DEFAULT_MAX_AUTO_TURNS,
     ) -> None:
         self.bridge = bridge
-        self.provider = provider
-        self.chat_url = chat_url
-        self.selectors = selectors or {}
+        if target is None:
+            target = (BUILT_IN[provider] if provider in ("gemini", "clipboard")
+                      else ChatTarget("custom", "the chat tab", provider, chat_url, dict(selectors or {})))
+        self.target = target
         self.pending_delivery: str | None = None
-        self.enabled = enabled and provider != "clipboard"
+        self.enabled = enabled and target.provider != "clipboard"
         self.max_auto_turns = max_auto_turns
         self.auto_turns = 0  # messages sent in a row without the user stepping in
         self.tab_id: int | None = None
@@ -92,11 +95,36 @@ class ChatAutopilot:
         self._other_chats: dict[str, float] = {}  # tool calls the extension reported from another terminal's chat
 
     @property
+    def provider(self) -> str:
+        return self.target.provider
+
+    @property
+    def chat_url(self) -> str | None:
+        return self.target.url
+
+    @property
+    def selectors(self) -> dict[str, str]:
+        return self.target.selectors
+
+    @property
+    def name(self) -> str:
+        return self.target.name
+
+    def switch(self, target: ChatTarget, *, enabled: bool) -> None:
+        """Send messages to ``target`` from now on. Its first message starts a new chat there."""
+        self.target = target
+        self.enabled = enabled and target.provider != "clipboard"
+        self.auto_turns = 0
+        self.pending_delivery = None
+        self.tab_id, self.tab_title, self.chat_path = None, "", None
+
+    @property
     def available(self) -> bool:
-        """The connected extension supports the selected chat adapter."""
+        """The connected extension supports the selected chat adapter and knows which one it is."""
         if self.provider == "clipboard" or self.bridge is None or not self.bridge.is_connected:
             return False
-        return self.bridge.supports(WEB_CHAT_FEATURE if self.provider == "web" else NEON_FEATURE)
+        return (self.bridge.supports(WEB_CHAT_FEATURE if self.provider == "web" else NEON_FEATURE)
+                and self.bridge.provider_synced)
 
     @property
     def active(self) -> bool:
@@ -144,14 +172,16 @@ class ChatAutopilot:
             if new_chat or submit:
                 self.pending_delivery = None
             if new_chat:
+                if self.tab_id is not None:
+                    params["reuse_tab_id"] = self.tab_id  # its window can show the new chat
                 self.tab_id = None
                 self.chat_path = None
                 self.tab_title = ""
             if not new_chat and self.tab_id is None:
-                raise BridgeError("Press [b] to open a relay chat at the selected URL.")
+                raise BridgeError(f"No {self.name} chat is open yet: start a new chat to open one.")
             if images:
-                raise BridgeError("Paste the image previews into the selected chat with the clipboard controls.")
-            params.update(url=self.chat_url, selectors=self.selectors, delivery_id=uuid4().hex)
+                raise BridgeError(f"Paste the image previews into {self.name} with the clipboard controls.")
+            params.update(url=self.chat_url, selectors=self.selectors, delivery_id=uuid4().hex, name=self.name)
         if images:
             if not self.bridge.supports(IMAGE_FEATURE):
                 raise BridgeError("Reload the updated chatcode bridge extension to send image previews.")

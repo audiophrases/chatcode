@@ -18,7 +18,7 @@ from .workspace import UPLOAD_BYTES, Workspace
 ASSETS = Path(__file__).with_name("ui_assets")
 STATIC_FILES = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icons.svg": "icons.svg"}
 ACTION_BYTES = 64 * 1024
-CHAT_ROUTES = ("/api/chat", "/api/chat/approval", "/api/chat/mode")
+CHAT_ROUTES = ("/api/chat", "/api/chat/approval", "/api/chat/mode", "/api/chat/target")
 GIT_ERRORS = (ValueError, OSError, subprocess.SubprocessError)
 
 
@@ -108,6 +108,9 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
                 return self.respond(200, {"ok": True})
             if path == "/api/chat/mode":
                 chat.change_mode(data.get("mode"))
+                return self.respond(200, {"ok": True})
+            if path == "/api/chat/target":
+                chat.change_target(data)
                 return self.respond(200, {"ok": True})
             text, new_chat = data.get("text", ""), data.get("new_chat", False)
             if not isinstance(text, str) or not isinstance(new_chat, bool):

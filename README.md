@@ -6,17 +6,39 @@ chatcode gives a web chat access to local Windows tools through a reviewed tool-
 
 Run `chatcode` and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. The chat runs in a minimized Chrome window of its own, so the web UI stays in front. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
 
-To automate another chat, give its address:
+To use another chat, pick it in the web UI: the globe menu in the chat view's header, next to **New chat**.
 
-```powershell
-chatcode --chat-url "http://localhost:3000/chat"
-```
+| Chat | What chatcode does |
+| --- | --- |
+| Gemini (the default) | Types into gemini.google.com. |
+| ChatGPT | Types into chatgpt.com. Sign in to ChatGPT in Chrome first: signed out, it may take the message back and ask you to sign in. |
+| Claude | Types into claude.ai. Sign in to Claude in Chrome first. |
+| Grok | Types into grok.com. Sign in to Grok in Chrome first: signed out, it asks you to sign up instead of answering. |
+| DeepSeek | Types into chat.deepseek.com. Sign in to DeepSeek in Chrome first. |
+| Other website… | Asks for the chat's address and types into the chat there: any chatbot, such as Mistral, Perplexity or Qwen. |
+| Clipboard | Copies each message for you to paste into any chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. |
 
-`--chat-url` opens the supplied URL in a new tab in the connected Chrome profile. Use the final signed-in address. This generic adapter sends text and watches for a new assistant reply in that conversation. Use **T** in the terminal for follow-ups. Unlike the Gemini adapter, it cannot send images: for those, follow the clipboard instructions and copy that turn’s reply back to the terminal.
+Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension; the chat view asks you to reload an older one.
 
-`chatcode --no-autopilot` relays every message through the clipboard instead, which works with any web chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. **G** in the terminal turns the autopilot on or off at any time.
+On sites other than Gemini:
 
-If a site uses custom controls, pass CSS selectors matching its editor, submit button and individual assistant messages, for example `--composer-selector "#prompt" --send-selector "#send" --reply-selector ".assistant-message"`. Use `--busy-selector` for a visible indicator while the reply is streaming. The adapter returns the reply once the text has settled for three seconds and the indicator is clear. For chats that assign a new URL after the first submission, `--user-selector` identifies the posted prompt. When controls or replies cannot be detected, copy the reply manually and continue through the clipboard.
+- **Images:** chatcode cannot attach image previews. For those, follow the clipboard instructions and copy that turn's reply back to the terminal.
+- **Replies:** a reply counts as finished once its text has not changed for three seconds and the site no longer shows a stop button.
+- **Refused messages:** the terminal and the chat view say why, and the message is copied to the clipboard, when the site:
+  - takes the message back without answering (signed-out ChatGPT does this, with "Sign in to continue");
+  - answers with a box asking you to sign in or sign up (signed-out Grok does this);
+  - shows no answer that chatcode can find within 3 minutes;
+  - or its tab is closed while it answers.
+- **Pages chatcode doesn't know:** for **Other website…**, and for whatever a known site's settings leave out, chatcode works the page out as you would:
+  - the message box is the one text box on the page;
+  - the send button is the submit or "Send" button beside it, or else Enter sends;
+  - your message is where the page shows its opening words;
+  - the answer is the rendered markdown, or the conversation turn, that appears after your message.
+- **When that guess is wrong:** the settings for ChatGPT, Claude and Grok match those pages as they were when checked, and a redesign can break them. Messages that cannot be typed in go to the clipboard, and the error names what was missing. **Other website…** takes optional CSS selectors for a page that needs them: the message box, the send button, each assistant reply, your own messages, and an indicator shown while the reply is streaming.
+
+To try a chatbot that isn't in the menu, sign in to it in Chrome, choose **Other website…**, and give the address of its new-chat page. chatcode sends it the startup prompt; whether the model then follows the tool-call format is up to the model.
+
+`chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal turns the autopilot on or off at any time.
 
 ## Several terminals
 
@@ -53,7 +75,7 @@ Drop files onto the workspace or use **Upload files** to add them to the reposit
 
 ### Chat
 
-**Chat** shows the relay conversation: your tasks, the assistant's replies, and each batch of tool calls as it runs. A message sent there goes to the chat the same way as **T** in the terminal: typed in by the browser adapter, or copied to the clipboard for you to paste. **New chat** starts a fresh relay chat, like **B**, and uses any text in the box as its first task. `chatcode --ui` has no relay session, so its chat view only explains how to start one.
+**Chat** shows the relay conversation: your tasks, the assistant's replies, and each batch of tool calls as it runs. A message sent there goes to the chat the same way as **T** in the terminal: typed in by the browser adapter, or copied to the clipboard for you to paste. **New chat** starts a fresh relay chat, like **B**, and uses any text in the box as its first task. The globe menu next to it picks the chat to type into (see [Choose a chat](#choose-a-chat)). `chatcode --ui` has no relay session, so its chat view only explains how to start one.
 
 ### Approvals
 

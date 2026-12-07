@@ -1,13 +1,18 @@
 // Runs the extension's service worker (chrome-extension/src/background.js) in Node against stand-in chrome.*
-// APIs and a stand-in chatcode terminal, then sends it neon.send requests the way the terminal does.
-// Prints "passed", or the first failed check. Run by tests/test_background_worker.py.
+// APIs and a stand-in chatcode terminal, then sends it neon.send and chat.send requests the way the terminal does.
+// Prints "passed", or the failed checks. Run by tests/test_background_worker.py.
 
 const GEMINI = 'https://gemini.google.com';
+const CHATGPT = 'https://chatgpt.com';
+const redirects = new Map(); // address -> where the site sends a new window instead (a sign-in page)
+let registered = null; // the page shim's content script registration
 const tabs = new Map(); // id -> tab
 const calls = []; // [api, ...args]
 let nextTabId = 100;
 let nextWindowId = 10;
 let onMessage = null; // the worker's runtime.onMessage listener
+const onTabRemoved = []; // the worker's tabs.onRemoved listeners
+const events = []; // events the worker sent the terminal
 
 function addTab(props) {
   const tab = { id: nextTabId++, windowId: nextWindowId++, status: 'complete', active: true, discarded: false,
@@ -49,12 +54,12 @@ globalThis.chrome = {
       calls.push(['tabs.reload', id]);
       Object.assign(tabs.get(id), { discarded: false, status: 'complete' });
     },
-    onActivated: listener(), onUpdated: listener(), onRemoved: listener(),
+    onActivated: listener(), onUpdated: listener(), onRemoved: { addListener(fn) { onTabRemoved.push(fn); } },
   },
   windows: {
     async create(props) {
       calls.push(['windows.create', props]);
-      const tab = addTab({ url: props.url });
+      const tab = addTab({ url: redirects.get(props.url) || props.url, title: 'Chat' });
       return { id: tab.windowId, tabs: [{ ...tab }] };
     },
     async update(id, props) {
@@ -62,8 +67,30 @@ globalThis.chrome = {
     },
   },
   scripting: {
-    async executeScript({ target, files, args }) {
-      if (files) return [{}];
+    async getRegisteredContentScripts({ ids }) {
+      return registered && ids.includes(registered.id) ? [registered] : [];
+    },
+    async registerContentScripts([script]) {
+      calls.push(['registerContentScripts', script]);
+      registered = script;
+    },
+    async updateContentScripts([script]) {
+      calls.push(['updateContentScripts', script]);
+      registered = script;
+    },
+    async executeScript({ target, files, func, args, world }) {
+      if (files) {
+        calls.push(['inject', target.tabId, files[0], world || 'ISOLATED']);
+        return [{}];
+      }
+      if (func?.name === 'deliverToChat') {
+        // Like a chat site, a new chat gets its own address once its message is in.
+        const [params] = args;
+        calls.push(['deliver', target.tabId, params]);
+        const tab = tabs.get(target.tabId);
+        if (params.new_chat && params.submit) tab.url = `${CHATGPT}/c/assigned${tab.id}`;
+        return [{ documentId: `doc${tab.id}`, result: { submitted: params.submit, chat_path: tab.url } }];
+      }
       const [command, params] = args;
       calls.push(['page', target.tabId, command, params]);
       const tab = tabs.get(target.tabId);
@@ -100,6 +127,7 @@ globalThis.WebSocket = class {
   send(raw) {
     const msg = JSON.parse(raw);
     if (msg.type === 'response') responses.get(msg.id)?.(msg);
+    if (msg.type === 'event') events.push(msg);
   }
   close() {}
 };
@@ -109,14 +137,14 @@ while (!terminal) await new Promise((resolve) => setTimeout(resolve, 10));
 await new Promise((resolve) => setTimeout(resolve, 20));
 
 let nextRequest = 1;
-function neonSend(params) {
+function request(method, params) {
   const id = nextRequest++;
   return new Promise((resolve) => {
     responses.set(id, resolve);
-    terminal.emit('message', { data: JSON.stringify({ type: 'request', id, method: 'neon.send',
-      params: { text: 'hello', timeout_ms: 5000, ...params } }) });
+    terminal.emit('message', { data: JSON.stringify({ type: 'request', id, method, params }) });
   });
 }
+const neonSend = (params) => request('neon.send', { text: 'hello', timeout_ms: 5000, ...params });
 
 const failures = [];
 function check(ok, message) {
@@ -183,6 +211,99 @@ const answered = await new Promise((resolve) => {
 check(answered && answered - asked >= 70, `tick answered after ${answered && answered - asked} ms`);
 // Only content scripts in tabs get one; nothing else may hold the worker's message channel open.
 check(onMessage({ type: 'wg:tick', ms: 80 }, { id: 'harness' }, () => {}) === undefined, 'a tick without a tab is ignored');
+
+// ---------------------------------------------------------------------------- another chat site, picked in the web UI
+
+const webSend = (params) => request('chat.send', { text: 'hello', url: `${CHATGPT}/`, name: 'ChatGPT',
+  selectors: { composer: '#prompt-textarea' }, submit: true, delivery_id: `d${nextRequest}`, ...params });
+
+// Until the terminal picks a chat site, chat.send is refused.
+reply = await webSend({ new_chat: true });
+check(!reply.ok && /not picked a chat site/.test(reply.error), `before the switch: ${JSON.stringify(reply)}`);
+
+// The terminal switches to ChatGPT: the extension follows its info message.
+terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', chat_provider: 'web' }) });
+
+// A new ChatGPT chat opens in a minimized window of its own, with the page shim registered for the site first.
+mark = calls.length;
+reply = await webSend({ new_chat: true });
+check(reply.ok && reply.result.submitted, `new ChatGPT chat: ${JSON.stringify(reply)}`);
+check(JSON.stringify(created(mark)) === JSON.stringify([{ url: `${CHATGPT}/`, focused: false, state: 'minimized' }]),
+  `ChatGPT window: ${JSON.stringify(created(mark))}`);
+const registration = since(mark).find(([api]) => api === 'registerContentScripts')?.[1];
+check(registration?.world === 'MAIN' && registration.runAt === 'document_start' &&
+  JSON.stringify(registration.matches) === JSON.stringify(['https://chatgpt.com/*']), `shim registration: ${JSON.stringify(registration)}`);
+const chatTab = reply.result.tab.id;
+check(since(mark).some(([api, id, file, world]) => api === 'inject' && id === chatTab && file === 'src/neon-page.js' && world === 'MAIN'),
+  'the open page gets the shim too');
+check(since(mark).some(([api, id, props]) => api === 'tabs.update' && id === chatTab && props.autoDiscardable === false),
+  'the ChatGPT tab must not be discardable');
+check(!since(mark).some(([api, , props]) => api === 'windows.update' || (api === 'tabs.update' && props.active)),
+  'a submitted message must not bring ChatGPT to the front');
+const deliver = since(mark).find(([api]) => api === 'deliver')?.[2];
+check(deliver?.site === 'ChatGPT' && deliver.selectors.composer === '#prompt-textarea' && deliver.url === `${CHATGPT}/`,
+  `delivery: ${JSON.stringify(deliver)}`);
+const chatPath = reply.result.chat_path;
+
+// The next message goes to the same conversation, even when it was sent from the new-chat address.
+for (const path of [chatPath, `${CHATGPT}/`]) {
+  mark = calls.length;
+  reply = await webSend({ tab_id: chatTab, chat_path: path });
+  check(reply.ok && !created(mark).length && since(mark).some(([api, id]) => api === 'deliver' && id === chatTab),
+    `follow-up from ${path}: ${JSON.stringify(reply)}`);
+}
+
+// A new chat reuses the window of the last one.
+mark = calls.length;
+reply = await webSend({ new_chat: true, reuse_tab_id: chatTab });
+check(reply.ok && reply.result.tab.id === chatTab && !created(mark).length &&
+  since(mark).some(([api, id, props]) => api === 'tabs.update' && id === chatTab && props.url === `${CHATGPT}/`),
+  `reused window: ${JSON.stringify(reply)}`);
+
+// Its window was closed: the conversation opens again at its address.
+const conversation = reply.result.chat_path;
+tabs.delete(chatTab);
+mark = calls.length;
+reply = await webSend({ tab_id: chatTab, chat_path: conversation });
+check(reply.ok && created(mark)[0]?.url === conversation && created(mark)[0]?.state === 'minimized',
+  `closed ChatGPT chat: ${JSON.stringify(reply)} ${JSON.stringify(created(mark))}`);
+
+// The page reports that ChatGPT dropped the message (signed out, "Sign in to continue"): the terminal hears why.
+const reopened = reply.result.tab.id;
+reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'dropped' });
+const page = { id: 'harness', frameId: 0, origin: CHATGPT, documentId: `doc${reopened}`, tab: { ...tabs.get(reopened) } };
+let heard = events.length;
+onMessage({ type: 'wg:chat-reply', delivery_id: 'dropped', chat_path: tabs.get(reopened).url,
+  error: 'ChatGPT took the message back without answering.' }, page);
+let event = events[heard];
+check(event?.event === 'chat_reply' && event.data.delivery_id === 'dropped' && event.data.error === 'ChatGPT took the message back without answering.' &&
+  !('text' in event.data), `dropped message: ${JSON.stringify(events.slice(heard))}`);
+onMessage({ type: 'wg:chat-reply', delivery_id: 'dropped', chat_path: tabs.get(reopened).url, text: 'late' }, page);
+check(events.length === heard + 1, 'nothing more is forwarded for a delivery already answered');
+
+// The ChatGPT tab closes while it answers: the terminal stops waiting.
+reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'closing' });
+tabs.delete(reopened);
+heard = events.length;
+for (const fn of onTabRemoved) fn(reopened, { windowId: 1, isWindowClosing: true });
+event = events[heard];
+check(event?.event === 'chat_reply' && event.data.delivery_id === 'closing' &&
+  event.data.error === 'The ChatGPT tab was closed before it answered.', `closed while answering: ${JSON.stringify(events.slice(heard))}`);
+for (const fn of onTabRemoved) fn(reopened, { windowId: 1, isWindowClosing: true });
+check(events.length === heard + 1, 'a closed tab is reported once');
+
+// A signed-out site sends its window elsewhere: say so, and type nothing.
+redirects.set(`${CHATGPT}/`, 'https://auth.openai.com/log-in');
+mark = calls.length;
+reply = await webSend({ new_chat: true });
+check(!reply.ok && /ChatGPT sent its window to auth\.openai\.com: sign in/.test(reply.error) &&
+  !since(mark).some(([api]) => api === 'deliver'), `sign-in page: ${JSON.stringify(reply)}`);
+redirects.clear();
+
+// Back to Gemini: chat.send is refused again.
+terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', chat_provider: 'gemini' }) });
+reply = await webSend({ new_chat: true });
+check(!reply.ok, 'chat.send after switching back to Gemini');
 
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);
