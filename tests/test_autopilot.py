@@ -367,29 +367,33 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     assert waiting() == {"text": "Waiting for ChatGPT to answer (0 s).", "can_finish": True}
 
     report = {"provider": "web", "tab": {"id": 77, "title": "ChatGPT"}, "chat_path": "https://chatgpt.com/c/1",
-              "delivery_id": delivery, "chars": 0, "busy": True, "guessed": False, "preview": ""}
+              "delivery_id": delivery, "chars": 0, "busy": True, "guessed": False}
     ap.note_progress({**report, "delivery_id": "an earlier one"})  # not this message: ignored
     assert waiting()["text"] == "Waiting for ChatGPT to answer (0 s)."
     ap.note_progress(report)
     assert waiting()["text"] == "ChatGPT is working on an answer (0 s): no answer text on its page yet."
-    ap.note_progress({**report, "chars": 1234, "preview": "Here is what"})
-    assert waiting()["text"] == ('ChatGPT is answering (0 s): 1,234 characters so far, and it shows a stop button. '
-                                 'It starts: "Here is what…"')
-    ap.note_progress({**report, "chars": 12, "busy": False, "preview": "Here is what"})
+    long = "Here is what\n\n" + "x" * 120
+    ap.note_progress({**report, "chars": len(long), "text": long, "code_blocks": []})
+    assert waiting()["text"] == ('ChatGPT is answering (0 s): 134 characters so far, and it shows a stop button. '
+                                 f'It starts: "Here is what {"x" * 87}…"')
+    ap.note_progress({**report, "chars": 12, "text": "Here is what", "code_blocks": []})
+    ap.note_progress({**report, "chars": 12, "busy": False})  # the answer has not changed since: its text stays
     assert waiting()["text"] == ('ChatGPT\'s answer has 12 characters (0 s). It counts as finished once it stops '
                                  'changing for 3 seconds. It starts: "Here is what"')
     ap.sent_at -= 75
     ap.progress_at -= 12  # the page has not reported for 12 seconds
     assert waiting()["text"].startswith("ChatGPT's page stopped reporting 12 s ago: it may have reloaded.")
+    kept = ap.progress
     ap.progress = None
     assert waiting()["text"].startswith("Waiting for ChatGPT to answer (1 min 15 s), but its page has not reported")
+    ap.progress = kept
 
     # "Use the answer so far": the page sends what it shows, which arrives as the reply.
     session.chat_log.finish_answer()
     cli._deliver_web_messages(session)
     assert bridge.methods[-1] == "chat.finish" and bridge.sent[-1] == {"delivery_id": delivery}
     assert ap.pending_delivery == delivery
-    cli._handle_chat_reply(session, {**report, "chars": None, "text": "Here is what I found so far.", "code_blocks": []})
+    cli._handle_chat_reply(session, {**report, "text": "Here is what I found so far.", "code_blocks": []})
     assert waiting() is None
     assert session.chat_log.snapshot()["entries"][-1]["text"] == "Here is what I found so far."
     asked = len(bridge.methods)
@@ -397,17 +401,31 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     cli._deliver_web_messages(session)
     assert len(bridge.methods) == asked
 
-    # The page reloaded while the next answer came: nothing watches for it there any more.
+    # The page reloaded while the next answer came: nothing watches for it there any more. What it reported of the
+    # answer before then is used.
+    bridge.fail_finish = "chatcode is no longer watching the ChatGPT page: it may have reloaded."
     session.chat_log.submit("and then?")
     cli._deliver_web_messages(session)
     assert ap.pending_delivery and ap.pending_delivery != delivery
-    bridge.fail_finish = ("chatcode is no longer watching the ChatGPT page: it may have reloaded. "
-                          "Copy the answer from the ChatGPT window yourself.")
+    ap.note_progress({**report, "delivery_id": ap.pending_delivery, "chars": 9, "text": "Then this", "code_blocks": []})
     session.chat_log.finish_answer()
     cli._deliver_web_messages(session)
     assert ap.pending_delivery is None and waiting() is None
-    assert session.chat_log.snapshot()["entries"][-1] == {**session.chat_log.snapshot()["entries"][-1],
-                                                          "role": "notice", "text": bridge.fail_finish}
+    notice, answer = session.chat_log.snapshot()["entries"][-2:]
+    assert notice["role"] == "notice" and notice["text"] == (
+        "chatcode is no longer watching the ChatGPT page: it may have reloaded. Using the answer it last reported "
+        "(9 characters).")
+    assert answer["role"] == "assistant" and answer["text"] == "Then this"
+
+    # The same, before the page reported any answer: the user copies it.
+    session.chat_log.submit("and after that?")
+    cli._deliver_web_messages(session)
+    session.chat_log.finish_answer()
+    cli._deliver_web_messages(session)
+    assert ap.pending_delivery is None and waiting() is None
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == (
+        "chatcode is no longer watching the ChatGPT page: it may have reloaded. "
+        "Copy the answer from the ChatGPT window yourself.")
 
 
 def test_an_extension_without_progress_reports_shows_only_that_the_answer_is_awaited(tmp_path, clipboard_spy):

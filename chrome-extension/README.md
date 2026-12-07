@@ -14,7 +14,7 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 4. Reload any Gemini tab that was already open, so it gets the extension's Gemini scripts.
 5. Optional: to inspect `file://` pages, open the extension's **Details** and enable **Allow access to file URLs**.
 
-**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later.
+**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later, and 0.8 shows how their answers are coming along.
 
 ## Choose the destination
 
@@ -123,12 +123,12 @@ Before each connection attempt, the extension sends a plain `GET /probe`, which 
 
 The protocol uses one JSON object per text frame. `src/win_gemini_cli/bridge.py` has the full description; in short:
 
-- **CLI → extension:** `welcome` (with the terminal's `folder`, `session` tag and `chat_provider`), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, (feature `neon`) `neon.send` and `neon.status`, and (feature `web_chat`) `chat.send`. `info {folder, session, chat_provider}` reports a folder change or a chat picked in the web UI. An older extension ignores these fields and `info`.
-- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, `event chat_reply {tab, chat_path, delivery_id, text, code_blocks}` (or `{…, error}` when the site dropped the message or its tab closed), and a `ping` every 20 s, which keeps the MV3 service worker alive.
+- **CLI → extension:** `welcome` (with the terminal's `folder`, `session` tag and `chat_provider`), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, (feature `neon`) `neon.send` and `neon.status`, (feature `web_chat`) `chat.send`, and (feature `chat_progress`) `chat.finish {delivery_id}`, which has the chat page send the answer it shows now, finished or not. `info {folder, session, chat_provider}` reports a folder change or a chat picked in the web UI. An older extension ignores these fields and `info`.
+- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, `event chat_reply {tab, chat_path, delivery_id, text, code_blocks}` (or `{…, error}` when the site dropped the message or its tab closed), (feature `chat_progress`) `event chat_progress {tab, chat_path, delivery_id, chars, busy, guessed}` at least every 2 s while an answer is awaited, with the answer so far as `text` and `code_blocks` whenever it changed, and a `ping` every 20 s, which keeps the MV3 service worker alive.
 
 New abilities are announced in `hello.features` rather than by bumping the protocol: an older extension answers unknown methods with an error (so `chatcode` falls back to the clipboard), and an older `chatcode` ignores events it doesn't know.
 
-The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission. With `chat_targets` (0.7), the extension follows the `chat_provider` of `info` messages; `chatcode` asks you to reload an extension without it before typing into another chat site.
+The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission. With `chat_targets` (0.7), the extension follows the `chat_provider` of `info` messages; `chatcode` asks you to reload an extension without it before typing into another chat site. With `chat_progress` (0.8), the chat view shows what the chat page sees while it waits, and offers **Use the answer so far**.
 
 The tests in `tests/test_browser_tools.py` check that the shared constants in `src/shared.js` (and those repeated in `src/neon.js`) match the Python side and that the manifest key still derives the trusted ID.
 
@@ -139,7 +139,7 @@ The tests in `tests/test_browser_tools.py` check that the shared constants in `s
 | `manifest.json` | MV3 manifest, including the pinned `key`, the Gemini content scripts and the Alt+Shift+P command. |
 | `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions and the chat relay (which tab, new chats, forwarding replies). |
 | `src/neon.js` | Content script on gemini.google.com: types messages into the chat and reports finished relay replies. |
-| `src/web-chat.js` | Injected into ChatGPT, Claude or another picked chat site: types a message and reports the reply to it, or why none came. |
+| `src/web-chat.js` | Injected into ChatGPT, Claude or another picked chat site: types a message, reports what it sees while the answer comes, then the answer, or why none came. |
 | `src/neon-page.js` | Runs in the chat page's own world (Gemini, and any other site picked): keeps animation-frame and idle callbacks and due timers running while the tab is hidden. |
 | `src/inspector.js` | Injected on demand: queries, element descriptions, redaction and the picker overlay. |
 | `src/popup.*` | Toolbar popup: status, connected terminals, Pick button, last picked element and first-port setting. |

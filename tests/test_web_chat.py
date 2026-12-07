@@ -358,13 +358,13 @@ def test_an_answer_that_never_looks_finished_can_be_taken_as_it_stands(tmp_path)
 
             _wait_until(answer_shown, 10)
             report = ap.waiting()["report"]
-            assert report["busy"] and report["preview"].startswith(f"Got {len(prompt)} characters."), report
+            assert report["busy"] and report["text"].startswith(f"Got {len(prompt)} characters."), report
             time.sleep(4)  # long past the 3 seconds an answer needs to stand still
             answer_shown()
             assert not replies and ap.waiting()["silent"] < 3  # still waiting, and still hearing from the page
 
             ap.finish_now()
-            _wait_until(lambda: answer_shown() or replies, 10)
+            _wait_until(lambda: answer_shown() and replies, 10)
             (reply,) = replies
             assert ap.accepts_reply(reply) and reply["text"].startswith(f"Got {len(prompt)} characters."), reply
             assert reply["code_blocks"] == [{"lang": "json", "code": '{"ok": true}'}]

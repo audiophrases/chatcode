@@ -235,9 +235,13 @@ class ChatAutopilot:
         return receipt
 
     def note_progress(self, data: dict[str, Any]) -> None:
-        """Keep what the chat page reports while it waits for the answer to this terminal's message."""
+        """Keep what the chat page reports while it waits for the answer to this terminal's message.
+
+        Reports carry the answer's text only when it changed, so the last text stays until a newer one comes.
+        """
         if self.accepts_reply(data):
-            self.progress, self.progress_at = dict(data), time.monotonic()
+            earlier = self.progress if self.progress and self.progress.get("delivery_id") == data.get("delivery_id") else {}
+            self.progress, self.progress_at = {**earlier, **data}, time.monotonic()
 
     def waiting(self) -> dict[str, Any] | None:
         """The answer this terminal waits for, as the chat page last described it, or None when nothing is awaited.
@@ -257,19 +261,13 @@ class ChatAutopilot:
     def finish_now(self) -> None:
         """Have the chat page send the answer it shows now, finished or not. It comes back as a chat reply.
 
-        Raises BridgeError if it cannot, and then no longer waits for the answer.
+        Raises BridgeError if it cannot. The extension then no longer waits for the answer either.
         """
-        delivery = self.pending_delivery
-        if self.provider != "web" or delivery is None:
+        if self.provider != "web" or self.pending_delivery is None:
             raise BridgeError(f"{self.name} is not answering a message from chatcode.")
-        try:
-            if self.bridge is None or not self.bridge.supports(PROGRESS_FEATURE):
-                raise BridgeError("Reload the chatcode bridge extension in chrome://extensions to use the answer so far.")
-            self.bridge.request("chat.finish", {"delivery_id": delivery}, timeout=20)
-        except BridgeError:
-            if self.pending_delivery == delivery:
-                self.pending_delivery = None
-            raise
+        if self.bridge is None or not self.bridge.supports(PROGRESS_FEATURE):
+            raise BridgeError("Reload the chatcode bridge extension in chrome://extensions to use the answer so far.")
+        self.bridge.request("chat.finish", {"delivery_id": self.pending_delivery}, timeout=20)
 
     def note_reply(self, data: dict[str, Any]) -> None:
         """Follow the chat a reply came from, so the answer to it goes back to the same conversation."""

@@ -609,8 +609,7 @@ function finishWatch(deliveryId) {
 async function webChatFinish(params, link) {
   const pending = link.pendingChat;
   if (!pending || pending.id !== params.delivery_id) throw new Error('This chat is not waiting for an answer.');
-  const stopped = `chatcode is no longer watching the ${pending.site} page: it may have reloaded. ` +
-    `Copy the answer from the ${pending.site} window yourself.`;
+  const stopped = `chatcode is no longer watching the ${pending.site} page: it may have reloaded.`;
   let injection;
   try {
     [injection] = await withTimeout(chrome.scripting.executeScript({
@@ -1058,7 +1057,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       send(link, { type: 'event', event: 'chat_progress', data: {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
         chars: Math.max(0, Number(msg.chars) || 0), busy: msg.busy === true, guessed: msg.guessed === true,
-        preview: String(msg.preview || '').slice(0, 100),
+        // The answer so far, when it changed since the last report.
+        ...(typeof msg.text === 'string' ? { text: msg.text, code_blocks: Array.isArray(msg.code_blocks) ? msg.code_blocks : [] } : {}),
       } });
     }
     return undefined;

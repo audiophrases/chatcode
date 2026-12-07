@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from win_gemini_cli import cli, clipboard
-from win_gemini_cli.autopilot import IMAGE_FEATURE, NEON_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot
+from win_gemini_cli.autopilot import IMAGE_FEATURE, NEON_FEATURE, PROGRESS_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot
 from win_gemini_cli.bridge import (
     BRIDGE_PORT_COUNT,
     BRIDGE_PROTOCOL,
@@ -296,4 +296,4 @@ def test_js_constants_match_python():
     # src/web-chat.js is serialized into the page by itself, so it spells out the tick message and the event too.
     web_chat = (EXT_DIR / "src" / "web-chat.js").read_text(encoding="utf-8")
     assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
-    assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}']" in shared
+    assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', '{PROGRESS_FEATURE}']" in shared

@@ -19,12 +19,12 @@ To use another chat, pick it in the web UI: the globe menu in the chat view's he
 | Other website… | Asks for the chat's address and types into the chat there: any chatbot, such as Mistral or Perplexity. |
 | Clipboard | Copies each message for you to paste into any chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. |
 
-Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension; the chat view asks you to reload an older one.
+Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension, and 0.8 for the chat view to show how an answer is coming along; the chat view asks you to reload an older one.
 
 On sites other than Gemini:
 
 - **Images:** chatcode cannot attach image previews. For those, follow the clipboard instructions and copy that turn's reply back to the terminal.
-- **Replies:** a reply counts as finished once its text has not changed for three seconds and the site no longer shows a stop button.
+- **Replies:** a reply counts as finished once its text has not changed for three seconds and the site no longer shows a stop button. While chatcode waits, the chat view says what it sees on the page: no answer yet, the answer's length so far and how it starts, or a stop button still showing. If the answer is there but chatcode keeps waiting, choose **Use the answer so far**. If the chat page has stopped reporting (it may have reloaded), that button uses the answer the page last reported, or tells you to copy it from the chat window.
 - **Refused messages:** the terminal and the chat view say why, and the message is copied to the clipboard, when the site:
   - takes the message back without answering (signed-out ChatGPT does this, with "Sign in to continue");
   - answers with a box asking you to sign in or sign up (signed-out Grok does this);

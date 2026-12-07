@@ -855,13 +855,24 @@ def _deliver_web_messages(session: RelaySession) -> None:
 def _use_answer_so_far(session: RelaySession) -> None:
     """The web UI's "Use the answer so far": the chat page sends the answer it shows now, finished or not."""
     ap = session.autopilot
-    if ap.waiting() is None:
+    waiting = ap.waiting()
+    if waiting is None:
         return  # the answer came in meanwhile
     try:
         ap.finish_now()
     except BridgeError as exc:
-        console.print(f"[yellow]{escape(str(exc))}[/yellow]")
-        session.chat_log.add("notice", str(exc))
+        report = waiting["report"] or {}
+        saved = report.get("text") if isinstance(report.get("text"), str) else ""
+        if saved.strip():
+            # The page no longer answers, but it reported this much of the answer before it stopped.
+            notice = f"{exc} Using the answer it last reported ({len(saved):,} characters)."
+        else:
+            ap.pending_delivery = None
+            notice = f"{exc} Copy the answer from the {ap.name} window yourself."
+        console.print(f"[yellow]{escape(notice)}[/yellow]")
+        session.chat_log.add("notice", notice)
+        if saved.strip():
+            _handle_chat_reply(session, {**report, "error": None})
         return
     console.print(f"[dim]Taking {escape(ap.name)}'s answer as it stands (Use the answer so far, in the web UI).[/dim]")
 
@@ -886,8 +897,8 @@ def _waiting_text(name: str, waiting: dict[str, Any]) -> str:
         if report.get("busy"):
             return f"{name} is working on an answer ({waited}): no answer text on its page yet."
         return f"No answer from {name} on its page yet ({waited})."
-    shown = str(report.get("preview") or "")
-    found = f' It starts: "{shown}{"…" if chars > len(shown) else ""}"' if shown else ""
+    text = " ".join(str(report.get("text") or "").split())
+    found = f' It starts: "{text[:100]}{"…" if len(text) > 100 else ""}"' if text else ""
     if report.get("busy"):
         return f"{name} is answering ({waited}): {chars:,} characters so far, and it shows a stop button.{found}"
     return (f"{name}'s answer has {chars:,} characters ({waited}). It counts as finished once it stops changing for "

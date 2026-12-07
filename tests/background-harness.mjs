@@ -290,16 +290,19 @@ check(events.length === heard + 1, 'nothing more is forwarded for a delivery alr
 // While ChatGPT answers, the page tells the terminal what it sees.
 reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'slow' });
 heard = events.length;
-const progress = { type: 'wg:chat-progress', delivery_id: 'slow', chat_path: tabs.get(reopened).url, chars: 42, busy: true,
-  guessed: false, preview: 'Here is' };
+const progress = { type: 'wg:chat-progress', delivery_id: 'slow', chat_path: tabs.get(reopened).url, chars: 7, busy: true,
+  guessed: false, text: 'Here is', code_blocks: [{ lang: 'json', code: '{}' }] };
 onMessage(progress, page);
 onMessage({ ...progress, delivery_id: 'dropped' }, page);
 onMessage(progress, { ...page, documentId: 'another-document' });
+const { text: _text, code_blocks: _blocks, ...unchanged } = progress; // the answer has not changed since
+onMessage(unchanged, page);
 event = events[heard];
-check(event?.event === 'chat_progress' && event.data.delivery_id === 'slow' && event.data.chars === 42 &&
-  event.data.busy === true && event.data.guessed === false && event.data.preview === 'Here is' && event.data.tab?.id === reopened,
-  `progress: ${JSON.stringify(events.slice(heard))}`);
-check(events.length === heard + 1, `only progress about the awaited answer is forwarded: ${JSON.stringify(events.slice(heard))}`);
+check(event?.event === 'chat_progress' && event.data.delivery_id === 'slow' && event.data.chars === 7 &&
+  event.data.busy === true && event.data.guessed === false && event.data.text === 'Here is' &&
+  event.data.code_blocks?.[0]?.code === '{}' && event.data.tab?.id === reopened, `progress: ${JSON.stringify(events.slice(heard))}`);
+check(events.length === heard + 2 && events[heard + 1].event === 'chat_progress' && !('text' in events[heard + 1].data),
+  `only progress about the awaited answer is forwarded: ${JSON.stringify(events.slice(heard))}`);
 
 // "Use the answer so far": the page is asked for the answer it shows, which comes as the reply.
 mark = calls.length;

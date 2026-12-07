@@ -286,7 +286,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     };
     const watchUntilAnswered = async () => {
       const deadline = Date.now() + 10 * 60_000;
-      let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0;
+      let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline) {
           await report({ error: `${site} did not finish an answer within 10 minutes.` });
@@ -336,14 +336,16 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
           await report({ text: answer, code_blocks: codeBlocks(parts) });
           return;
         }
-        // Tell chatcode what the page shows: at once when that changes, else every 2 seconds, which also says the
-        // watch is still running.
-        const state = `${working}|${Boolean(answer)}|${guessed}`;
-        if (state !== told || Date.now() - toldAt >= 2000) {
+        // Tell chatcode what the page shows: at once when that changes, the answer so far at most every second, and
+        // at least every 2 seconds, which also says the watch still runs. chatcode keeps the last answer it was told,
+        // so it can use that even if this page stops answering.
+        const state = `${working}|${Boolean(answer)}|${guessed}`, changed = answer !== toldText;
+        if (state !== told || (changed && Date.now() - toldAt >= 1000) || Date.now() - toldAt >= 2000) {
           told = state;
           toldAt = Date.now();
+          toldText = answer;
           progress({ chars: answer.length, busy: working, guessed: guessed && Boolean(answer),
-            preview: normalize(answer).slice(0, 100) });
+            ...(changed ? { text: answer, code_blocks: codeBlocks(parts) } : {}) });
         }
         await sleep(300);
       }

@@ -38,7 +38,8 @@ events: {"tab", "chat_path", "delivery_id", "text", "code_blocks"}, or {"tab", "
 "error"} when the site dropped the message or its tab closed. With "chat_targets" (extension 0.7+), the extension
 follows the chat_provider of info messages, so the terminal can switch chats while connected. With "chat_progress"
 (extension 0.8+), the chat page reports what it sees while the answer is awaited, at least every 2 seconds, as
-chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed", "preview"}. And chat.finish
+chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed"}, plus "text" and
+"code_blocks" (the answer so far) whenever the answer changed since the last one. And chat.finish
 {"delivery_id"} has the page send the answer it shows now, finished or not, as the usual chat_reply event.
 """
 
