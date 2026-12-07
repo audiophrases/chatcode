@@ -62,6 +62,10 @@ BUILT_IN: dict[str, ChatTarget] = {
     # chat.deepseek.com shows only a sign-in page to a signed-out browser, so nothing more could be checked: its page
     # is worked out as on any unknown site, and Enter sends.
     "deepseek": ChatTarget("deepseek", "DeepSeek", "web", "https://chat.deepseek.com/"),
+    # Checked on chat.qwen.ai, signed out, in Dec 2026: one textarea ("Ask Qwen") and, once it holds text, a button
+    # labelled "Send", which the defaults find. Signed out, Qwen first asks for your age, so its answers were not
+    # seen: they are found as on any unknown site.
+    "qwen": ChatTarget("qwen", "Qwen", "web", "https://chat.qwen.ai/"),
     "clipboard": ChatTarget("clipboard", "Clipboard", "clipboard"),
 }
 DEFAULT = BUILT_IN["gemini"]
@@ -73,6 +77,7 @@ CHOICES = [
     ("claude", "Claude", "Types into claude.ai in a minimized Chrome window. Sign in to Claude in Chrome first."),
     ("grok", "Grok", "Types into grok.com in a minimized Chrome window. Sign in to Grok in Chrome first."),
     ("deepseek", "DeepSeek", "Types into chat.deepseek.com in a minimized Chrome window. Sign in to DeepSeek in Chrome first."),
+    ("qwen", "Qwen", "Types into chat.qwen.ai in a minimized Chrome window. Sign in to Qwen in Chrome first."),
     ("custom", "Other website…", "Types into the chat at an address you choose. Page selectors are optional."),
     ("clipboard", "Clipboard", "Copies each message for you to paste into any chat."),
 ]

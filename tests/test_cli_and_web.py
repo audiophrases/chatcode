@@ -97,7 +97,7 @@ def test_cli_manual_paste_end_to_end(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(clipboard, "set_text", lambda text: published.append(text))
     monkeypatch.setattr(clipboard, "get_sequence_number", lambda: 1)
 
-    pasted_payload = '{"protocol": "win-gemini-relay/v1", "tool_calls": [{"id": "t1", "tool": "fs_read", "args": {"path": "hello.txt"}}]}'
+    pasted_payload = '{"protocol": "chatcode-relay/v1", "tool_calls": [{"id": "t1", "tool": "fs_read", "args": {"path": "hello.txt"}}]}'
     inputs = iter(["m", pasted_payload, "END", "q"])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
 
@@ -105,7 +105,7 @@ def test_cli_manual_paste_end_to_end(tmp_path: Path, monkeypatch):
     assert rc == 0
     assert len(published) == 1
     assert "win-gemini-ok" in published[0]
-    assert "[WINDOWS TOOL RESULT | win-gemini-relay/v1]" in published[0]
+    assert "[WINDOWS TOOL RESULT | chatcode-relay/v1]" in published[0]
     assert not (repo_dir / ".relay_logs").exists()
     assert (data_dir / "logs").is_dir()
 

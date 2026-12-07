@@ -22,7 +22,7 @@ from win_gemini_cli.protocol import BOOTSTRAP_HEADER, parse_relay_message
 from win_gemini_cli.runner import RelayRunner
 from win_gemini_cli.sessions import SessionInfo
 
-CALL_JSON = '{\n  "protocol": "win-gemini-relay/v1",\n  "thought": "Read it",\n  "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": "hello.txt"}}]\n}'
+CALL_JSON = '{\n  "protocol": "chatcode-relay/v1",\n  "thought": "Read it",\n  "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": "hello.txt"}}]\n}'
 GEMINI_TAB = {"id": 41, "window_id": 1, "title": "Neon chat - Gemini", "url": "https://gemini.google.com/app/abc123"}
 
 
@@ -306,7 +306,7 @@ def test_picking_a_chat_in_the_web_ui_starts_a_relay_chat_there(tmp_path, clipbo
     assert ap.tab_id == 77 and not clipboard_spy
     status = session.chat_log.snapshot()["status"]
     assert (status["target"], status["target_pending"], status["delivery"]) == ("chatgpt", None, "browser")
-    assert [t[0] for t in status["targets"]] == ["gemini", "chatgpt", "claude", "grok", "deepseek", "custom", "clipboard"]
+    assert [t[0] for t in status["targets"]] == ["gemini", "chatgpt", "claude", "grok", "deepseek", "qwen", "custom", "clipboard"]
     # Every listed chat can be picked.
     for choice, name, _ in status["targets"]:
         if choice != "custom":
@@ -458,7 +458,7 @@ def test_reply_from_gemini_runs_tools_and_types_the_result_back(tmp_path: Path, 
 
     assert len(bridge.sent) == 1
     sent = bridge.sent[0]
-    assert sent["text"].startswith("[WINDOWS TOOL RESULT | win-gemini-relay/v1]")
+    assert sent["text"].startswith("[WINDOWS TOOL RESULT | chatcode-relay/v1]")
     assert "win-gemini-ok" in sent["text"]
     assert sent["tab_id"] == 41 and sent["chat_path"] == "/app/abc123"  # back to the chat it came from
     assert clipboard_spy == []  # nothing to paste by hand
@@ -543,7 +543,7 @@ def test_send_failure_falls_back_to_the_clipboard(tmp_path: Path, clipboard_spy:
 def test_malformed_json_gets_a_few_automatic_corrections_then_the_clipboard(tmp_path: Path, clipboard_spy: list[str]):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
-    broken = '{"protocol": "win-gemini-relay/v1", "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": }}]}'
+    broken = '{"protocol": "chatcode-relay/v1", "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": }}]}'
     for attempt in range(cli.MAX_AUTO_PARSE_RETRIES + 1):
         cli._handle_chat_reply(session, _reply(f"try {attempt}", broken, turn_id=f"t{attempt}"))
     assert len(bridge.sent) == cli.MAX_AUTO_PARSE_RETRIES
@@ -574,18 +574,18 @@ def test_user_commands_go_through_gemini(tmp_path: Path, clipboard_spy: list[str
 
     monkeypatch.setattr("builtins.input", lambda _prompt="": "list the scripts")
     assert cli._handle_command_action("t", session)
-    assert bridge.sent[-1]["text"].startswith("[USER TASK | win-gemini-relay/v1]")
+    assert bridge.sent[-1]["text"].startswith("[USER TASK | chatcode-relay/v1]")
     assert bridge.sent[-1].get("submit") is True
 
     monkeypatch.setattr("builtins.input", lambda _prompt="": "")
     assert cli._handle_command_action("b", session)
     assert bridge.sent[-1].get("new_chat") is True
-    assert bridge.sent[-1]["text"].startswith("# WIN-GEMINI-RELAY BOOTSTRAP")
+    assert bridge.sent[-1]["text"].startswith("# CHATCODE RELAY BOOTSTRAP")
 
     bridge.last_picked = {"tab": {"id": 3, "title": "Quiz", "url": "https://example.com/"}, "element": {"tag": "button"}}
     assert cli._handle_command_action("e", session)
     assert bridge.sent[-1]["submit"] is False
-    assert bridge.sent[-1]["text"].startswith("[BROWSER ELEMENT | win-gemini-relay/v1]")
+    assert bridge.sent[-1]["text"].startswith("[BROWSER ELEMENT | chatcode-relay/v1]")
     assert clipboard_spy == []
 
     assert cli._handle_command_action("g", session)
@@ -603,7 +603,7 @@ def test_web_ui_chat_records_the_conversation_and_delivers_messages(tmp_path: Pa
 
     task = session.chat_log.submit("read hello.txt")
     cli._deliver_web_messages(session)
-    assert bridge.sent[-1]["text"].startswith("[USER TASK | win-gemini-relay/v1]")
+    assert bridge.sent[-1]["text"].startswith("[USER TASK | chatcode-relay/v1]")
     assert bridge.sent[-1]["text"].endswith("read hello.txt")
     cli._handle_chat_reply(session, _reply("Let me look.", CALL_JSON))
     cli._handle_chat_reply(session, _reply("It says win-gemini-ok."))
@@ -794,7 +794,7 @@ OTHER_TAB = {**GEMINI_TAB, "id": 77, "title": "Other chat - Gemini", "url": "htt
 
 
 def _tagged(tag: str, path: str = "hello.txt") -> str:
-    return json.dumps({"protocol": "win-gemini-relay/v1", "session": tag,
+    return json.dumps({"protocol": "chatcode-relay/v1", "session": tag,
                        "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": path}}]})
 
 

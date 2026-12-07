@@ -7,7 +7,8 @@
 // - no answer could be found on the page within 3 minutes, or none finished within 10.
 //
 // Each site's selectors come from chatcode (src/win_gemini_cli/chat_targets.py), and any of them may be left out.
-// Without them it works out the page as a person would:
+// Where one is left out, or finds nothing because the site has changed its page, it works out the page as a person
+// would:
 // - the message box is the one text box on the page;
 // - the send button is the submit or "Send" button next to it, or else Enter sends;
 // - your message is where the page shows its opening words;
@@ -51,11 +52,15 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         // the extension was reloaded: the timer still ends the wait
       }
     });
-    const editorSelector = selectors.composer || 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"]';
+    // A site's own selectors come first. Where one finds nothing (the site has changed its page since), the general
+    // rules take over, as on a site chatcode does not know.
+    const anyEditor = 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"]';
+    const anySend = 'button[type="submit"], button[aria-label^="send" i], button[data-testid="send-button"], [role="button"][aria-label^="send" i]';
+    const editorSelector = selectors.composer || anyEditor;
     const replySelector = selectors.reply || '[data-message-author-role="assistant"], [data-message-role="assistant"], [data-role="assistant"], [data-testid="assistant-message"]';
     const busySelector = selectors.busy || 'button[aria-label^="stop" i], [data-testid^="stop" i], [aria-busy="true"]';
     const userSelector = selectors.user || '[data-message-author-role="user"], [data-message-role="user"], [data-role="user"], [data-testid="user-message"]';
-    const sendSelector = selectors.send || 'button[type="submit"], button[aria-label^="send" i], button[data-testid="send-button"], [role="button"][aria-label^="send" i]';
+    const sendSelector = selectors.send || anySend;
     // Where an answer usually is when the site does not mark it: rendered markdown, else a conversation turn
     // (else, below, whatever follows your message's turn).
     const guessedReplies = ['[class*="markdown" i], [class*="prose" i]', 'article, [role="article"]'];
@@ -75,14 +80,23 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       do { const value = check(); if (value) return value; await sleep(100); } while (Date.now() < deadline);
       return null;
     }
+    const editorsFor = selector => all(selector).filter(el => !el.disabled && !el.readOnly &&
+      (el.isContentEditable || el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement));
+    const lookingSince = Date.now();
     const getEditor = () => {
-      const editors = all(editorSelector).filter(el => !el.disabled && !el.readOnly &&
-        (el.isContentEditable || el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement));
+      let editors = editorsFor(editorSelector);
+      // The site's own message box selector gets a few seconds to match while the page draws, then the one text box.
+      if (!editors.length && selectors.composer && Date.now() - lookingSince >= 5000) editors = editorsFor(anyEditor);
       if (editors.length > 1) throw new Error(`More than one message box matched on ${site}. Set the message box selector.`);
       return editors[0];
     };
-    const editor = await waitFor(getEditor, 8000);
-    if (!editor || location.href !== start) fail(`No message box found on ${site}.`);
+    // A chat just opened in a minimized window can take a while to draw its page.
+    const editor = await waitFor(getEditor, 20_000);
+    if (!editor || location.href !== start) {
+      const why = obstacle();
+      throw new Error(`No message box found on ${site}: its page is "${(document.title.trim() || location.host).slice(0, 80)}" ` +
+        `(${location.host}${location.pathname}).` + (why || ` Open the ${site} window from the taskbar to see what it shows.`));
+    }
     // An empty message box may still hold blank lines (a rich-text editor's empty paragraph): replace those.
     const before = textOf(editor).trim() ? textOf(editor) : '';
     if (submit && (before.trim() || busy() || [...(editor.closest('form')?.querySelectorAll('input[type=file]') || [])].some(el => el.files.length))) {
@@ -114,7 +128,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       return found.filter(el => !found.some(other => other !== el && el.contains(other)));
     };
     const oldReplies = all(replySelector).length, oldUsers = all(userSelector).length;
-    const oldCopies = selectors.user ? 0 : shownCopies().length;
+    const oldCopies = shownCopies().length;
     // A page may show the message twice, as in a list of chats titled by their first message: the copy in the
     // conversation is the one closest to the message box.
     const depth = el => { let d = 0; for (let a = el; a; a = a.parentElement) d++; return d; };
@@ -126,7 +140,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       if (seen && Date.now() - seenAt < 50) return seen;
       seenAt = Date.now();
       const marked = all(userSelector).slice(oldUsers);
-      if (marked.length || selectors.user) return seen = marked;
+      if (marked.length) return seen = marked;
       const copies = shownCopies().slice(oldCopies);
       return seen = copies.length ? [copies.reduce((best, el) => nearEditor(el) >= nearEditor(best) ? el : best)] : [];
     };
@@ -154,29 +168,32 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     // Some sites take a moment to notice the draft: a send pressed at once may send nothing (Grok, Dec 2026).
     await sleep(500);
 
-    // The send button: the one given, else a submit or "Send" button around the message box.
-    const sendScope = () => {
-      if (selectors.send) return document;
+    // The send button: the site's own, else a submit or "Send" button around the message box, else Enter.
+    const waitedFrom = Date.now();
+    const sendButtons = () => {
+      if (selectors.send) {
+        const given = all(selectors.send);
+        if (given.length || Date.now() - waitedFrom < 1000) return given;
+      }
       const form = editor.closest('form');
-      if (form) return form;
+      if (form) return all(anySend, form);
       let el = editor;
       for (let up = 0; up < 6 && el.parentElement; up++) {
         el = el.parentElement;
-        if (all(sendSelector, el).length) return el;
+        if (all(anySend, el).length) return all(anySend, el);
       }
-      return el;
+      return [];
     };
-    const waitedFrom = Date.now();
     const send = await waitFor(() => {
-      const buttons = all(sendSelector, sendScope());
+      const buttons = sendButtons();
       if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
       // No send button at all: most chats send on Enter.
-      if (!buttons.length && !selectors.send && Date.now() - waitedFrom >= 1000) return 'enter';
+      if (!buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
     }, 4000);
     if (!send || !ownsDraft() || busy()) fail(`Could not find ${site}'s send button for the message.`);
     // A guessed answer is new: a footer that was already there is not one.
-    const earlier = new WeakSet(selectors.reply ? [] : document.body.querySelectorAll('*'));
+    const earlier = new WeakSet(document.body.querySelectorAll('*'));
     // Only watch the reply to this submission. History and unrelated conversations stay in the tab.
     globalThis.__webAIChatDelivery = deliveryId;
     if (send === 'enter') {
@@ -217,10 +234,13 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       return [];
     };
     // This message's answer: every reply below it (a turn may have several parts).
+    // Whether the last answer found was guessed from the page, rather than found by the site's reply selector.
+    let guessed = false;
     const newReplies = () => {
       const user = userTurns().at(-1);
       let replies = user ? all(replySelector).filter(el => follows(user, el)) : all(replySelector).slice(oldReplies);
-      if (!replies.length && user && !selectors.reply) {
+      guessed = !replies.length && Boolean(user);
+      if (guessed) {
         for (const guess of guessedReplies) {
           replies = outermost(all(guess).filter(el => follows(user, el) && answerLike(el) &&
             !el.closest('nav, aside, [role="navigation"]')));
@@ -278,7 +298,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         }
         if (answer && Date.now() - since >= 3000) {
           // Guessing from the page, a site's "Sign up to continue" box looks like an answer: it has the buttons.
-          const wall = !selectors.reply && parts.some(el => [...el.querySelectorAll('a, button, [role="button"]')]
+          const wall = guessed && parts.some(el => [...el.querySelectorAll('a, button, [role="button"]')]
             .some(button => /^(sign|log) ?(in|up)\b/i.test(button.innerText.trim())));
           if (wall) {
             await report({ error: `${site} asks you to sign in instead of answering ("${answer.split('\n')[0].slice(0, 80)}"): ` +

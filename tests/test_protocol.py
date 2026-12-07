@@ -7,7 +7,9 @@ from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
 from win_gemini_cli.protocol import (
     PROTOCOL_VERSION,
     USER_TASK_HEADER,
+    _is_outbound_relay_text,
     build_bootstrap_prompt,
+    is_relay_prompt,
     format_parse_error,
     format_tool_results,
     parse_relay_message,
@@ -28,7 +30,7 @@ def test_parse_fenced_json_inside_prose():
 
 ```json
 {
-  "protocol": "win-gemini-relay/v1",
+  "protocol": "chatcode-relay/v1",
   "thought": "Listing workspace files",
   "tool_calls": [
     {"id": "c1", "tool": "fs_list", "args": {"path": "C:/Users/Admin"}}
@@ -61,7 +63,7 @@ def test_parse_raw_json_copy_code_and_aliases():
 def test_parse_repairs_unescaped_windows_backslashes_and_trailing_commas():
     raw = """```json
 {
-  "protocol": "win-gemini-relay/v1",
+  "protocol": "chatcode-relay/v1",
   "tool_calls": [
     {"id": "c1", "tool": "fs_list", "args": {"path": "C:\\Users\\Admin\\Desktop",},},
   ],
@@ -76,7 +78,7 @@ def test_parse_repairs_unescaped_windows_backslashes_and_trailing_commas():
 
 
 def test_parse_final_answer_and_plain_text_ignored():
-    fin = parse_relay_message('{"protocol": "win-gemini-relay/v1", "final_answer": "All done!"}')
+    fin = parse_relay_message('{"protocol": "chatcode-relay/v1", "final_answer": "All done!"}')
     assert fin.kind == "final_answer"
     assert fin.final_answer == "All done!"
 
@@ -85,7 +87,7 @@ def test_parse_final_answer_and_plain_text_ignored():
 
 
 def test_parse_error_for_broken_relay_json():
-    broken = '```json\n{"protocol": "win-gemini-relay/v1", "tool_calls": [ broken }\n```'
+    broken = '```json\n{"protocol": "chatcode-relay/v1", "tool_calls": [ broken }\n```'
     parsed = parse_relay_message(broken)
     assert parsed.kind == "parse_error"
     assert parsed.error is not None
@@ -155,12 +157,27 @@ def test_the_session_tag_travels_in_the_prompt_results_and_tool_calls(tmp_path: 
 
 
 def test_parser_reads_the_session_tag_of_each_reply_kind():
-    calls = '{"protocol": "win-gemini-relay/v1", "session": " repo-3f9a ", "tool_calls": [{"tool": "fs_list"}]}'
+    calls = '{"protocol": "chatcode-relay/v1", "session": " repo-3f9a ", "tool_calls": [{"tool": "fs_list"}]}'
     assert parse_relay_message(calls).session == "repo-3f9a"
-    answer = '{"protocol": "win-gemini-relay/v1", "session": "repo-3f9a", "final_answer": "Done."}'
+    answer = '{"protocol": "chatcode-relay/v1", "session": "repo-3f9a", "final_answer": "Done."}'
     assert parse_relay_message(answer).session == "repo-3f9a"
-    bad = '{"protocol": "win-gemini-relay/v1", "session": "repo-3f9a", "tool_calls": "fs_list"}'
+    bad = '{"protocol": "chatcode-relay/v1", "session": "repo-3f9a", "tool_calls": "fs_list"}'
     assert parse_relay_message(bad).kind == "parse_error" and parse_relay_message(bad).session == "repo-3f9a"
     for odd in ('""', "42", "null", '["repo-3f9a"]'):
         untagged = f'{{"session": {odd}, "tool_calls": [{{"tool": "fs_list"}}]}}'
         assert parse_relay_message(untagged).session is None
+
+
+def test_messages_carry_the_chatcode_name_and_the_old_gemini_name_is_still_read(tmp_path):
+    prompt = build_bootstrap_prompt(get_all_tools(), _ctx(tmp_path))
+    assert prompt.startswith("# CHATCODE RELAY BOOTSTRAP (v1)") and PROTOCOL_VERSION == "chatcode-relay/v1"
+    assert "gemini" not in prompt.lower()
+    # A chat started before the rename still writes the old name, and its messages are still chatcode's own.
+    old_call = '{"protocol": "win-gemini-relay/v1", "tool_calls": [{"id": "c1", "tool": "fs_list", "args": {}}]}'
+    parsed = parse_relay_message(old_call)
+    assert parsed.kind == "tool_calls" and parsed.tool_calls[0].tool == "fs_list"
+    for text in ("# WIN-GEMINI-RELAY BOOTSTRAP (v1)\nYou can call tools.", "[WINDOWS TOOL RESULT | win-gemini-relay/v1]\n...",
+                 "[WINDOWS TOOL RESULT | chatcode-relay/v1]\n...", prompt):
+        assert is_relay_prompt(text) and _is_outbound_relay_text(text)
+    assert _is_outbound_relay_text("[USER TASK | win-gemini-relay/v1]\ncwd: `D:/x`\n\nList the files.")
+    assert not is_relay_prompt("Here are the files you asked for.")

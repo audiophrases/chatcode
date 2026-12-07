@@ -17,9 +17,10 @@
   const MSG_WAKE = 'wg:wake';
   const MSG_TICK = 'wg:tick';
   const FRAMES_EVENT = 'wg-run-frames'; // handled by src/neon-page.js
-  // chatcode's own messages start with one of these, so a reply to them belongs to the relay.
-  const RELAY_PROMPT_RE = /WIN-GEMINI-RELAY BOOTSTRAP|\|\s*win-gemini-relay\/v1\]/;
-  const RELAY_REPLY_RE = /"tool_calls"|win-gemini-relay\/v1/;
+  // chatcode's own messages start with one of these, so a reply to them belongs to the relay. Both names count:
+  // "win-gemini-relay" is from when chatcode worked only with Gemini (src/win_gemini_cli/protocol.py).
+  const RELAY_PROMPT_RE = /(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP|\|\s*(?:chatcode|win-gemini)-relay\/v1\]/;
+  const RELAY_REPLY_RE = /"tool_calls"|(?:chatcode|win-gemini)-relay\/v1/;
   const STABLE_MS = 3000; // only used if Gemini's own "finished" markers are never seen on this page
   const SCAN_INTERVAL_MS = 1000;
 

@@ -69,7 +69,12 @@ TURNS_PAGE = b"""<!doctype html><main><section id="thread"></section>
 # whose. Your message shows a "just now" caption at once; the answer takes 4 seconds to come.
 LIST_PAGE = b"""<!doctype html><main><ul id="thread"></ul>
     <form id="compose"><textarea id="editor"></textarea><button type="submit" aria-label="Send prompt">Go</button></form></main>
-    <script>compose.onsubmit = e => {
+    <script>if (location.pathname.includes('late')) {
+        // Like a chat opened in a minimized window: the message box is drawn some seconds after the page loads.
+        compose.hidden = true;
+        setTimeout(() => { compose.hidden = false; }, 9000);
+    }
+    compose.onsubmit = e => {
         e.preventDefault();
         const text = editor.value; editor.value = '';
         const mine = document.createElement('li');
@@ -285,6 +290,26 @@ def test_a_chat_site_with_no_selectors_is_worked_out_from_its_page(tmp_path, pat
                 else:
                     assert reply["text"] == expected.format(len(prompt))  # not the "just now" under the message
                 ap.note_reply(reply)
+    finally:
+        bridge.stop()
+
+
+def test_a_slow_page_whose_saved_selectors_no_longer_fit_still_works(tmp_path):
+    # A built-in site's selectors go stale when it changes its page: each is tried first, then the general rules.
+    stale = {"composer": "#prompt-textarea", "send": "button[data-testid=send-button]",
+             "reply": "[data-message-role=assistant]", "user": "[data-message-role=user]"}
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/list/late", stale))
+            _wait_until(lambda: ap.available, 15)
+            prompt = "[USER TASK | relay] a message for a page drawn late"
+            ap.send(prompt, new_chat=True)  # the message box shows 9 seconds after the page loads
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            (reply,) = replies
+            assert ap.accepts_reply(reply) and reply.get("text") == f"Answer of {len(prompt)} characters.", reply
     finally:
         bridge.stop()
 

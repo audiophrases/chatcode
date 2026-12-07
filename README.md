@@ -15,7 +15,8 @@ To use another chat, pick it in the web UI: the globe menu in the chat view's he
 | Claude | Types into claude.ai. Sign in to Claude in Chrome first. |
 | Grok | Types into grok.com. Sign in to Grok in Chrome first: signed out, it asks you to sign up instead of answering. |
 | DeepSeek | Types into chat.deepseek.com. Sign in to DeepSeek in Chrome first. |
-| Other website… | Asks for the chat's address and types into the chat there: any chatbot, such as Mistral, Perplexity or Qwen. |
+| Qwen | Types into chat.qwen.ai. Sign in to Qwen in Chrome first: signed out, it asks for your age before you can chat. |
+| Other website… | Asks for the chat's address and types into the chat there: any chatbot, such as Mistral or Perplexity. |
 | Clipboard | Copies each message for you to paste into any chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. |
 
 Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension; the chat view asks you to reload an older one.

@@ -213,7 +213,7 @@ def test_e_shortcut_copies_last_picked_element(tmp_path: Path, monkeypatch):
 
     bridge.last_picked = {"tab": TAB, "element": DETAIL}
     assert cli._handle_command_action("e", session)
-    assert len(published) == 1 and published[0].startswith("[BROWSER ELEMENT | win-gemini-relay/v1]")
+    assert len(published) == 1 and published[0].startswith("[BROWSER ELEMENT | chatcode-relay/v1]")
 
 
 def test_bridge_events_with_markup_in_origin_do_not_crash(capsys):

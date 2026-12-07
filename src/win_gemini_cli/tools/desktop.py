@@ -16,7 +16,7 @@ from PIL import ImageGrab
 
 from .. import clipboard
 from ..models import ExecutionContext, RiskLevel, ToolExecutionOutput, ToolSpec
-from ..protocol import BOOTSTRAP_HEADER, PARSE_ERROR_HEADER, TOOL_RESULT_HEADER
+from ..protocol import is_relay_prompt
 from .common import fail, get_bool, get_str, resolve_windows_path
 
 SW_RESTORE = 9
@@ -310,7 +310,7 @@ def handle_win_clipboard_get(args: dict[str, Any], ctx: ExecutionContext) -> Too
 
     if text is None:
         return ToolExecutionOutput(ok=True, output="(Clipboard currently has no Unicode text.)")
-    if BOOTSTRAP_HEADER in text or TOOL_RESULT_HEADER in text or PARSE_ERROR_HEADER in text:
+    if is_relay_prompt(text):
         return ToolExecutionOutput(
             ok=True,
             output="(Clipboard currently holds the relay protocol message itself; ask the user to copy the target text first if needed.)",
