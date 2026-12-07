@@ -69,10 +69,10 @@ _RISK_STYLES = {
 
 # Each approval mode's name in the web UI and what it does, in the order [a] cycles through them.
 _MODES = {
-    ApprovalMode.TIERED: ("Ask for changes", "Read-only tools run without asking. Other calls wait for your approval."),
+    ApprovalMode.TIERED: ("Ask for changes", "Read-only tools and commands run without asking. Other calls wait for your approval."),
     ApprovalMode.ASK_ALL: ("Ask every time", "Every tool call waits for your approval."),
     ApprovalMode.AUTO_SAFE: ("Ask for changes, allow screenshots",
-                             "Read-only tools and screenshots run without asking. Other calls wait for your approval."),
+                             "Read-only tools and commands, and screenshots, run without asking. Other calls wait for your approval."),
     ApprovalMode.AUTO: ("Auto", "Tool calls run without asking, except calls with a safety warning."),
 }
 _DECISIONS = {"yes": "approved", "no": "denied", "always": "always allow this tool", "batch": "approve the rest of the batch"}
@@ -550,7 +550,7 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         _chat_did_not_answer(session, data["error"].strip())
         return
     text = reply_to_relay_text(data)
-    parsed = parse_relay_message(text)
+    parsed = parse_relay_message(text, from_chat=True)
     if not _is_for_this_terminal(session, parsed.session, "browser", from_my_chat=ap.owns_chat(data)):
         ap.note_other_chat(parsed.raw_json)  # another terminal's conversation
         return
@@ -595,7 +595,7 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
     ([p] and [m], which always run even if the same JSON was handled moments ago).
     """
     runner, relay_state, chat_log = session.runner, session.relay_state, session.chat_log
-    parsed = parse_relay_message(text)
+    parsed = parse_relay_message(text, from_chat=source == "browser")
     if parsed.kind == "ignored":
         if source == "browser":
             _print_chat_answer(text)

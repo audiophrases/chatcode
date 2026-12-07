@@ -30,6 +30,8 @@ _RELAY_PROMPT_RE = re.compile(
     r"(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP"
     r"|\[(?:WINDOWS TOOL RESULT|RELAY PARSE ERROR|BROWSER ELEMENT) \| (?:chatcode|win-gemini)-relay/v1\]"
 )
+# One of those messages itself, as chatcode copies it: its header comes first.
+_OWN_MESSAGE_RE = re.compile(r"\s*(?:#\s*)?(?:" + _RELAY_PROMPT_RE.pattern + ")")
 _USER_TASK_RE = re.compile(r"\s*\[USER TASK \| (?:chatcode|win-gemini)-relay/v1\]")
 
 
@@ -44,8 +46,61 @@ def _tool_call_example(session: str | None = None) -> str:
     payload: dict[str, Any] = {"protocol": PROTOCOL_VERSION}
     if session:
         payload["session"] = session
-    payload["tool_calls"] = [{"tool": "fs_list", "args": {"path": "."}}]
+    payload["tool_calls"] = [{"tool": "shell", "args": {"command": "Get-ChildItem"}}]
     return "```json\n" + json.dumps(payload) + "\n```"
+
+
+# The tools the startup prompt shows, with the arguments worth knowing. A chatbot already knows PowerShell, so `shell`
+# does most of the work; the others do what a shell does badly (edits the user can review) or cannot do (seeing
+# the screen, pages open in Chrome). Every tool still runs when a chat asks for it by name.
+PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
+    ("shell", "command, timeout_sec", "run a PowerShell command in the folder"),
+    ("fs_read", "path, start_line, end_line", "read a text file, 200 lines at a time"),
+    ("fs_edit", "path, old_text, new_text, replace_all", "replace exact text in a file"),
+    ("fs_write", "path, content", "create or overwrite a file"),
+    ("win_screenshot", "title_contains", "screenshot the screen, or one window"),
+    ("image_view", "path, page", "see an image, a PDF page or a screenshot"),
+    ("document_read", "path, page", "read a page of a PDF or a PowerPoint slide"),
+    ("browser_tabs", "", "list the tabs open in Chrome"),
+    ("browser_query", "selector, tab_id", "find elements in a Chrome tab"),
+    ("browser_inspect", "selector, tab_id", "inspect one element's HTML and styles"),
+    ("web_fetch", "url", "read a web page or a local server"),
+)
+
+# Tool names chatbots reach for, and the chatcode tool each one means.
+TOOL_ALIASES: dict[str, str] = {
+    **dict.fromkeys(("shell", "powershell", "pwsh", "terminal", "run", "run_command", "run_shell", "run_terminal_cmd",
+                     "execute", "execute_command", "shell_command", "bash"), "win_powershell"),
+    "cmd": "win_cmd",
+    **dict.fromkeys(("read_file", "read", "view_file", "open_file"), "fs_read"),
+    **dict.fromkeys(("write_file", "create_file", "write", "save_file"), "fs_write"),
+    **dict.fromkeys(("edit_file", "edit", "str_replace", "replace_in_file", "apply_edit"), "fs_edit"),
+    **dict.fromkeys(("list_dir", "list_directory", "list_files", "ls"), "fs_list"),
+    **dict.fromkeys(("search", "search_files", "grep"), "fs_search"),
+    **dict.fromkeys(("screenshot", "take_screenshot"), "win_screenshot"),
+    **dict.fromkeys(("view_image", "open_image"), "image_view"),
+    **dict.fromkeys(("fetch", "fetch_url", "http_get"), "web_fetch"),
+}
+_SHELL_TOOLS = {"win_powershell", "win_cmd"}
+_PATH_ALIASES = dict.fromkeys(("file", "file_path", "filepath", "filename", "file_name"), "path")
+# Argument names chatbots use for chatcode's own, per tool.
+ARG_ALIASES: dict[str, dict[str, str]] = {
+    **dict.fromkeys(_SHELL_TOOLS, {
+        **dict.fromkeys(("cmd", "script", "code", "command_line", "commandline", "input"), "command"),
+        **dict.fromkeys(("timeout", "timeout_s", "timeout_seconds"), "timeout_sec"),
+        **dict.fromkeys(("working_directory", "workdir", "working_dir", "directory", "dir"), "cwd"),
+    }),
+    "fs_read": {**_PATH_ALIASES, "start": "start_line", "end": "end_line", "from_line": "start_line", "to_line": "end_line"},
+    "fs_write": {**_PATH_ALIASES, **dict.fromkeys(("text", "contents", "data", "file_text", "body"), "content")},
+    "fs_edit": {**_PATH_ALIASES,
+                **dict.fromkeys(("old_string", "old_str", "old", "search", "find", "original"), "old_text"),
+                **dict.fromkeys(("new_string", "new_str", "new", "replace", "replacement", "updated"), "new_text")},
+    "fs_list": {**dict.fromkeys(("dir", "directory", "folder"), "path")},
+    "fs_search": {"pattern": "query", "text": "query", **dict.fromkeys(("dir", "directory", "folder"), "path")},
+    "image_view": dict(_PATH_ALIASES),
+    "document_read": dict(_PATH_ALIASES),
+    "web_fetch": {"link": "url", "href": "url"},
+}
 
 
 MAX_SINGLE_TOOL_CHARS = 12_000
@@ -150,34 +205,79 @@ def _extract_balanced_json_objects(text: str) -> list[str]:
     return objects
 
 
-def _try_parse_json(candidate: str) -> tuple[dict[str, Any] | None, list[str], str | None]:
-    """Attempt strict JSON parsing, falling back to safe trailing-comma and Windows-backslash repair."""
+_PYTHON_LITERALS = {"True": "true", "False": "false", "None": "null"}
+
+
+def _clean_outside_strings(raw: str) -> str:
+    """Drop // and /* */ comments, and turn Python's True, False and None into JSON, outside JSON strings."""
+    out: list[str] = []
+    i, n, in_string = 0, len(raw), False
+    while i < n:
+        ch = raw[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 1
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif raw.startswith("//", i):
+            end = raw.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        elif raw.startswith("/*", i):
+            end = raw.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        elif ch.isalpha() and (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] == "_")):
+            word = re.match(r"[A-Za-z_]\w*", raw[i:]).group(0)
+            out.append(_PYTHON_LITERALS.get(word, word))
+            i += len(word)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _try_parse_json(candidate: str) -> tuple[Any, list[str], str | None]:
+    """Parse a JSON object or array, repairing what chat pages and models commonly get wrong.
+
+    Repairs, only when strict parsing fails: curly quotes and non-breaking spaces from a rendered page, comments,
+    Python's True/False/None, trailing commas, unescaped Windows backslashes, and line breaks inside strings.
+    """
     warnings: list[str] = []
     stripped = candidate.strip()
     try:
         parsed = json.loads(stripped)
-        if isinstance(parsed, dict):
-            return parsed, warnings, None
-        return None, warnings, "Expected top-level JSON object."
     except json.JSONDecodeError as orig_err:
-        repaired = _TRAILING_COMMA_RE.sub(r"\1", stripped)
-        repaired = _escape_invalid_backslashes(repaired)
-        if repaired != stripped:
+        plain = stripped.replace(" ", " ").replace("​", "").replace("﻿", "")
+        # Curly quotes last: inside a string they may be the text itself.
+        curly = plain.replace("“", '"').replace("”", '"').replace("„", '"')
+        for variant in dict.fromkeys((plain, curly)):
+            repaired = _escape_invalid_backslashes(_TRAILING_COMMA_RE.sub(r"\1", _clean_outside_strings(variant)))
             try:
-                parsed = json.loads(repaired)
-                if isinstance(parsed, dict):
-                    warnings.append(
-                        "Repaired non-standard JSON (unescaped Windows backslashes or trailing commas)."
-                    )
-                    return parsed, warnings, None
+                parsed = json.loads(repaired, strict=False)  # strict=False: raw line breaks inside strings
+                break
             except json.JSONDecodeError:
-                pass
-        return None, warnings, f"Invalid JSON: {orig_err.msg} (line {orig_err.lineno}, col {orig_err.colno})"
+                continue
+        else:
+            return None, warnings, f"Invalid JSON: {orig_err.msg} (line {orig_err.lineno}, col {orig_err.colno})"
+        warnings.append("Repaired non-standard JSON (such as unescaped Windows backslashes or trailing commas).")
+    if isinstance(parsed, (dict, list)):
+        return parsed, warnings, None
+    return None, warnings, "Expected a JSON object."
 
 
 def _is_outbound_relay_text(text: str) -> bool:
-    """Detect text generated by this CLI itself so the watcher never self-triggers."""
-    if _USER_TASK_RE.match(text) or is_relay_prompt(text):
+    """Detect text generated by this CLI itself so the watcher never self-triggers.
+
+    chatcode's messages start with their header. A reply that only quotes one, further down, is still the chat's.
+    """
+    if _USER_TASK_RE.match(text) or _OWN_MESSAGE_RE.match(text):
         return True
     if '"type": "tool_results"' in text or '"type":"tool_results"' in text:
         return True
@@ -194,7 +294,43 @@ def _looks_like_relay_intent(text: str) -> bool:
     )
 
 
+def _canonical_tool(name: str) -> str:
+    """chatcode's name for a tool as a chat calls it: `shell` is win_powershell, `functions.fs_read` is fs_read."""
+    name = name.strip().lower()
+    for prefix in ("functions.", "function.", "tools.", "default_api."):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return TOOL_ALIASES.get(name, name)
+
+
+def _canonical_args(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments under chatcode's names for them (`file_path` is `path`), unless the chat gave both."""
+    aliases = ARG_ALIASES.get(tool, {})
+    return {(aliases[key] if key in aliases and aliases[key] not in args else key): value for key, value in args.items()}
+
+
+# Keys of a call itself, rather than arguments written beside the tool's name.
+_CALL_KEYS = {"tool", "name", "tool_name", "id", "type", "function", "recipient_name"}
+_ARGS_KEYS = ("args", "arguments", "params", "parameters", "input")
+
+
+def _call_name(item: dict[str, Any]) -> Any:
+    if isinstance(item.get("function"), dict):  # OpenAI: {"type": "function", "function": {"name", "arguments"}}
+        return item["function"].get("name")
+    return item.get("tool") or item.get("name") or item.get("tool_name")
+
+
+def _is_bare_call(item: Any) -> bool:
+    """A single call written without the relay wrapper: {"tool": "shell", "args": {...}}, naming a chatcode tool."""
+    from .tools import get_tool_map  # here: the tools import this module
+
+    name = _call_name(item) if isinstance(item, dict) else None
+    return isinstance(name, str) and _canonical_tool(name) in get_tool_map()
+
+
 def _normalize_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], str | None]:
+    if isinstance(raw_calls, dict):
+        raw_calls = [raw_calls]  # one call, without the array around it
     if not isinstance(raw_calls, list):
         return [], "'tool_calls' must be a JSON array."
 
@@ -202,125 +338,156 @@ def _normalize_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], str | None]:
     for idx, item in enumerate(raw_calls, start=1):
         if not isinstance(item, dict):
             return [], f"tool_calls[{idx - 1}] must be an object."
-        tool_name = item.get("tool") or item.get("name")
+        if isinstance(item.get("function"), dict):
+            item = {**item["function"], "id": item.get("id")}
+        tool_name = _call_name(item)
         if not isinstance(tool_name, str) or not tool_name.strip():
             return [], f"tool_calls[{idx - 1}] is missing a non-empty 'tool' name."
-        raw_args = item.get("args")
+        tool = _canonical_tool(tool_name)
+        raw_args = next((item[key] for key in _ARGS_KEYS if item.get(key) is not None), None)
         if raw_args is None:
-            raw_args = item.get("arguments")
-        if raw_args is None:
-            raw_args = item.get("params")
-        if raw_args is None:
-            args: dict[str, Any] = {}
-        elif isinstance(raw_args, dict):
-            args = raw_args
-        else:
+            # The arguments written beside the tool's name: {"tool": "shell", "command": "dir"}.
+            raw_args = {key: value for key, value in item.items() if key not in _CALL_KEYS}
+        if isinstance(raw_args, str):
+            # Arguments as a JSON string (OpenAI's format), or a shell's command on its own.
+            parsed = _try_parse_json(raw_args)[0] if raw_args.strip().startswith("{") else None
+            if isinstance(parsed, dict):
+                raw_args = parsed
+            elif tool in _SHELL_TOOLS:
+                raw_args = {"command": raw_args}
+        if not isinstance(raw_args, dict):
             return [], f"tool_calls[{idx - 1}].args must be a JSON object."
 
         call_id = item.get("id")
         if not isinstance(call_id, str) or not call_id.strip():
             call_id = f"call_{idx}"
 
-        calls.append(ToolCall(id=call_id.strip(), tool=tool_name.strip(), args=args))
+        calls.append(ToolCall(id=call_id.strip(), tool=tool, args=_canonical_args(tool, raw_args)))
     return calls, None
 
 
-def parse_relay_message(text: str) -> ParsedRelayMessage:
-    """Parse clipboard content copied from Gemini Neon into structured tool calls or final answer."""
-    if not text or not text.strip():
-        return ParsedRelayMessage(kind="ignored")
+def _relay_message(candidate: str, *, bare_calls: bool) -> ParsedRelayMessage | None:
+    """The relay message in one JSON candidate, or None if it is some other JSON.
 
-    if _is_outbound_relay_text(text):
-        return ParsedRelayMessage(kind="ignored")
+    ``bare_calls`` also reads calls written without the relay wrapper (a call object, or an array of them). Only code
+    blocks get that: JSON quoted in prose may be an example.
+    """
+    obj, warnings, err = _try_parse_json(candidate)
+    if obj is None:
+        return ParsedRelayMessage(kind="parse_error", error=err) if _looks_like_relay_intent(candidate) else None
 
-    candidates: list[str] = []
-    for lang, body in _FENCED_BLOCK_RE.findall(text):
-        lang_norm = lang.strip().lower()
-        body_s = body.strip()
-        if lang_norm in {"json", "jsonc", "neon-tool", "tool", ""} and body_s.startswith("{"):
-            candidates.append(body_s)
-
-    stripped = text.strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        candidates.append(stripped)
-
-    for obj in _extract_balanced_json_objects(text):
-        if obj not in candidates:
-            candidates.append(obj)
-
-    if not candidates:
-        if _looks_like_relay_intent(text):
-            return ParsedRelayMessage(
-                kind="parse_error",
-                error="Detected relay markers but could not find a complete JSON object.",
-            )
-        return ParsedRelayMessage(kind="ignored")
-
-    # Prefer candidates that explicitly look like relay payloads.
-    prioritized = sorted(
-        candidates,
-        key=lambda c: (
-            '"tool_calls"' in c or '"final_answer"' in c or any(name in c for name in PROTOCOL_NAMES),
-            '"tool"' in c,
-            len(c),
-        ),
-        reverse=True,
-    )
-
-    last_error: str | None = None
-    for cand in prioritized:
-        obj, warnings, err = _try_parse_json(cand)
-        if obj is None:
-            if _looks_like_relay_intent(cand):
-                last_error = err
-            continue
-
+    thought = session = None
+    if isinstance(obj, list):
+        if not (bare_calls and obj and all(_is_bare_call(item) for item in obj)):
+            return None
+        raw_calls, has_protocol, has_final = obj, False, False
+    else:
+        raw_calls = next((obj[key] for key in ("tool_calls", "calls", "tool_call") if obj.get(key) is not None), None)
         has_protocol = obj.get("protocol") in PROTOCOL_NAMES
-        has_tool_calls = "tool_calls" in obj
-        has_final = "final_answer" in obj
-        if not (has_protocol or has_tool_calls or has_final):
-            continue
-
+        has_final = obj.get("final_answer") is not None
+        if raw_calls is None and not has_final and bare_calls and _is_bare_call(obj):
+            raw_calls = [obj]
+        if not (has_protocol or raw_calls is not None or has_final or "tool_calls" in obj):
+            return None
         thought = obj.get("thought") or obj.get("note")
         if thought is not None and not isinstance(thought, str):
             thought = str(thought)
         session = obj.get("session")
         session = session.strip() if isinstance(session, str) and session.strip() else None
 
-        if has_tool_calls and obj["tool_calls"] is not None:
-            calls, norm_err = _normalize_tool_calls(obj["tool_calls"])
-            if norm_err:
-                return ParsedRelayMessage(kind="parse_error", error=norm_err, raw_json=cand, session=session)
-            if calls:
-                return ParsedRelayMessage(
-                    kind="tool_calls",
-                    thought=thought,
-                    tool_calls=calls,
-                    warnings=warnings,
-                    raw_json=cand,
-                    session=session,
-                )
+    if raw_calls is not None:
+        calls, norm_err = _normalize_tool_calls(raw_calls)
+        if norm_err:
+            return ParsedRelayMessage(kind="parse_error", error=norm_err, raw_json=candidate, session=session)
+        if calls:
+            return ParsedRelayMessage(kind="tool_calls", thought=thought, tool_calls=calls, warnings=warnings,
+                                      raw_json=candidate, session=session)
+    if has_final:
+        return ParsedRelayMessage(kind="final_answer", thought=thought, final_answer=str(obj["final_answer"]),
+                                  warnings=warnings, raw_json=candidate, session=session)
+    if has_protocol:
+        return ParsedRelayMessage(
+            kind="parse_error",
+            error="Relay JSON had 'protocol' but neither non-empty 'tool_calls' nor 'final_answer'.",
+            raw_json=candidate,
+            session=session,
+        )
+    return None
 
-        if has_final and obj["final_answer"] is not None:
-            return ParsedRelayMessage(
-                kind="final_answer",
-                thought=thought,
-                final_answer=str(obj["final_answer"]),
-                warnings=warnings,
-                raw_json=cand,
-                session=session,
-            )
 
-        if has_protocol:
-            return ParsedRelayMessage(
-                kind="parse_error",
-                error="Relay JSON had 'protocol' but neither non-empty 'tool_calls' nor 'final_answer'.",
-                raw_json=cand,
-                session=session,
-            )
+def _merged(messages: list[ParsedRelayMessage]) -> ParsedRelayMessage:
+    """The tool calls of several code blocks in one reply, as one batch: each call once, with ids of its own."""
+    if len(messages) == 1:
+        return messages[0]
+    calls: list[ToolCall] = []
+    seen: set[tuple[str, str]] = set()
+    for message in messages:
+        for call in message.tool_calls:
+            key = (call.tool, json.dumps(call.args, sort_keys=True, default=str))
+            if key in seen:
+                continue  # the same call shown twice
+            seen.add(key)
+            if any(call.id == other.id for other in calls):
+                call = ToolCall(id=f"call_{len(calls) + 1}", tool=call.tool, args=call.args)
+            calls.append(call)
+    return ParsedRelayMessage(
+        kind="tool_calls",
+        thought=next((m.thought for m in messages if m.thought), None),
+        tool_calls=calls,
+        warnings=[warning for m in messages for warning in m.warnings],
+        raw_json="\n".join(m.raw_json or "" for m in messages),
+        session=next((m.session for m in messages if m.session), None),
+    )
 
-    if last_error:
-        return ParsedRelayMessage(kind="parse_error", error=last_error)
+
+_JSON_FENCE_LANGS = {"json", "jsonc", "json5", "neon-tool", "tool", ""}
+
+
+def parse_relay_message(text: str, *, from_chat: bool = False) -> ParsedRelayMessage:
+    """Read the tool calls (or final answer) in a reply from the chat.
+
+    Code blocks come first, in order, and all their tool calls run as one batch. Then JSON written in the prose.
+    ``from_chat`` says the text is the chat's own answer (read from the page), so quoting one of chatcode's messages
+    in it does not make it one; text from the clipboard may be chatcode's own message, and is then ignored.
+    """
+    if not text or not text.strip():
+        return ParsedRelayMessage(kind="ignored")
+
+    if not from_chat and _is_outbound_relay_text(text):
+        return ParsedRelayMessage(kind="ignored")
+
+    blocks = [body.strip() for lang, body in _FENCED_BLOCK_RE.findall(text)
+              if lang.strip().lower() in _JSON_FENCE_LANGS and body.strip()[:1] in ("{", "[")]
+    stripped = text.strip()
+    if stripped[:1] in ("{", "[") and stripped[-1:] in ("}", "]") and stripped not in blocks:
+        blocks.append(stripped)  # a code block copied on its own
+    found = [message for message in (_relay_message(block, bare_calls=True) for block in blocks) if message]
+    with_calls = [message for message in found if message.kind == "tool_calls"]
+    if with_calls:
+        return _merged(with_calls)
+    answer = next((message for message in found if message.kind == "final_answer"), None)
+    if answer is not None:
+        return answer
+
+    # JSON written in the prose: the one that looks most like a relay message.
+    prose = [obj for obj in _extract_balanced_json_objects(text) if obj.strip() not in blocks]
+    prose.sort(key=lambda c: ('"tool_calls"' in c or '"final_answer"' in c or any(name in c for name in PROTOCOL_NAMES),
+                              '"tool"' in c, len(c)), reverse=True)
+    error = next((message for message in found if message.kind == "parse_error"), None)
+    for candidate in prose:
+        message = _relay_message(candidate, bare_calls=False)
+        if message is None:
+            continue
+        if message.kind != "parse_error":
+            return message
+        error = error or message
+    if error is not None:
+        return error
+    if not blocks and not prose and _looks_like_relay_intent(text):
+        return ParsedRelayMessage(
+            kind="parse_error",
+            error="Detected relay markers but could not find a complete JSON object.",
+        )
     return ParsedRelayMessage(kind="ignored")
 
 
@@ -338,25 +505,35 @@ def build_bootstrap_prompt(
     ctx: ExecutionContext,
     task: str | None = None,
 ) -> str:
-    """Build the relay instructions, tool catalog, and optional first task."""
+    """Build the relay instructions, the short tool list, and the optional first task.
+
+    It stays short: the chatbot already knows PowerShell, so it needs the format, a few rules and the tools that do
+    what a shell cannot do well (PROMPT_TOOLS).
+    """
     task = (task or "").strip()
     task_section = f"## Task\n{task}" if task else "Ask the user what they would like to do."
-    session_line = (
-        f'\nKeep `"session": "{ctx.session_tag}"` in every block. It tells this terminal that the calls are for it.'
+    available = {spec.name for spec in tools}
+    tool_lines = "\n".join(
+        f"- {name}({args}): {what}" for name, args, what in PROMPT_TOOLS if TOOL_ALIASES.get(name, name) in available
+    )
+    session_rule = (
+        f'- Keep `"session": "{ctx.session_tag}"` in every block: it tells this PC\'s terminal that the calls are for it.\n'
         if ctx.session_tag else ""
     )
     return f"""{BOOTSTRAP_HEADER}
-Windows working directory: `{ctx.cwd.as_posix()}` | Shell: `{ctx.default_shell}`
+This chat can use a Windows PC through chatcode, in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell}).
 
-To use a Windows tool, send one fenced JSON block like this and wait for the result.
-{_tool_call_example(ctx.session_tag)}{session_line}
-Use forward slashes in paths. Batch up to 6 independent [read] calls. Wait for results before dependent steps.
-Request destructive actions only when the user explicitly asks. The terminal handles approvals.
-Base claims about local state on tool results. Never describe an image you cannot see: if a preview is missing, say so and ask the user to paste it.
-Answer or ask for clarification in Markdown when no tool call is needed.
+To use it, reply with a JSON block like this one, then stop. The results come back in the next message.
+{_tool_call_example(ctx.session_tag)}
+{session_rule}- Calls that don't depend on each other can share one block.
+- Use the PowerShell commands you know. Commands that change something wait for the user's approval.
+- Change files with fs_edit or fs_write rather than commands, so the user can review the change. Write paths with /.
+- Don't delete or overwrite anything the user didn't ask you to.
+- Say only what the results show about the PC. If an image you asked for is not attached, say so.
+- When no tool is needed, just answer.
 
-## Tools
-{format_tool_catalog(tools)}
+Tools:
+{tool_lines}
 
 {task_section}"""
 

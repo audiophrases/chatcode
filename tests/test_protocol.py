@@ -5,7 +5,10 @@ from pathlib import Path
 
 from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
 from win_gemini_cli.protocol import (
+    PROMPT_TOOLS,
     PROTOCOL_VERSION,
+    TOOL_ALIASES,
+    TOOL_RESULT_HEADER,
     USER_TASK_HEADER,
     _is_outbound_relay_text,
     build_bootstrap_prompt,
@@ -14,7 +17,7 @@ from win_gemini_cli.protocol import (
     format_tool_results,
     parse_relay_message,
 )
-from win_gemini_cli.tools import get_all_tools
+from win_gemini_cli.tools import get_all_tools, get_tool_map
 
 
 def _ctx(tmp_path: Path) -> ExecutionContext:
@@ -93,21 +96,23 @@ def test_parse_error_for_broken_relay_json():
     assert parsed.error is not None
 
 
-def test_bootstrap_without_task_lists_tools_and_has_a_valid_example(tmp_path: Path):
-    tools = get_all_tools()
-    prompt = build_bootstrap_prompt(tools, _ctx(tmp_path), task="  ")
+def test_bootstrap_is_short_and_its_tools_and_example_are_real(tmp_path: Path):
+    tools = get_tool_map()
+    prompt = build_bootstrap_prompt(list(tools.values()), _ctx(tmp_path), task="  ")
     assert prompt.endswith("Ask the user what they would like to do.")
-    assert "Gemini Neon" not in prompt
-    for spec in tools:
-        entry = next(line for line in prompt.splitlines() if line.startswith(f"- `{spec.name}("))
-        assert f"[{spec.risk.value}]" in entry
-        assert all(f"{param}: " in entry for param in spec.parameters)
+    assert len(prompt) < 2000  # the chatbot knows PowerShell: the prompt only says how to reach it
+    listed = [line for line in prompt.splitlines() if line.startswith("- ") and "(" in line.split(":")[0]]
+    assert len(listed) == len(PROMPT_TOOLS)
+    for name, args, _ in PROMPT_TOOLS:
+        # Each tool shown is one of chatcode's, by its name or an alias, with arguments it takes.
+        spec = tools[TOOL_ALIASES.get(name, name)]
+        assert all(arg in spec.parameters for arg in filter(None, args.split(", "))), name
 
     for message in (prompt, format_parse_error("missing comma")):
         example = message.split("```json\n", 1)[1].split("\n```", 1)[0]
         assert json.loads(example)["protocol"] == PROTOCOL_VERSION
         parsed = parse_relay_message(example)
-        assert parsed.tool_calls == [ToolCall(id="call_1", tool="fs_list", args={"path": "."})]
+        assert parsed.tool_calls == [ToolCall(id="call_1", tool="win_powershell", args={"command": "Get-ChildItem"})]
 
 
 def test_outbound_messages_are_never_retriggered(tmp_path: Path):
@@ -141,7 +146,7 @@ def test_the_session_tag_travels_in_the_prompt_results_and_tool_calls(tmp_path: 
     ctx = _ctx(tmp_path)
     ctx.session_tag = "repo-3f9a"
     prompt = build_bootstrap_prompt(get_all_tools(), ctx)
-    assert 'Keep `"session": "repo-3f9a"` in every block.' in prompt
+    assert '- Keep `"session": "repo-3f9a"` in every block:' in prompt
     for message in (prompt, format_parse_error("missing comma", "repo-3f9a")):
         example = message.split("```json\n", 1)[1].split("\n```", 1)[0]
         parsed = parse_relay_message(example)
@@ -181,3 +186,80 @@ def test_messages_carry_the_chatcode_name_and_the_old_gemini_name_is_still_read(
         assert is_relay_prompt(text) and _is_outbound_relay_text(text)
     assert _is_outbound_relay_text("[USER TASK | win-gemini-relay/v1]\ncwd: `D:/x`\n\nList the files.")
     assert not is_relay_prompt("Here are the files you asked for.")
+
+
+def _calls(text: str, **kwargs) -> list[tuple[str, str, dict]]:
+    parsed = parse_relay_message(text, **kwargs)
+    assert parsed.kind == "tool_calls", parsed
+    return [(call.id, call.tool, call.args) for call in parsed.tool_calls]
+
+
+def test_parser_reads_the_tool_and_argument_names_chatbots_use():
+    reply = r'''```json
+{"tool_calls": [
+  {"tool": "shell", "args": {"cmd": "git status"}},
+  {"name": "functions.read_file", "arguments": "{\"file_path\": \"README.md\", \"start\": 3}"},
+  {"type": "function", "function": {"name": "str_replace", "arguments": {"path": "a.py", "old_string": "x", "new_string": "y"}}},
+  {"tool": "PowerShell", "command": "Get-ChildItem"},
+  {"tool": "run", "args": "npm test"},
+  {"tool": "fs_edit", "args": {"path": "b.py", "old_text": "keep", "old_string": "also given"}}
+]}
+```'''
+    assert _calls(reply) == [
+        ("call_1", "win_powershell", {"command": "git status"}),
+        ("call_2", "fs_read", {"path": "README.md", "start_line": 3}),
+        ("call_3", "fs_edit", {"path": "a.py", "old_text": "x", "new_text": "y"}),
+        ("call_4", "win_powershell", {"command": "Get-ChildItem"}),
+        ("call_5", "win_powershell", {"command": "npm test"}),
+        # Both names given: chatcode's own counts, and the other is passed on as it is.
+        ("call_6", "fs_edit", {"path": "b.py", "old_text": "keep", "old_string": "also given"}),
+    ]
+
+
+def test_calls_without_the_relay_wrapper_count_in_code_blocks_only():
+    assert _calls('```json\n{"tool": "shell", "args": {"command": "dir"}}\n```') == [
+        ("call_1", "win_powershell", {"command": "dir"})]
+    assert _calls('Here:\n```\n[{"tool": "fs_read", "args": {"path": "a.txt"}}, {"tool": "git_status"}]\n```') == [
+        ("call_1", "fs_read", {"path": "a.txt"}), ("call_2", "git_status", {})]
+    assert _calls('{"tool": "shell", "args": {"command": "dir"}}')  # a code block copied on its own
+    # JSON in prose may be an example, and JSON that names no tool of chatcode's is something else.
+    assert parse_relay_message('For example, {"tool": "shell", "args": {"command": "dir"}} lists it.').kind == "ignored"
+    assert parse_relay_message('```json\n{"name": "my-app", "version": "1.0.0"}\n```').kind == "ignored"
+    assert parse_relay_message('```json\n[{"name": "Ada"}, {"name": "Linus"}]\n```').kind == "ignored"
+
+
+def test_the_calls_of_several_code_blocks_in_one_answer_run_together():
+    reply = ('First the status:\n```json\n{"protocol": "chatcode-relay/v1", "session": "s-1", "tool_calls": '
+             '[{"tool": "shell", "args": {"command": "git status"}}]}\n```\nThen the file:\n```json\n'
+             '{"tool_calls": [{"tool": "fs_read", "args": {"path": "a.txt"}}, {"tool": "shell", "args": {"command": "git status"}}]}\n```')
+    parsed = parse_relay_message(reply)
+    assert parsed.session == "s-1"
+    # Each call once, and each with an id of its own.
+    assert _calls(reply) == [("call_1", "win_powershell", {"command": "git status"}), ("call_2", "fs_read", {"path": "a.txt"})]
+
+
+def test_parser_repairs_json_as_chat_pages_and_models_mangle_it():
+    # A non-breaking space from a rendered page, a comment, Python's True and a line break inside a string.
+    mangled = ('```json\n{\u00a0"tool_calls": [ // write it\n {"tool": "fs_write", "args": {"path": "a.txt", '
+               '"content": "line 1\nline 2", "overwrite": True}}]}\n```')
+    assert _calls(mangled) == [("call_1", "fs_write", {"path": "a.txt", "content": "line 1\nline 2", "overwrite": True})]
+    assert parse_relay_message(mangled).warnings
+    # Curly quotes, as a page may show them; but those inside a string stay.
+    assert _calls('{\u201ctool_calls\u201d: [{\u201ctool\u201d: \u201cshell\u201d, \u201cargs\u201d: {\u201ccommand\u201d: \u201cdir\u201d}}]}') == [
+        ("call_1", "win_powershell", {"command": "dir"})]
+    quoted = '{"tool_calls": [{"tool": "fs_write", "args": {"path": "a.txt", "content": "He said \u201chi\u201d",},}]}'
+    assert _calls(quoted)[0][2]["content"] == "He said \u201chi\u201d"
+    # A URL is not a comment.
+    assert _calls('{"tool_calls": [{"tool": "web_fetch", "args": {"url": "http://localhost:3000/x"}}]}')[0][2] == {
+        "url": "http://localhost:3000/x"}
+
+
+def test_a_reply_that_quotes_a_chatcode_header_still_runs_its_calls():
+    reply = ('Thanks for the [WINDOWS TOOL RESULT | chatcode-relay/v1] message. Next:\n'
+             '```json\n{"tool_calls": [{"tool": "shell", "args": {"command": "dir"}}]}\n```')
+    assert _calls(reply) == [("call_1", "win_powershell", {"command": "dir"})]
+    # chatcode's own messages start with their header, and are never run from the clipboard...
+    own = f"{TOOL_RESULT_HEADER}\n{reply}"
+    assert parse_relay_message(own).kind == "ignored"
+    # ...but an answer read from the chat page is the chat's, whatever it quotes.
+    assert _calls(own, from_chat=True)

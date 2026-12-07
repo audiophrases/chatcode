@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from win_gemini_cli.models import ApprovalMode, ExecutionContext, ToolCall
-from win_gemini_cli.safety import assess_tool_call
+from win_gemini_cli.safety import assess_tool_call, is_read_only_command
 from win_gemini_cli.tools import get_tool_map
 
 
@@ -77,3 +77,61 @@ def test_dangerous_shell_and_permanent_delete_flagged(tmp_path: Path):
     assert del_assess.requires_prompt
     assert del_assess.high_danger
     assert not del_assess.allow_session_trust
+
+
+READ_ONLY = [
+    "Get-ChildItem", "dir -Force", "ls src", "git status", "git -C D:/x --no-pager log --oneline -n 5",
+    "Get-Content README.md | Select-Object -First 20", "cd src; Select-String -Path *.py -Pattern 'a|b;c'",
+    "git branch -a", "git branch", "git stash list", "git config --get user.name", "git remote -v", "git tag",
+    "ipconfig", "ipconfig /all", "node --version", "pip list", "pip show requests", "npm ls --depth=0",
+    "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5", "git log --pretty=format:'%h %s' -n 3",
+    "Get-ChildItem $env:TEMP -Recurse -Filter *.log", "where.exe python", "git diff HEAD~1 -- src/app.js",
+    "Get-Content package.json -Raw | ConvertFrom-Json | Select-Object -ExpandProperty scripts", "git show HEAD:README.md",
+    "Get-Service | Where-Object Status -eq Running | Format-Table -AutoSize", "Test-Path D:/x; whoami; hostname",
+    "netstat -ano | findstr :3000", "Get-NetTCPConnection -LocalPort 8000", "reg query HKCU/Software/x",
+]
+CHANGES_OR_UNSURE = [
+    "Remove-Item x", "Get-ChildItem > out.txt", "Get-Process | Stop-Process", "git push", "git commit -m x",
+    "git branch new", "git branch -D old", "git stash", "git stash push", "git config user.name x",
+    "git config --global user.name x", "git tag v1", "git remote add x y", "git checkout main",
+    "Get-ChildItem | ForEach-Object { Remove-Item $_ }", "& ./run.ps1", ". ./profile.ps1", "$x = 1",
+    "Get-Content (Remove-Item x)", "Write-Output \"$(Remove-Item x)\"", "ipconfig /release", "ipconfig /flushdns",
+    "git -c core.pager=calc log", "git diff --output=x", "git diff --ext-diff", "git grep -O foo",
+    "python script.py", "python -c 1", "node app.js", "npm install", "npm run build", "pip install x",
+    "Get-Help Get-Process -Online", "iex 'dir'", "Invoke-Expression 'dir'", "Get-Process | % Kill",
+    "Get-ChildItem `\n; Remove-Item x", "Set-Content a b", "Write-Output x | Out-File y", "Get-Item x | Tee-Object y",
+    "Get-ChildItem \"unclosed", "Start-Process notepad", "reg add HKCU/x", "cmd /c del x", "Get-ChildItem @args",
+    "C:/tools/whoami.exe", "if ($true) { dir }", "Get-Content x < y", "Copy-Item a b", "mkdir x", "Get-Clipboard",
+]
+
+
+def test_read_only_powershell_commands_run_without_asking_where_read_only_tools_do(tmp_path: Path):
+    ctx, tools = _ctx(tmp_path), get_tool_map()
+
+    def asks(command: str, mode: ApprovalMode = ApprovalMode.TIERED) -> bool:
+        call = ToolCall(id="1", tool="win_powershell", args={"command": command})
+        return assess_tool_call(call, tools["win_powershell"], mode, set(), ctx).requires_prompt
+
+    assert [command for command in READ_ONLY if not is_read_only_command(command)] == []
+    assert [command for command in CHANGES_OR_UNSURE if is_read_only_command(command)] == []
+    assert not asks("git status") and not asks("git status", ApprovalMode.AUTO_SAFE)
+    assert asks("git status", ApprovalMode.ASK_ALL)
+    assert asks("npm install") and asks("Remove-Item x", ApprovalMode.AUTO_SAFE)
+    # win_cmd is cmd.exe, whose syntax this does not read: it always asks.
+    call = ToolCall(id="2", tool="win_cmd", args={"command": "dir"})
+    assert assess_tool_call(call, tools["win_cmd"], ApprovalMode.TIERED, set(), ctx).requires_prompt
+
+
+def test_pushes_typed_as_commands_are_warned_about_like_git_push(tmp_path: Path):
+    ctx, tools = _ctx(tmp_path), get_tool_map()
+
+    def assess(command: str):
+        call = ToolCall(id="1", tool="win_powershell", args={"command": command})
+        return assess_tool_call(call, tools["win_powershell"], ApprovalMode.AUTO, set(), ctx)
+
+    forced = assess("git push --force origin feature")
+    assert forced.high_danger and forced.requires_prompt
+    to_main = assess("git push origin main")
+    assert not to_main.high_danger and to_main.requires_prompt
+    assert to_main.reasons == ["Pushes directly to protected/primary branch 'main'"]
+    assert not assess("git push origin feature").requires_prompt

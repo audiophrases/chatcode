@@ -21,6 +21,14 @@ To use another chat, pick it in the web UI: the globe menu in the chat view's he
 
 Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension, and 0.8 for the chat view to show how an answer is coming along; the chat view asks you to reload an older one.
 
+The startup prompt is short. It says how to send a tool call, and lists the few tools a shell can't replace: editing files so you can review the change, screenshots and images, and pages open in Chrome. For everything else, the chat uses the PowerShell commands it already knows. chatcode reads tool calls the way chatbots tend to write them:
+
+- tool and argument names such as `shell`, `read_file`, `file_path` or `old_string`;
+- OpenAI-style calls whose arguments are a JSON string;
+- a single call, or a list of calls, without the wrapper;
+- calls spread over several code blocks in one answer;
+- JSON with comments, trailing commas, curly quotes or line breaks inside strings.
+
 On sites other than Gemini:
 
 - **Images:** chatcode cannot attach image previews. For those, follow the clipboard instructions and copy that turn's reply back to the terminal.
@@ -86,11 +94,13 @@ The menu in the chat header sets the approval mode, as **A** does in the termina
 
 | Mode | Runs without asking |
 | --- | --- |
-| Ask for changes (`tiered`, the default) | Read-only tools |
+| Ask for changes (`tiered`, the default) | Read-only tools and commands |
 | Ask every time (`ask-all`) | Nothing |
-| Ask for changes, allow screenshots (`auto-safe`) | Read-only tools and screenshots |
+| Ask for changes, allow screenshots (`auto-safe`) | Read-only tools and commands, and screenshots |
 | Auto (`auto`) | Every call without a safety warning |
 
-Calls with a safety warning ask in every mode. Warnings cover recursive or forced deletes, registry, permission and account changes, Windows system folders, permanent deletes, forced process kills, and pushes to `main` or `master`. Auto mode runs every other command and file change as soon as the chat sends it. Use it with a chat you trust, in work you can restore, such as a Git checkout with everything committed. The browser autopilot still pauses after `--max-auto-turns` automatic turns in a row.
+Read-only commands are PowerShell commands that only look, such as `dir`, `Get-Content`, `Select-String`, `Get-Process`, and `git status`, `diff` or `log`. chatcode checks every part of a command, and any command it is not sure of asks, including anything with a script block, redirection or a call to a program it doesn't know. Commands for `cmd.exe` always ask.
+
+Calls with a safety warning ask in every mode. Warnings cover recursive or forced deletes, registry, permission and account changes, Windows system folders, permanent deletes, forced process kills, pushes to `main` or `master`, and force pushes. Auto mode runs every other command and file change as soon as the chat sends it. Use it with a chat you trust, in work you can restore, such as a Git checkout with everything committed. The browser autopilot still pauses after `--max-auto-turns` automatic turns in a row.
 
 For browser-assisted chat relay setup, see the [Chrome extension guide](chrome-extension/README.md).
