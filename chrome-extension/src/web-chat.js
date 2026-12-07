@@ -129,7 +129,9 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       }
       return found.filter(el => !found.some(other => other !== el && el.contains(other)));
     };
-    const oldReplies = all(replySelector).length, oldUsers = all(userSelector).length;
+    // A site may mark both a turn and the message inside it (ChatGPT's own pages differ signed in and out).
+    const outermost = list => list.filter(el => !list.some(other => other !== el && other.contains(el)));
+    const oldReplies = all(replySelector).length, oldUsers = outermost(all(userSelector)).length;
     const oldCopies = shownCopies().length;
     // A page may show the message twice, as in a list of chats titled by their first message: the copy in the
     // conversation is the one closest to the message box.
@@ -141,7 +143,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     const userTurns = () => {
       if (seen && Date.now() - seenAt < 50) return seen;
       seenAt = Date.now();
-      const marked = all(userSelector).slice(oldUsers);
+      const marked = outermost(all(userSelector)).slice(oldUsers);
       if (marked.length) return seen = marked;
       const copies = shownCopies().slice(oldCopies);
       return seen = copies.length ? [copies.reduce((best, el) => nearEditor(el) >= nearEditor(best) ? el : best)] : [];
@@ -206,18 +208,20 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       send.click();
     }
 
+    // Whether the tab shows this conversation: this message as its one new turn, at the conversation's address. A
+    // new chat gets its own address once its message is in, and the address may change more than once as the site
+    // sets the chat up (ChatGPT, Dec 2026): a new address on the same site, showing this message, is the
+    // conversation's own.
     let conversationUrl = start;
-    const sameTurn = () => {
+    const showsConversation = () => {
       const users = userTurns();
       if (users.length > 1 || (users.length && !matchesPrompt(users[0]))) return false;
       if (location.href === conversationUrl) return true;
-      // A new chat gets its own address once its first message is in.
-      if (!newChat || conversationUrl !== start || location.origin !== new URL(start).origin || users.length !== 1) return false;
+      if (location.origin !== new URL(start).origin || users.length !== 1) return false;
       conversationUrl = location.href;
       return true;
     };
     const follows = (first, el) => first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !first.contains(el) && !el.contains(first);
-    const outermost = list => list.filter(el => !list.some(other => other !== el && other.contains(el)));
     const answerLike = el => !earlier.has(el) && visible(el) && el.innerText.trim() && !el.contains(editor) && !matchesPrompt(el);
     // A message's own caption, shown with it before any answer: "just now", "10:31 PM", "Edited", "Copy".
     const caption = el => /^(\d{1,2}:\d{2}(\s?[ap]\.?m\.?)?|just now|now|edited|today|yesterday|\d+\s?(s|sec|m|min|h|hr|d)s?( ago)?|copy|edit|retry)$/i
@@ -252,7 +256,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       }
       return replies.length ? replies : null;
     };
-    const accepted = await waitFor(() => sameTurn() && (userTurns().some(matchesPrompt) || busy() || newReplies()), 8000);
+    const accepted = await waitFor(() => showsConversation() && (userTurns().some(matchesPrompt) || busy() || newReplies()), 8000);
     if (!accepted) {
       fail(send === 'enter'
         ? `${site} did not show the message as sent: no send button was found, and Enter did not send it. Set the send button selector, or check the chat.`
@@ -272,9 +276,12 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     });
     const noAnswerHint = selectors.reply ? ` Check its reply selector: ${selectors.reply}` :
       ' If it did answer, choose "Other website…" with its address, and set the reply selector under Page selectors.';
-    // What the site says when it drops a turn, such as "Sign in to continue".
+    // What the site says when it drops a turn, such as "Sign in to continue". Not the sidebar's own news, such as
+    // ChatGPT's "Loading chats" while it adds a new chat to its list.
     const alerts = () => all('[role="alert"], [role="status"], [aria-live="assertive"]')
-      .map(el => el.innerText.trim().split('\n')[0]).filter(Boolean).slice(0, 2).map(line => ` ${site} says: "${line.slice(0, 120)}".`).join('');
+      .filter(el => !el.closest('nav, aside, [role="navigation"]'))
+      .map(el => el.innerText.trim().split('\n')[0]).filter(line => line && !/^loading\b/i.test(line)).slice(0, 2)
+      .map(line => ` ${site} says: "${line.slice(0, 120)}".`).join('');
     const watch = async () => {
       // Whether a watch still runs for this delivery, for "Use the answer so far" (src/background.js).
       globalThis.__webAIChatWatching = deliveryId;
@@ -287,14 +294,23 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     const watchUntilAnswered = async () => {
       const deadline = Date.now() + 10 * 60_000;
       let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
+      let strayed = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline) {
           await report({ error: `${site} did not finish an answer within 10 minutes.` });
           return;
         }
-        if (!sameTurn()) {
-          await report({ error: `${site} left the conversation before it answered.${alerts()}${obstacle()}` });
-          return;
+        // Pages re-render as they settle (a new chat's page may show the message twice, or not at all, for a moment),
+        // so only a conversation gone for 5 seconds counts as left.
+        const here = showsConversation();
+        if (here) {
+          strayed = 0;
+        } else {
+          strayed ||= Date.now();
+          if (Date.now() - strayed >= 5000) {
+            await report({ error: `${site} left the conversation before it answered.${alerts()}${obstacle()}` });
+            return;
+          }
         }
         // A site that refuses a message takes it back out of the conversation, often into the message box again.
         // Pages re-render while they settle, so only a turn gone for 3 seconds counts.
@@ -312,7 +328,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
         const working = busy();
         // "Use the answer so far" in chatcode's chat view: take what the page shows now, finished or not.
-        if (globalThis.__webAIChatFinish === deliveryId) {
+        if (globalThis.__webAIChatFinish === deliveryId && (here || !answer)) {
           await report(answer ? { text: answer, code_blocks: codeBlocks(parts) }
             : { error: `Found no answer from ${site} on its page.${noAnswerHint}${alerts()}${obstacle()}` });
           return;
@@ -324,7 +340,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
           await report({ error: `Found no answer from ${site} on its page within 3 minutes.${noAnswerHint}${alerts()}${obstacle()}` });
           return;
         }
-        if (answer && Date.now() - since >= 3000) {
+        if (answer && here && Date.now() - since >= 3000) {
           // Guessing from the page, a site's "Sign up to continue" box looks like an answer: it has the buttons.
           const wall = guessed && parts.some(el => [...el.querySelectorAll('a, button, [role="button"]')]
             .some(button => /^(sign|log) ?(in|up)\b/i.test(button.innerText.trim())));

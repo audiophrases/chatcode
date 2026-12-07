@@ -86,6 +86,30 @@ LIST_PAGE = b"""<!doctype html><main><ul id="thread"></ul>
             theirs.querySelector('.x4d').textContent = 'Answer of ' + text.length + ' characters.'; thread.append(theirs);
         }, 4000);
     };</script>"""
+# "hop": like signed-in ChatGPT in Dec 2026, a new chat sets itself up after the message is in. Its address changes
+# twice, the message shows twice and then not at all while the conversation reloads, and the sidebar says "Loading
+# chats". Each turn is marked twice, on the turn and on the message inside it.
+HOP_PAGE = b"""<!doctype html><nav><div role="status" id="side"></div></nav><main><div id="thread"></div>
+    <form id="compose"><textarea id="editor"></textarea><button type="submit" aria-label="Send prompt">Go</button></form></main>
+    <script>const turn = text => {
+        const mine = document.createElement('article'); mine.dataset.messageRole = 'user';
+        mine.innerHTML = '<div data-message-author-role="user"></div>'; mine.firstChild.textContent = text; thread.append(mine);
+    };
+    const answer = text => {
+        const theirs = document.createElement('article'); theirs.innerHTML = '<div data-message-author-role="assistant"></div>';
+        theirs.firstChild.textContent = 'Answer of ' + text.length + ' characters.'; thread.append(theirs);
+    };
+    compose.onsubmit = e => {
+        e.preventDefault();
+        const text = editor.value; editor.value = '';
+        turn(text);
+        if (location.pathname !== '/hop/new') { setTimeout(() => answer(text), 300); return; }
+        history.pushState(null, '', '/hop/c/WEB-draft');
+        setTimeout(() => turn(text), 300);
+        setTimeout(() => { thread.replaceChildren(); side.textContent = 'Loading chats'; history.replaceState(null, '', '/hop/c/42'); }, 800);
+        setTimeout(() => turn(text), 1800);
+        setTimeout(() => answer(text), 2300);
+    };</script>"""
 
 
 class ChatPage(BaseHTTPRequestHandler):
@@ -93,7 +117,7 @@ class ChatPage(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        for prefix, page in (("/plain", PLAIN_PAGE), ("/turns", TURNS_PAGE), ("/list", LIST_PAGE)):
+        for prefix, page in (("/plain", PLAIN_PAGE), ("/turns", TURNS_PAGE), ("/list", LIST_PAGE), ("/hop", HOP_PAGE)):
             if self.path.startswith(prefix):
                 self.wfile.write(page)
                 return
@@ -267,7 +291,8 @@ def test_a_chat_site_that_takes_the_message_back_is_reported(tmp_path):
 
 @pytest.mark.parametrize("path, expected", [("/plain/new", "Got {} characters."),
                                             ("/turns/new", "Bot\n\nAnswer of {} characters."),
-                                            ("/list/new", "Answer of {} characters.")])
+                                            ("/list/new", "Answer of {} characters."),
+                                            ("/hop/new", "Answer of {} characters.")])
 def test_a_chat_site_with_no_selectors_is_worked_out_from_its_page(tmp_path, path, expected):
     bridge = BrowserBridge(port=0, chat_provider="web")
     bridge.start()
@@ -288,6 +313,8 @@ def test_a_chat_site_with_no_selectors_is_worked_out_from_its_page(tmp_path, pat
                     assert "mistakes" not in reply["text"]  # the footer was there before the message
                 elif path.startswith("/turns"):
                     assert reply["chat_path"] == url + "/turns/c/42"
+                elif path.startswith("/hop"):
+                    assert reply["text"] == expected.format(len(prompt)) and reply["chat_path"] == url + "/hop/c/42"
                 else:
                     assert reply["text"] == expected.format(len(prompt))  # not the "just now" under the message
                 ap.note_reply(reply)
