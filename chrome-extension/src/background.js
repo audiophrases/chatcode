@@ -332,11 +332,66 @@ function setLinkState(link, state, detail, problem = false) {
 function refreshStatus() {
   const status = statusSnapshot();
   const count = status.terminals.filter((terminal) => terminal.state === 'connected').length;
-  chrome.action.setBadgeText({ text: pick ? 'PICK' : count > 1 ? String(count) : count ? 'ON' : '' });
-  chrome.action.setBadgeBackgroundColor({ color: pick ? '#b45309' : '#15803d' });
-  chrome.action.setTitle({ title: `chatcode bridge: ${status.detail}` });
+  setStateBadge(pick ? 'PICK' : count > 1 ? String(count) : count ? 'ON' : '', pick ? '#b45309' : STATE_COLOR,
+    `chatcode bridge: ${status.detail}`);
   // Rejects when no popup is open to receive it; that is fine.
   chrome.runtime.sendMessage({ type: MSG.status, status }).catch(() => {});
+}
+
+// The badge says what the tab you are looking at is to chatcode. A terminal's chat shows ON in that terminal's color,
+// and a chat no terminal uses shows LINK in grey: the popup links it to a terminal. Every other tab shows the
+// extension's state, in a color no terminal has: ON (or how many terminals) while connected, PICK while picking an
+// element, and ! after an error.
+const STATE_COLOR = '#334155';
+const UNLINKED_COLOR = '#6b7280';
+const stateBadge = { text: '', color: STATE_COLOR, title: 'chatcode bridge' };
+const ownBadges = new Set(); // tabs that were given a badge of their own; Chrome forgets them when the tab closes
+
+function setStateBadge(text, color, title) {
+  Object.assign(stateBadge, { text, color, title });
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color });
+  chrome.action.setTitle({ title });
+  paintBadges();
+}
+
+function tabBadge(tab) {
+  if (pick || stateBadge.text === '!' || !connectedLinks().length) return null;
+  const owner = tabOwner(tab.id);
+  if (owner) {
+    const color = COLORS[owner.server?.color];
+    return color && { text: 'ON', color, title: `chatcode bridge: the chat of the terminal in ${folderName(owner.server.folder)}` };
+  }
+  if (!chatOrigins().has(originOf(tab.url || ''))) return null;
+  return { text: 'LINK', color: UNLINKED_COLOR, title: 'chatcode bridge: no terminal uses this chat. Click to link it to one.' };
+}
+
+async function paintBadge(tab) {
+  const own = tabBadge(tab);
+  if (!own && !ownBadges.has(tab.id)) return; // it shows the extension's state already
+  // A tab keeps a badge of its own from then on, set to the extension's state when it has nothing else to show:
+  // Chrome cannot put a tab's badge color back to the shared one.
+  ownBadges.add(tab.id);
+  const { text, color, title } = own || stateBadge;
+  try {
+    await Promise.all([
+      chrome.action.setBadgeText({ tabId: tab.id, text }),
+      chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color }),
+      chrome.action.setTitle({ tabId: tab.id, title }),
+    ]);
+  } catch {
+    // the tab was closed
+  }
+}
+
+async function paintBadges() {
+  let tabs;
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return;
+  }
+  for (const tab of tabs) paintBadge(tab);
 }
 
 // Chat titles change as Gemini names a conversation; read them again before the popup shows them.
@@ -352,9 +407,7 @@ async function refreshChatTitles() {
 }
 
 function flashBadgeError(message) {
-  chrome.action.setBadgeText({ text: '!' });
-  chrome.action.setBadgeBackgroundColor({ color: '#b91c1c' });
-  chrome.action.setTitle({ title: `chatcode bridge: ${message}` });
+  setStateBadge('!', '#b91c1c', `chatcode bridge: ${message}`);
   setTimeout(refreshStatus, 4000);
 }
 
@@ -951,6 +1004,7 @@ async function paintTab(tabId) {
   } catch {
     return; // closed
   }
+  paintBadge(tab);
   const owner = tabOwner(tabId);
   const color = owner && COLORS[owner.server.color] ? owner.server.color : '';
   const name = owner ? folderName(owner.server.folder) : '';
@@ -1241,10 +1295,13 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (pick && pick.tabId === tabId && info.status === 'complete') armPicker(tab);
   // A page that loaded again has lost its stripe: a terminal's chat gets it back.
   if (info.status === 'complete' && tabOwner(tabId)) paintTab(tabId);
+  // A tab that went to a chat site, or left one, shows LINK or the extension's state.
+  if (info.url) paintBadge(tab);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (pick && pick.tabId === tabId) pick.tabId = null;
+  ownBadges.delete(tabId);
   // A chat site closed while it answered: its terminal should not wait for a reply that cannot come.
   for (const link of links.values()) {
     const pending = link.pendingChat;

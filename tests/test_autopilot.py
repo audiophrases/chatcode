@@ -62,6 +62,7 @@ class FakeNeonBridge:
         self.last_picked: dict | None = None
         self.is_connected = True
         self.provider_synced = True  # the extension knows the chat picked in the web UI
+        self.client_info: dict[str, Any] | None = None  # the extension's hello, with its version
 
     def supports(self, feature: str) -> bool:
         return feature in self.features
@@ -1550,3 +1551,37 @@ def test_bridge_records_features_and_queues_neon_replies():
     finally:
         bridge.stop()
     assert not bridge.supports("neon")
+
+
+def test_a_chrome_extension_out_of_step_with_chatcode_is_reported_once_per_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "__version__", "0.9.2")
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+
+    def notices() -> list[dict]:
+        return [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+
+    cli._check_extension(session)  # not connected yet, or an extension too old to say its version
+    bridge.client_info = {"extension_version": "test", "features": []}
+    cli._check_extension(session)
+    assert notices() == []
+
+    # Chrome still runs the extension from before the update: say how to reload it, once.
+    bridge.client_info = {"extension_version": "0.9.0", "features": ["neon"]}
+    for _ in range(3):
+        cli._check_extension(session)
+    (notice,) = notices()
+    assert notice["alert"] and notice["text"].startswith(
+        "Chrome is still running chatcode bridge 0.9.0, older than this chatcode (0.9.2). Open chrome://extensions, "
+        "click the reload icon on chatcode bridge")
+    bridge.client_info = None  # it reconnects, as a reloaded extension does
+    cli._check_extension(session)
+    bridge.client_info = {"extension_version": "0.9.2", "features": ["neon"]}
+    cli._check_extension(session)
+    assert len(notices()) == 1
+
+    # A chatcode older than the extension needs install.bat run again.
+    bridge.client_info = {"extension_version": "0.10.0", "features": ["neon"]}
+    cli._check_extension(session)
+    assert notices()[-1]["text"] == ("Chrome is running chatcode bridge 0.10.0, newer than this chatcode (0.9.2). "
+                                     "Run install.bat again, then restart chatcode.")

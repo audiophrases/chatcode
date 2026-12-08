@@ -127,6 +127,7 @@ class ChatPage(BaseHTTPRequestHandler):
             if (location.pathname.startsWith('/leftover')) editor.value = '# CHATCODE RELAY BOOTSTRAP (v1)\\nWindows working directory: `D:/elsewhere`';
             if (location.pathname.startsWith('/mine')) editor.value = 'my own question';
             post.onclick = () => {
+                const opened = location.pathname;
                 const user = document.createElement('p'); user.className = 'my-message';
                 user.textContent = editor.value; editor.value = ''; document.body.append(user);
                 history.replaceState(null, '', '/thread/one');
@@ -140,7 +141,19 @@ class ChatPage(BaseHTTPRequestHandler):
                     return;
                 }
                 const reply = document.createElement('article'); reply.className = 'answer';
-                reply.textContent = 'Reply to ' + user.textContent; document.body.append(reply);
+                reply.textContent = 'Reply to ' + user.textContent;
+                if (opened.startsWith('/twice')) {
+                    // Like ChatGPT in a minimized window: the message shows twice for a while, and the answer is slow.
+                    document.body.append(user.cloneNode(true));
+                    setTimeout(() => document.body.append(reply), 6000);
+                    return;
+                }
+                if (opened.startsWith('/elsewhere')) {
+                    // The tab moved on to another conversation of yours before the answer came.
+                    setTimeout(() => { user.textContent = 'a question about something else'; }, 300);
+                    return;
+                }
+                document.body.append(reply);
             };</script>""")
 
     def log_message(self, fmt, *args):
@@ -427,5 +440,29 @@ def test_a_message_chatcode_left_unsent_is_replaced_but_the_users_own_draft_is_k
             assert ap.tab_id == caught.value.data["tab"]["id"] and ap.chat_path == url + "/mine"
             shown = bridge.request("chat.show", {"tab_id": ap.tab_id})
             assert shown["opened"] is False and shown["tab"]["id"] == ap.tab_id
+    finally:
+        bridge.stop()
+
+
+def test_a_message_shown_twice_is_still_this_conversation_and_a_left_one_says_why(tmp_path):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/twice", SELECTORS))
+            _wait_until(lambda: ap.available, 15)
+            ap.send("first message", new_chat=True)
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            (reply,) = replies
+            assert reply.get("text") == "Reply to first message", reply
+
+            ap.switch(custom_target(url + "/elsewhere", SELECTORS), enabled=True)
+            ap.send("second message", new_chat=True)
+            replies = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            (reply,) = replies
+            assert reply.get("error") == ("127.0.0.1 left the conversation before it answered: it shows another "
+                                          'message of yours ("a question about something else").'), reply
     finally:
         bridge.stop()

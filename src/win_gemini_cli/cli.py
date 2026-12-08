@@ -431,6 +431,8 @@ class RelaySession:
     remembered: tuple[str, str, str] | None = None
     # False when another terminal in this folder was running at startup: the last chat is most likely that one's.
     resume_ok: bool = True
+    # The version of the Chrome extension this terminal last said was out of step with it, so it says so once.
+    extension_warned: str = ""
 
     def __post_init__(self) -> None:
         self.chat_log.describe = lambda: _chat_status(self)
@@ -1088,6 +1090,39 @@ def _resume_summary(session: RelaySession) -> dict[str, str] | None:
     last = _resume_offer(session)
     return None if last is None else {"site": last.target.name, "title": last.title, "url": last.url,
                                       "ago": _ago(last.at)}
+
+
+def _version_tuple(text: str) -> tuple[int, ...] | None:
+    try:
+        return tuple(int(part) for part in text.split("."))
+    except ValueError:
+        return None
+
+
+def _check_extension(session: RelaySession) -> None:
+    """chatcode and its Chrome extension come from the same folder. A Chrome still running an older extension lacks
+    what this chatcode asks of it, such as the chat tab's colors and linking, so say once how to update it."""
+    bridge = session.runner.ctx.bridge
+    info = bridge.client_info if bridge is not None else None
+    theirs = str((info or {}).get("extension_version") or "")
+    ours, other = _version_tuple(__version__), _version_tuple(theirs)
+    if ours is None or other is None:
+        return
+    if other == ours:
+        session.extension_warned = ""
+        return
+    if session.extension_warned == theirs:
+        return
+    session.extension_warned = theirs
+    if other < ours:
+        message = (f"Chrome is still running chatcode bridge {theirs}, older than this chatcode ({__version__}). "
+                   "Open chrome://extensions, click the reload icon on chatcode bridge, then reload your chat tabs. "
+                   "Until then, chat tabs may not get their colors, and linking a chat may not work.")
+    else:
+        message = (f"Chrome is running chatcode bridge {theirs}, newer than this chatcode ({__version__}). Run "
+                   "install.bat again, then restart chatcode.")
+    console.print(f"[yellow]{escape(message)}[/yellow]")
+    session.chat_log.add("notice", message, alert=True)
 
 
 def _ago(at: float) -> str:
@@ -2019,6 +2054,7 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
     sys.stdout.flush()
     # kbhit() leaves the key in the console buffer, so input() still gets it, with the console's own line editing.
     while not msvcrt.kbhit():
+        _check_extension(session)
         if (tab_id := session.chat_log.take_link()) is not None:
             console.print()
             _link_chat(session, tab_id)  # the first task goes to that chat
@@ -2067,6 +2103,7 @@ def _relay_commands(session: RelaySession) -> int:
                 _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
                 _remember_chat(session)
+                _check_extension(session)
                 new_text = session.relay_state.poll_new_text()
                 if new_text is not None:
                     _handle_inbound_text(new_text, session, source="clipboard")
@@ -2087,6 +2124,7 @@ def _relay_commands(session: RelaySession) -> int:
                 _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
                 _remember_chat(session)
+                _check_extension(session)
                 cmd = input("relay [p/m/t/b/r/i/e/g/a/c/s/w/h/q]> ").strip().lower()
                 if not cmd:
                     continue

@@ -68,7 +68,10 @@ Each terminal has a color: green, blue, purple, orange, cyan, pink or yellow. A 
 - the terminal's banner;
 - the web UI's top bar, its browser tab icon and the strip above the chat;
 - the extension popup's list of terminals;
-- the terminal's chat tab in Chrome, which sits in a tab group of that color named `chatcode · <folder>` and has a thin stripe of the color at the top of the page.
+- the terminal's chat tab in Chrome, which sits in a tab group of that color named `chatcode · <folder>` and has a thin stripe of the color at the top of the page;
+- the extension's badge on that tab, which shows **ON** in the terminal's color. On a chat that no terminal uses, it shows a grey **LINK**: click it to link that chat to a terminal.
+
+Chrome keeps running the old extension after an update until you click its reload icon in `chrome://extensions`. Until then, chat tabs get no colors. chatcode tells you, in the terminal and in red in the chat view, when the extension in Chrome is older or newer than itself.
 
 A green terminal's chat is green and a blue terminal's chat is blue. Red means something needs you, and grey means a chat no terminal uses.
 

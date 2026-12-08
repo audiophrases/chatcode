@@ -20,6 +20,14 @@ const pageTags = new Map(); // tab id -> the session tag its page shows (readSes
 const windowStates = new Map(); // window id -> 'minimized' | 'normal'
 let deliverError = null; // why the next chat page cannot take a message (src/web-chat.js)
 let neonError = null; // why the next Gemini page cannot take a message (src/neon.js)
+const badges = new Map(); // tab id, or 'state' for the extension's own -> { text, color, title }
+const badgeOf = (tabId) => {
+  const key = tabId ?? 'state';
+  if (!badges.has(key)) badges.set(key, {});
+  return badges.get(key);
+};
+// The badge Chrome shows on a tab: the tab's own, else the extension's.
+const shownBadge = (tabId) => ({ ...badges.get('state'), ...badges.get(tabId) });
 
 function addTab(props) {
   const tab = { id: nextTabId++, windowId: nextWindowId++, status: 'complete', active: true, discarded: false,
@@ -38,7 +46,11 @@ globalThis.chrome = {
     local: { get: async (defaults) => defaults, set: async () => {} },
     session: { get: async () => ({}), set: async () => {} },
   },
-  action: { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
+  action: {
+    async setBadgeText({ tabId, text }) { badgeOf(tabId).text = text; },
+    async setBadgeBackgroundColor({ tabId, color }) { badgeOf(tabId).color = color; },
+    async setTitle({ tabId, title }) { badgeOf(tabId).title = title; },
+  },
   alarms: { get: async () => null, create: async () => {}, onAlarm: listener() },
   commands: { getAll: async () => [], onCommand: listener() },
   tabs: {
@@ -410,6 +422,9 @@ await settle();
 check(groupOf(gemini)?.color === 'green' && groupOf(gemini)?.title === 'chatcode \u00b7 demo', `colored chat: ${JSON.stringify(groupOf(gemini))}`);
 check(JSON.stringify(marks(mark, gemini)) === JSON.stringify([{ color: '#16a34a', label: 'chatcode \u00b7 demo' }]),
   `stripe: ${JSON.stringify(marks(mark, gemini))}`);
+// The badge on the chat tab has the terminal's color too.
+const badge = (id) => `${shownBadge(id).text} ${shownBadge(id).color}`;
+check(badge(gemini) === 'ON #16a34a' && /terminal in demo/.test(shownBadge(gemini).title), `chat badge: ${JSON.stringify(shownBadge(gemini))}`);
 
 // Gemini replies name the terminal whose chat they come from.
 const stranger = addTab({ url: `${GEMINI}/app/stranger`, title: 'Someone else' });
@@ -439,6 +454,10 @@ reply = await request('chat.link', { tab_id: oldChat.id });
 await settle();
 check(reply.ok && reply.result.chat_path === `${CHATGPT}/c/old` && reply.result.tab.id === oldChat.id, `link: ${JSON.stringify(reply)}`);
 check(groupOf(oldChat.id)?.color === 'green' && tabs.get(gemini).groupId === -1, 'the color moves to the linked chat');
+// The badge too: the Gemini chat no terminal uses now invites you to link it, and other pages show the extension's state.
+const notAChat = [...tabs.values()].find((tab) => tab.url === 'https://example.com/').id;
+check(badge(oldChat.id) === 'ON #16a34a' && badge(gemini) === 'LINK #6b7280' && badge(notAChat) === 'ON #334155',
+  `badges after linking: ${badge(oldChat.id)}, ${badge(gemini)}, ${badge(notAChat)}`);
 check(JSON.stringify(marks(mark, gemini)) === '[null]', `the Gemini stripe goes: ${JSON.stringify(marks(mark, gemini))}`);
 check(tabs.get(oldChat.id).autoDiscardable === false &&
   since(mark).some(([api, id, file]) => api === 'inject' && id === oldChat.id && file === 'src/neon-page.js'), 'the linked chat is kept going');
@@ -470,6 +489,7 @@ await settle();
 check(answer.ok && events[heard]?.event === 'chat_linked' && events[heard].data.tab.id === popupChat.id &&
   events[heard].data.chat_path === '/app/popup', `popup link: ${JSON.stringify(answer)} ${JSON.stringify(events.slice(heard))}`);
 check(groupOf(popupChat.id)?.color === 'green' && tabs.get(oldChat.id).groupId === -1, 'the popup link moves the color');
+check(badge(popupChat.id) === 'ON #16a34a' && badge(oldChat.id) === 'LINK #6b7280', 'and the badge color');
 answer = await popup({ type: 'wg:active-chat' });
 check(answer.chat?.owner_port === 17337, `the popup shows whose chat it is: ${JSON.stringify(answer)}`);
 

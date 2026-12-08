@@ -223,16 +223,21 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     // Whether the tab shows this conversation: this message as its one new turn, at the conversation's address. A
     // new chat gets its own address once its message is in, and the address may change more than once as the site
     // sets the chat up (ChatGPT, Dec 2026): a new address on the same site, showing this message, is the
-    // conversation's own.
+    // conversation's own. The page may show the message twice for a while, all the more in a minimized window
+    // (ChatGPT, Dec 2026): copies of it are still this conversation. Another message of yours is not.
     let conversationUrl = start;
-    const showsConversation = () => {
+    // Why the tab does not show this conversation now, or '' when it does.
+    const away = () => {
       const users = userTurns();
-      if (users.length > 1 || (users.length && !matchesPrompt(users[0]))) return false;
-      if (location.href === conversationUrl) return true;
-      if (location.origin !== new URL(start).origin || users.length !== 1) return false;
+      const other = users.find(el => !matchesPrompt(el));
+      if (other) return `it shows another message of yours ("${normalize(other.innerText).slice(0, 60)}")`;
+      if (location.href === conversationUrl) return '';
+      if (location.origin !== new URL(start).origin) return `the tab went to ${location.host}`;
+      if (!users.length) return `it went to ${location.pathname} without showing your message`;
       conversationUrl = location.href;
-      return true;
+      return '';
     };
+    const showsConversation = () => !away();
     const follows = (first, el) => first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !first.contains(el) && !el.contains(first);
     const answerLike = el => !earlier.has(el) && visible(el) && el.innerText.trim() && !el.contains(editor) && !matchesPrompt(el);
     // A message's own caption, shown with it before any answer: "just now", "10:31 PM", "Edited", "Copy".
@@ -306,7 +311,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     const watchUntilAnswered = async () => {
       const deadline = Date.now() + 10 * 60_000;
       let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
-      let strayed = 0;
+      let awaySince = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline) {
           await report({ error: `${site} did not finish an answer within 10 minutes.` });
@@ -314,13 +319,13 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         }
         // Pages re-render as they settle (a new chat's page may show the message twice, or not at all, for a moment),
         // so only a conversation gone for 5 seconds counts as left.
-        const here = showsConversation();
+        const why = away(), here = !why;
         if (here) {
-          strayed = 0;
+          awaySince = 0;
         } else {
-          strayed ||= Date.now();
-          if (Date.now() - strayed >= 5000) {
-            await report({ error: `${site} left the conversation before it answered.${alerts()}${obstacle()}` });
+          awaySince ||= Date.now();
+          if (Date.now() - awaySince >= 5000) {
+            await report({ error: `${site} left the conversation before it answered: ${why}.${alerts()}${obstacle()}` });
             return;
           }
         }
