@@ -29,6 +29,7 @@ from .bridge import (
     DEFAULT_BRIDGE_PORT,
     DEFAULT_EXTENSION_ID,
     LINK_FEATURE,
+    WINDOW_FEATURE,
     BridgeError,
     BrowserBridge,
     extension_origin,
@@ -512,6 +513,8 @@ def _deliver(
         else:
             ap.auto_turns = ap.auto_turns + 1 if automatic else 0
             session.relay_state.remember_outbound(text)
+            if receipt.cleared_draft:
+                _note_cleared_draft(session, receipt.cleared_draft)
             where = escape(receipt.title or "the chat tab")
             if submit:
                 console.print(f"[green]➜ Sent {escape(what)} to the chat[/green] [dim]({where}); waiting for a reply…[/dim]")
@@ -544,8 +547,19 @@ def _deliver(
         # The web UI's user may not be watching the terminal.
         fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
                     if via == "clipboard" else " Copy the message from the terminal.")
-        session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}", actions=["resend"])
+        session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}",
+                             actions=["resend", "show_chat"])
     return via
+
+
+def _note_cleared_draft(session: RelaySession, draft: str) -> None:
+    """Say that the chat's message box held chatcode's own message, left unsent by an earlier run, and was cleared."""
+    words = " ".join(draft.split())
+    words = words if len(words) <= 120 else words[:119] + "\u2026"
+    name = session.autopilot.name
+    console.print(f"[dim]Replaced an unsent chatcode message left in {escape(name)}'s message box by an earlier run.[/dim]")
+    session.chat_log.add("notice", f"{name}'s message box still held an unsent chatcode message from an earlier run "
+                                   f"(\u201c{words}\u201d). chatcode replaced it with this one.")
 
 
 def _print_chat_answer(text: str, title: str = "Chat reply") -> None:
@@ -1305,24 +1319,39 @@ def _switch_autopilot(session: RelaySession, enable: bool) -> str:
     return message
 
 
-# What the web UI's chat view can ask for when something went wrong, as the terminal's keys do.
+# What the web UI's chat view can ask for when something is stuck, as the terminal's keys do: label, and the
+# section of the menu it is listed under.
 WEB_ACTIONS = {
-    "resend": "Send the last message again",
-    "copy": "Copy the last message to the clipboard",
-    "clipboard": "Run the tool calls on the clipboard",
-    "resume": "Turn the browser autopilot on",
-    "pause": "Turn the browser autopilot off",
-    "run_held": "Run the held tool calls here",
-    "retag": "Ask the chat to use this terminal's session tag",
-    "link_held": "Link the chat that sent the held tool calls, and run them",
-    "resume_last": "Carry on with this folder's last chat",
+    "show_chat": ("Show the chat window", "The chat"),
+    "reload_chat": ("Reload the chat page", "The chat"),
+    "new_chat": ("Start over in a new chat", "The chat"),
+    "resume_last": ("Carry on with this folder's last chat", "The chat"),
+    "resend": ("Send the last message again", "Messages"),
+    "copy": ("Copy the last message to the clipboard", "Messages"),
+    "clipboard": ("Run the tool calls on the clipboard", "Messages"),
+    "run_held": ("Run the held tool calls here", "Held tool calls"),
+    "retag": ("Ask the chat to use this terminal's session tag", "Held tool calls"),
+    "link_held": ("Link the chat that sent the held tool calls, and run them", "Held tool calls"),
+    "resume": ("Turn the browser autopilot on", "Browser autopilot"),
+    "pause": ("Turn the browser autopilot off", "Browser autopilot"),
 }
 
 
+def _can_show_chat(session: RelaySession) -> bool:
+    """Whether the extension can show or reload this terminal's chat window: it has one, and extension 0.9.1+."""
+    ap, bridge = session.autopilot, session.autopilot.bridge
+    return (ap.linked and ap.provider != "clipboard" and bridge is not None and bridge.is_connected
+            and bridge.supports(WINDOW_FEATURE))
+
+
 def _web_actions(session: RelaySession) -> list[list[str]]:
-    """The actions that make sense now, as [action, label], for the chat view's recovery menu."""
+    """The actions that make sense now, as [action, label, section], for the chat view's menu."""
     ap, last, held = session.autopilot, session.relay_state.last_outbound_text, session.held_reply
+    window = _can_show_chat(session)
     available = {
+        "show_chat": window,
+        "reload_chat": window and not ap.closed,
+        "new_chat": True,
         "resend": bool(last) and ap.waiting() is None,
         "copy": bool(last),
         "clipboard": True,
@@ -1333,13 +1362,14 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "link_held": held is not None and held.reason == "unlinked",
         "resume_last": _resume_offer(session) is not None,
     }
-    return [[action, label] for action, label in WEB_ACTIONS.items() if available[action]]
+    return [[action, label, section] for action, (label, section) in WEB_ACTIONS.items() if available[action]]
 
 
 def _web_action(session: RelaySession, action: str) -> None:
-    """Do what the chat view's recovery menu asked: [r], [p] and [g] from the web UI, or send the last message again."""
+    """Do what the chat view's menu asked: [r], [p], [g] and [b] from the web UI, show or reload the chat window, or
+    send the last message again."""
     ap, relay_state, chat_log = session.autopilot, session.relay_state, session.chat_log
-    console.print(Text.assemble(("Web UI: ", "bold cyan"), WEB_ACTIONS.get(action, action)))
+    console.print(Text.assemble(("Web UI: ", "bold cyan"), WEB_ACTIONS.get(action, (action,))[0]))
     last = relay_state.last_outbound_text
     if action in ("resend", "copy") and not last:
         chat_log.add("notice", "Nothing has been sent to the chat yet.")
@@ -1379,6 +1409,60 @@ def _web_action(session: RelaySession, action: str) -> None:
         _decide_held(session, action)
     elif action == "resume_last":
         _resume_last_chat(session)
+    elif action == "show_chat":
+        _show_chat(session)
+    elif action == "reload_chat":
+        _reload_chat(session)
+    elif action == "new_chat":
+        try:
+            chat_log.submit("", new_chat=True)  # as the New chat button: the startup prompt, in a new chat
+        except ValueError as exc:
+            chat_log.add("notice", str(exc))
+
+
+def _show_chat(session: RelaySession) -> None:
+    """Bring this terminal's chat window to the front, or open its conversation again if its tab was closed."""
+    ap, chat_log, bridge = session.autopilot, session.chat_log, session.autopilot.bridge
+    if not _can_show_chat(session):
+        chat_log.add("notice", f"This terminal has no {ap.name} chat to show yet. Start a new chat, or update the "
+                               "chatcode bridge extension and reload it in chrome://extensions.")
+        return
+    url = last_chats.conversation_url(ap.target, ap.chat_path)
+    try:
+        result = bridge.request("chat.show", {"tab_id": None if ap.closed else ap.tab_id, "url": url,
+                                              "origins": _link_origins(session)}, timeout=20)
+    except BridgeError as exc:
+        console.print(f"[yellow]Could not show the chat window: {escape(str(exc))}[/yellow]")
+        chat_log.add("notice", f"Could not show the chat window: {exc}", alert=True)
+        return
+    tab = result.get("tab") if isinstance(result, dict) and isinstance(result.get("tab"), dict) else {}
+    if isinstance(tab.get("id"), int):
+        ap.tab_id = tab["id"]  # the window the extension knows as this terminal's chat
+        ap.tab_title = str(tab.get("title") or "") or ap.tab_title
+    if result.get("opened"):
+        chat_log.add("notice", f"Opened the {ap.name} chat again, in a window of its own.")
+    else:
+        chat_log.add("notice", f"The {ap.name} chat window is in front now. chatcode goes on typing into it there.")
+
+
+def _reload_chat(session: RelaySession) -> None:
+    """Load this terminal's chat page again, as when it no longer responds."""
+    ap, chat_log, bridge = session.autopilot, session.chat_log, session.autopilot.bridge
+    if not _can_show_chat(session) or ap.closed:
+        chat_log.add("notice", f"This terminal has no {ap.name} chat page to reload.")
+        return
+    waiting = ap.waiting() is not None
+    try:
+        bridge.request("chat.reload", {"tab_id": ap.tab_id}, timeout=20)
+    except BridgeError as exc:
+        console.print(f"[yellow]Could not reload the chat page: {escape(str(exc))}[/yellow]")
+        chat_log.add("notice", f"Could not reload the chat page: {exc}", alert=True)
+        return
+    ap.pending_delivery = None
+    note = (" The answer it was writing is not picked up after the reload: once it is finished, copy it and choose "
+            "Run the tool calls on the clipboard, or send the last message again." if waiting else "")
+    console.print(f"[cyan]Reloaded the {escape(ap.name)} page.[/cyan]")
+    chat_log.add("notice", f"Reloaded the {ap.name} page.{note}", **({"actions": ["resend"]} if waiting else {}))
 
 
 def _decide_held(session: RelaySession, action: str) -> None:

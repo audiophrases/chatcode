@@ -100,9 +100,21 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         `(${location.host}${location.pathname}).` + (why || ` Open the ${site} window from the taskbar to see what it shows.`));
     }
     // An empty message box may still hold blank lines (a rich-text editor's empty paragraph): replace those.
-    const before = textOf(editor).trim() ? textOf(editor) : '';
-    if (submit && (before.trim() || busy() || [...(editor.closest('form')?.querySelectorAll('input[type=file]') || [])].some(el => el.files.length))) {
-      throw new Error(`${site} is still answering, or its message box already has a draft. Check it, then send again.`);
+    const draft = textOf(editor).trim() ? textOf(editor) : '';
+    // chatcode's own message, left unsent by an earlier run (chat sites keep an unsent draft, even for a new chat):
+    // it is replaced. Anything else in the box is the user's and stays, as does a picked element ([BROWSER
+    // ELEMENT]), which waits there for the user's question. src/neon.js has the same pattern.
+    const LEFTOVER = /^\s*(?:#\s*)?(?:(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP|\[(?:USER TASK|WINDOWS TOOL RESULT|RELAY PARSE ERROR|CHATCODE RECONNECT|SESSION CHANGE) \| (?:chatcode|win-gemini)-relay\/v1\])/;
+    const leftover = submit && LEFTOVER.test(draft) ? draft : '';
+    const before = leftover ? '' : draft;
+    if (submit && busy()) throw new Error(`${site} is still answering. Wait for it to finish, then send again.`);
+    if (submit && before.trim()) {
+      const words = before.trim().replace(/\s+/g, ' ');
+      throw new Error(`${site}'s message box already holds text that chatcode did not type ("${words.length > 60 ? words.slice(0, 59) + '…' : words}"). ` +
+        `Send or clear it in the ${site} window, then send again.`);
+    }
+    if (submit && [...(editor.closest('form')?.querySelectorAll('input[type=file]') || [])].some(el => el.files.length)) {
+      throw new Error(`${site}'s message box already has an attachment. Send or remove it in the ${site} window, then send again.`);
     }
 
     // Your message on the page. Long messages may show collapsed, and some sites label them ("You said:"), so
@@ -367,7 +379,8 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       }
     };
     watch().catch(() => {}); // The extension or tab may have closed during generation.
-    return { submitted: true, chat_path: location.href };
+    // The leftover message that was replaced, for the terminal to mention.
+    return { submitted: true, chat_path: location.href, ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
   } catch (error) {
     return { error: error.message || String(error) };
   }

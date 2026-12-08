@@ -52,6 +52,8 @@ class FakeNeonBridge:
 
     def __init__(self, fail: str | None = None, features: tuple[str, ...] = ("neon",)) -> None:
         self.fail = fail
+        self.fail_data: dict[str, Any] | None = None  # the tab a message that could not be typed was meant for
+        self.cleared_draft = ""  # chatcode's own unsent message the chat page found in its box and replaced
         self.fail_finish: str | None = None  # why chat.finish fails, as when the chat page has reloaded
         self.features = features
         self.sent: list[dict[str, Any]] = []
@@ -77,7 +79,7 @@ class FakeNeonBridge:
                 raise BridgeError(self.fail_finish)
             return {"finishing": True}
         if self.fail:
-            raise BridgeError(self.fail)
+            raise BridgeError(self.fail, self.fail_data)
         if method == "chat.send":
             tab_id = params.get("tab_id", 77)
             return {"tab": {"id": tab_id, "title": "ChatGPT", "url": params["url"]},
@@ -88,6 +90,7 @@ class FakeNeonBridge:
             "chat_path": params.get("chat_path") or "/app",
             "submitted": params.get("submit", True),
             "image_count": len(params.get("images", [])),
+            **({"cleared_draft": self.cleared_draft} if self.cleared_draft else {}),
         }
 
     def poll_events(self) -> list:
@@ -680,10 +683,10 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
     log = session.chat_log
-    offered = lambda: [action for action, _label in log.snapshot()["status"]["actions"]]
+    offered = lambda: [action for action, *_ in log.snapshot()["status"]["actions"]]
     last_notice = lambda: log.snapshot()["entries"][-1]["text"]
 
-    assert offered() == ["clipboard", "pause"]
+    assert offered() == ["new_chat", "clipboard", "pause"]
     for wrong in ("format", None, ["resend"]):
         with pytest.raises(ValueError, match="cannot do that"):
             log.request_action(wrong)
@@ -693,7 +696,7 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
 
     log.submit("list the scripts")
     cli._deliver_web_messages(session)
-    assert offered() == ["resend", "copy", "clipboard", "pause"]
+    assert offered() == ["new_chat", "resend", "copy", "clipboard", "pause"]
     log.request_action("resend")
     cli._deliver_web_messages(session)
     assert len(bridge.sent) == 2 and bridge.sent[1]["text"] == bridge.sent[0]["text"]
@@ -718,13 +721,13 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
     cli._deliver_web_messages(session)
     added = log.snapshot()["entries"][entries:]
     assert [entry["text"].split(":")[0] for entry in added] == ["Could not type into Gemini"]
-    assert added[0]["actions"] == ["resend"]
+    assert added[0]["actions"] == ["resend", "show_chat"]
     bridge.fail = None
 
     log.request_action("pause")
     cli._deliver_web_messages(session)
     assert not session.autopilot.enabled and log.snapshot()["status"]["paused"] is True
-    assert offered() == ["resend", "copy", "clipboard", "resume"]
+    assert offered() == ["new_chat", "resend", "copy", "clipboard", "resume"]
     sent = len(bridge.sent)
     log.request_action("resend")
     cli._deliver_web_messages(session)
@@ -747,8 +750,8 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
 def test_a_session_without_the_browser_offers_only_the_clipboard_actions(tmp_path: Path, clipboard_spy: list[str]):
     session = _session(tmp_path, None)
     session.relay_state.remember_outbound("hello")
-    assert [action for action, _label in session.chat_log.snapshot()["status"]["actions"]] == [
-        "resend", "copy", "clipboard"]
+    assert [action for action, *_ in session.chat_log.snapshot()["status"]["actions"]] == [
+        "new_chat", "resend", "copy", "clipboard"]
     assert session.chat_log.snapshot()["status"]["paused"] is False
     session.chat_log.request_action("resend")
     cli._deliver_web_messages(session)
@@ -1044,7 +1047,7 @@ def test_a_chat_tagged_for_another_session_can_be_asked_to_use_this_ones(tmp_pat
     assert session.runner.total_calls == 0 and session.held_reply is not None and ap.chat_path == "/app/abc123"
     status = session.chat_log.snapshot()["status"]
     assert status["pair"]["state"] == "held" and status["pair"]["held"] == {"reason": "tag", "tag": "old-9999", "calls": 1}
-    assert [action for action, _ in status["actions"]][-2:] == ["run_held", "retag"]
+    assert {"run_held", "retag"} <= {action for action, *_ in status["actions"]}
 
     session.chat_log.request_action("retag")
     cli._deliver_web_messages(session)
@@ -1121,7 +1124,7 @@ def test_a_reply_the_extension_says_is_another_terminals_is_left_alone(tmp_path,
 # ---------------------------------------------------------------------------- linking open chats
 
 
-LINK_FEATURES = ("neon", "web_chat", "chat_targets", "chat_progress", "chat_link")
+LINK_FEATURES = ("neon", "web_chat", "chat_targets", "chat_progress", "chat_link", "chat_window")
 OLD_CHAT = {"id": 90, "title": "Old project chat", "url": "https://chatgpt.com/c/old"}
 
 
@@ -1135,6 +1138,15 @@ class FakeLinkBridge(FakeNeonBridge):
         self.events: list[BridgeEvent] = []
 
     def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
+        if method in ("chat.show", "chat.reload"):
+            self.sent.append(dict(params or {}))
+            self.methods.append(method)
+            if self.fail_link:
+                raise BridgeError(self.fail_link)
+            if method == "chat.show" and params.get("tab_id") is None:  # its tab was closed: opened again
+                return {"tab": {**GEMINI_TAB, "id": 70, "url": params["url"]}, "opened": True,
+                        "chat_path": urlsplit(params["url"]).path}
+            return {"tab": {**GEMINI_TAB, "id": params["tab_id"]}, "opened": False}
         if method not in ("chat.tabs", "chat.link"):
             result = super().request(method, params, timeout)
             if (params or {}).get("tab_id") == CLOSED_TAB:
@@ -1303,6 +1315,69 @@ def test_links_made_in_the_popup_or_for_another_terminal_reach_this_one(tmp_path
 # ---------------------------------------------------------------------------- each folder's last chat
 
 
+def test_the_chat_window_can_be_shown_reloaded_or_opened_again_from_the_web_ui(tmp_path, clipboard_spy):
+    bridge = FakeLinkBridge()
+    session = _session(tmp_path, bridge)
+    log, ap = session.chat_log, session.autopilot
+    offered = lambda: [action for action, *_ in log.snapshot()["status"]["actions"]]
+    assert "show_chat" not in offered()  # no chat yet
+
+    # The page could not take the message: the extension names the tab it was meant for, which is this terminal's.
+    bridge.fail = "Gemini's prompt box already holds text that chatcode did not type (\"my notes\")."
+    bridge.fail_data = {"tab": {**GEMINI_TAB, "id": 52, "title": "Gemini"}, "chat_path": "/app"}
+    log.submit("", new_chat=True)
+    cli._deliver_web_messages(session)
+    assert (ap.tab_id, ap.chat_path) == (52, "/app") and log.snapshot()["status"]["pair"]["state"] == "linked"
+    notice = log.snapshot()["entries"][-1]
+    assert notice["actions"] == ["resend", "show_chat"] and "(\"my notes\")" in notice["text"]
+    assert offered()[:3] == ["show_chat", "reload_chat", "new_chat"]
+    sections = {action: section for action, _, section in log.snapshot()["status"]["actions"]}
+    assert sections["show_chat"] == "The chat" and sections["resend"] == "Messages"
+    bridge.fail = bridge.fail_data = None
+
+    log.request_action("show_chat")
+    cli._deliver_web_messages(session)
+    assert bridge.methods[-1] == "chat.show" and bridge.sent[-1] == {"tab_id": 52, "url": None, "origins": []}
+    assert log.snapshot()["entries"][-1]["text"] == "The Gemini chat window is in front now. chatcode goes on typing into it there."
+    log.request_action("reload_chat")
+    cli._deliver_web_messages(session)
+    assert bridge.methods[-1] == "chat.reload" and bridge.sent[-1] == {"tab_id": 52}
+    assert log.snapshot()["entries"][-1]["text"] == "Reloaded the Gemini page."
+
+    # A conversation whose tab was closed opens again at its address; it has no page to reload until then.
+    ap.link({"id": CLOSED_TAB, "title": "Old chat"}, "/app/abc123")
+    assert "show_chat" in offered() and "reload_chat" not in offered()
+    log.request_action("show_chat")
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1] == {"tab_id": None, "url": GEMINI_CHAT, "origins": []}
+    assert ap.tab_id == 70 and not ap.closed
+    assert log.snapshot()["entries"][-1]["text"] == "Opened the Gemini chat again, in a window of its own."
+    bridge.fail_link = "The chat window has been closed. Start a new chat."
+    log.request_action("reload_chat")
+    cli._deliver_web_messages(session)
+    notice = log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["text"] == "Could not reload the chat page: The chat window has been closed. Start a new chat."
+    bridge.fail_link = None
+
+    # An extension older than 0.9.1 cannot: the menu leaves it out.
+    bridge.features = LINK_FEATURES[:-1]
+    assert "show_chat" not in offered() and "reload_chat" not in offered()
+
+
+def test_a_message_chatcode_left_unsent_in_the_chat_is_replaced_and_mentioned(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    bridge.cleared_draft = "# CHATCODE RELAY BOOTSTRAP (v1)\nWindows working directory: `D:/Admin/PINPLAY-QUIZZES`"
+    session = _session(tmp_path, bridge)
+    session.chat_log.submit("what do you see in the repo?", new_chat=True)
+    cli._deliver_web_messages(session)
+    texts = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert texts == ["Gemini's message box still held an unsent chatcode message from an earlier run (“# CHATCODE "
+                     "RELAY BOOTSTRAP (v1) Windows working directory: `D:/Admin/PINPLAY-QUIZZES`”). chatcode "
+                     "replaced it with this one."]
+
+
+
+
 GEMINI_CHAT = "https://gemini.google.com/app/abc123"
 
 
@@ -1373,7 +1448,7 @@ def test_a_new_run_offers_the_folders_last_chat_and_carries_on_there(tmp_path, c
         "start a new chat.")
     assert status["pair"]["state"] == "none" and status["pair"]["resume"] == {
         "site": "Gemini", "title": "Neon chat - Gemini", "url": GEMINI_CHAT, "ago": "3 hours ago"}
-    assert "resume_last" in [action for action, _ in status["actions"]]
+    assert "resume_last" in [action for action, *_ in status["actions"]]
     # No tab shows it, so the first task goes to its address, which opens it again, with the reconnect prompt.
     assert bridge.methods == ["chat.tabs", "neon.send"]
     sent = bridge.sent[-1]
@@ -1415,7 +1490,7 @@ def test_carrying_on_links_the_last_chat_where_it_is_open_unless_another_termina
     assert session.chat_log.snapshot()["entries"][-1]["text"].startswith(
         "Linked the Gemini chat “Neon chat - Gemini” to this terminal.")
     status = session.chat_log.snapshot()["status"]
-    assert status["pair"]["resume"] is None and "resume_last" not in [action for action, _ in status["actions"]]
+    assert status["pair"]["resume"] is None and "resume_last" not in [action for action, *_ in status["actions"]]
 
 
 def test_the_closed_last_chat_is_listed_but_not_offered_beside_another_terminal_in_the_folder(tmp_path, clipboard_spy):

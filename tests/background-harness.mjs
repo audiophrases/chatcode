@@ -17,6 +17,9 @@ const watching = new Map(); // tab id -> the delivery its page watches for an an
 const groups = new Map(); // tab group id -> { id, title, color }
 let nextGroupId = 1;
 const pageTags = new Map(); // tab id -> the session tag its page shows (readSessionTag)
+const windowStates = new Map(); // window id -> 'minimized' | 'normal'
+let deliverError = null; // why the next chat page cannot take a message (src/web-chat.js)
+let neonError = null; // why the next Gemini page cannot take a message (src/neon.js)
 
 function addTab(props) {
   const tab = { id: nextTabId++, windowId: nextWindowId++, status: 'complete', active: true, discarded: false,
@@ -89,10 +92,15 @@ globalThis.chrome = {
     async create(props) {
       calls.push(['windows.create', props]);
       const tab = addTab({ url: redirects.get(props.url) || props.url, title: 'Chat' });
+      windowStates.set(tab.windowId, props.state || 'normal');
       return { id: tab.windowId, tabs: [{ ...tab }] };
+    },
+    async get(id) {
+      return { id, state: windowStates.get(id) || 'normal' };
     },
     async update(id, props) {
       calls.push(['windows.update', id, props]);
+      if (props.state) windowStates.set(id, props.state);
     },
   },
   scripting: {
@@ -117,6 +125,7 @@ globalThis.chrome = {
         const [params] = args;
         calls.push(['deliver', target.tabId, params]);
         const tab = tabs.get(target.tabId);
+        if (deliverError) return [{ documentId: `doc${tab.id}`, result: { error: deliverError } }];
         if (params.new_chat && params.submit) tab.url = `${CHATGPT}/c/assigned${tab.id}`;
         if (params.submit) watching.set(tab.id, params.delivery_id);
         return [{ documentId: `doc${tab.id}`, result: { submitted: params.submit, chat_path: tab.url } }];
@@ -137,6 +146,7 @@ globalThis.chrome = {
       calls.push(['page', target.tabId, command, params]);
       const tab = tabs.get(target.tabId);
       if (tab.discarded) throw new Error('Cannot access contents of a discarded tab.');
+      if (neonError && command === 'send') return [{ result: { ok: false, error: neonError } }];
       const path = new URL(tab.url).pathname;
       // Like Gemini, a new chat gets its own address just after the page answered.
       if (path === '/app' && params.submit) tab.url = `${GEMINI}/app/assigned${tab.id}`;
@@ -462,6 +472,56 @@ check(answer.ok && events[heard]?.event === 'chat_linked' && events[heard].data.
 check(groupOf(popupChat.id)?.color === 'green' && tabs.get(oldChat.id).groupId === -1, 'the popup link moves the color');
 answer = await popup({ type: 'wg:active-chat' });
 check(answer.chat?.owner_port === 17337, `the popup shows whose chat it is: ${JSON.stringify(answer)}`);
+
+// ---------------------------------------------------------------------------- the chat window
+
+// A message the page cannot take: its tab stays the terminal's chat, in its color, and the terminal hears which it is,
+// so sending again uses that window rather than opening another.
+deliverError = "ChatGPT's message box already holds text that chatcode did not type (\"my notes\").";
+reply = await webSend({ new_chat: true });
+deliverError = null;
+await settle();
+const failedTab = reply.tab?.id;
+check(!reply.ok && /my notes/.test(reply.error) && tabs.has(failedTab) && reply.chat_path === `${CHATGPT}/`,
+  `a message the page refused names its tab: ${JSON.stringify(reply)}`);
+check(groupOf(failedTab)?.color === 'green', 'the tab of a refused message has the terminal\'s color');
+mark = calls.length;
+reply = await webSend({ new_chat: true, reuse_tab_id: failedTab });
+check(reply.ok && reply.result.tab.id === failedTab && !created(mark).length, `sending again reuses its window: ${JSON.stringify(reply)}`);
+neonError = "Gemini's prompt box already holds text that chatcode did not type (\"draft\").";
+terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', color: 'green', chat_provider: 'gemini' }) });
+reply = await neonSend({ new_chat: true });
+neonError = null;
+// A new Gemini chat keeps the account of the Gemini tab used last: /app, or /u/1/app.
+check(!reply.ok && /draft/.test(reply.error) && tabs.has(reply.tab?.id) && /^(\/u\/\d+)?\/app$/.test(reply.chat_path) &&
+  reply.chat_path === new URL(reply.tab.url).pathname,
+  `a Gemini message the page refused names its tab: ${JSON.stringify(reply)}`);
+
+// chat.show brings the chat's minimized window back and to the front; chat.reload loads its page again.
+const geminiTab = reply.tab.id;
+mark = calls.length;
+reply = await request('chat.show', { tab_id: geminiTab });
+check(reply.ok && reply.result.opened === false && reply.result.tab.id === geminiTab, `show: ${JSON.stringify(reply)}`);
+check(since(mark).some(([api, , props]) => api === 'windows.update' && props.focused && props.state === 'normal') &&
+  since(mark).some(([api, id, props]) => api === 'tabs.update' && id === geminiTab && props.active), 'the window is restored and in front');
+mark = calls.length;
+reply = await request('chat.show', { tab_id: geminiTab });
+check(!since(mark).some(([api, , props]) => api === 'windows.update' && props.state), 'a window already shown keeps its size');
+reply = await request('chat.reload', { tab_id: geminiTab });
+check(reply.ok && calls.at(-1)?.[0] === 'tabs.reload' && calls.at(-1)?.[1] === geminiTab, `reload: ${JSON.stringify(reply)}`);
+// A conversation whose tab was closed opens again at its address, in front, as the terminal's chat.
+tabs.delete(geminiTab);
+mark = calls.length;
+reply = await request('chat.show', { tab_id: geminiTab, url: `${GEMINI}/app/again`, origins: [] });
+await settle();
+check(reply.ok && reply.result.opened && reply.result.chat_path === '/app/again' &&
+  JSON.stringify(created(mark)) === JSON.stringify([{ url: `${GEMINI}/app/again`, focused: true }]), `reopen: ${JSON.stringify(reply)}`);
+check(groupOf(reply.result.tab.id)?.color === 'green', 'the reopened chat has the terminal\'s color');
+tabs.delete(reply.result.tab.id);
+reply = await request('chat.show', { url: 'https://example.com/x' });
+check(!reply.ok && /cannot type into https:\/\/example\.com/.test(reply.error), `no other sites: ${JSON.stringify(reply)}`);
+reply = await request('chat.reload', {});
+check(!reply.ok && /closed/.test(reply.error), `nothing to reload: ${JSON.stringify(reply)}`);
 
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);

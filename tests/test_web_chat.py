@@ -123,7 +123,10 @@ class ChatPage(BaseHTTPRequestHandler):
                 return
         self.wfile.write(b"""<!doctype html><article class="answer">History</article>
             <form><textarea id="editor"></textarea><button type="button" id="post">Go</button></form>
-            <script>post.onclick = () => {
+            <script>// Like ChatGPT, a new chat may open with an unsent draft in its box: chatcode's, or the user's.
+            if (location.pathname.startsWith('/leftover')) editor.value = '# CHATCODE RELAY BOOTSTRAP (v1)\\nWindows working directory: `D:/elsewhere`';
+            if (location.pathname.startsWith('/mine')) editor.value = 'my own question';
+            post.onclick = () => {
                 const user = document.createElement('p'); user.className = 'my-message';
                 user.textContent = editor.value; editor.value = ''; document.body.append(user);
                 history.replaceState(null, '', '/thread/one');
@@ -398,5 +401,31 @@ def test_an_answer_that_never_looks_finished_can_be_taken_as_it_stands(tmp_path)
             ap.note_reply(reply)
             with pytest.raises(BridgeError, match="not answering"):
                 ap.finish_now()
+    finally:
+        bridge.stop()
+
+
+def test_a_message_chatcode_left_unsent_is_replaced_but_the_users_own_draft_is_kept(tmp_path):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            # A new chat whose box still holds chatcode's startup prompt from an earlier run, for another folder.
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/leftover", SELECTORS))
+            _wait_until(lambda: ap.available, 15)
+            receipt = ap.send("first message", new_chat=True)
+            assert receipt.cleared_draft == "# CHATCODE RELAY BOOTSTRAP (v1)\nWindows working directory: `D:/elsewhere`"
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+            (reply,) = replies
+            assert reply["text"] == "Reply to first message"
+
+            # Text the user typed stays. Its tab is this terminal's chat all the same, for the user to look at.
+            ap.switch(custom_target(url + "/mine", SELECTORS), enabled=True)
+            with pytest.raises(BridgeError, match=r'already holds text that chatcode did not type \("my own question"\)') as caught:
+                ap.send("second message", new_chat=True)
+            assert ap.tab_id == caught.value.data["tab"]["id"] and ap.chat_path == url + "/mine"
+            shown = bridge.request("chat.show", {"tab_id": ap.tab_id})
+            assert shown["opened"] is False and shown["tab"]["id"] == ap.tab_id
     finally:
         bridge.stop()

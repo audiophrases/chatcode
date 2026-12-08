@@ -21,6 +21,9 @@
   // "win-gemini-relay" is from when chatcode worked only with Gemini (src/win_gemini_cli/protocol.py).
   const RELAY_PROMPT_RE = /(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP|\|\s*(?:chatcode|win-gemini)-relay\/v1\]/;
   const RELAY_REPLY_RE = /"tool_calls"|(?:chatcode|win-gemini)-relay\/v1/;
+  // A draft that starts like one of chatcode's messages was left unsent by an earlier run, and is replaced. A picked
+  // element ([BROWSER ELEMENT]) waits in the box for the user's question, so it is not one. Same as src/web-chat.js.
+  const LEFTOVER = /^\s*(?:#\s*)?(?:(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP|\[(?:USER TASK|WINDOWS TOOL RESULT|RELAY PARSE ERROR|CHATCODE RECONNECT|SESSION CHANGE) \| (?:chatcode|win-gemini)-relay\/v1\])/;
   const STABLE_MS = 3000; // only used if Gemini's own "finished" markers are never seen on this page
   const SCAN_INTERVAL_MS = 1000;
 
@@ -489,8 +492,15 @@
       editor.focus();
       return { chat_path: location.pathname, submitted: false };
     }
-    if (draft) {
-      throw new Error("Gemini's prompt box already has unsent text. Send or clear it, then try again.");
+    // chatcode's own message, left unsent by an earlier run, is replaced; anything else in the box is the user's.
+    const leftover = draft && LEFTOVER.test(draft) ? draft : '';
+    if (leftover && !clearDraft(editor)) {
+      throw new Error("Gemini's prompt box holds an unsent chatcode message that could not be cleared. Clear it in the Gemini window, then send again.");
+    }
+    if (draft && !leftover) {
+      const words = draft.trim().replace(/\s+/g, ' ');
+      throw new Error(`Gemini's prompt box already holds text that chatcode did not type ("${words.length > 60 ? `${words.slice(0, 59)}…` : words}"). ` +
+        'Send or clear it in the Gemini window, then send again.');
     }
     // A conversation that was just opened or reloaded shows its earlier turns a moment after the prompt box.
     if (!isNewChat(location.pathname)) await waitFor(() => document.querySelector('user-query'), remaining(10_000), null);
@@ -577,7 +587,8 @@
       expectReply = false;
       throw err;
     }
-    return { chat_path: location.pathname, submitted: true, image_count: images.length };
+    return { chat_path: location.pathname, submitted: true, image_count: images.length,
+      ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
   }
 
   function status() {

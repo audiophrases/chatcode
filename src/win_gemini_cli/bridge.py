@@ -24,7 +24,8 @@ Server -> extension
 Extension -> server
   {"type": "hello", "protocol": BRIDGE_PROTOCOL, "extension_version": "...", "user_agent": "...",
    "features": ["neon"]}
-  {"type": "response", "id": "r1", "ok": true, "result": {...}}  |  {"ok": false, "error": "..."}
+  {"type": "response", "id": "r1", "ok": true, "result": {...}}  |  {"ok": false, "error": "...", "tab"?, "chat_path"?}
+   (a message that could not be typed names the tab it was meant for, which stays the terminal's chat)
   {"type": "event", "event": "element_picked", "data": {"tab": {...}, "element": {...}}}
   {"type": "event", "event": "neon_reply", "data": {"tab": {...}, "chat_path": "...", "text": "...", ...}}
   {"type": "ping", "t": ...}
@@ -52,6 +53,14 @@ on the page), neon_reply events name the terminal whose chat the tab shows ("own
   event chat_linked {"tab", "chat_path"}: the user linked a tab to this terminal from the extension's popup.
   event chat_unlinked {"tab", "reason": "taken" | "closed", "by": {"session", "folder", "color"}?}: this terminal's
       chat tab was linked to another terminal, or closed.
+
+With "chat_window" (extension 0.9.1+):
+  chat.show {"tab_id"?, "url"?, "origins"}  brings the terminal's chat window to the front (restoring it if
+      minimized), or opens the conversation at "url" again in a window of its own when its tab was closed:
+      {"tab", "opened", "chat_path"?}.
+  chat.reload {"tab_id"?}  loads the chat's page again: {"tab"}. An answer it was writing is no longer watched.
+neon.send and chat.send also return "cleared_draft" when the message box held chatcode's own message, left unsent by
+an earlier run, and it was replaced.
 """
 
 from __future__ import annotations
@@ -85,6 +94,7 @@ CLOSE_PROTOCOL_MISMATCH = 4003
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 TARGETS_FEATURE = "chat_targets"  # the extension follows chat switches sent in info messages
 LINK_FEATURE = "chat_link"  # chat tabs in the terminal's color, and chat.tabs / chat.link
+WINDOW_FEATURE = "chat_window"  # chat.show and chat.reload
 
 _logger = logging.getLogger("win_gemini_cli.bridge")
 # websockets logs handshake noise; keep it off the Rich console unless someone configures logging.
@@ -97,7 +107,15 @@ def extension_origin(extension_id: str) -> str:
 
 
 class BridgeError(RuntimeError):
-    """Raised when a request to the Chrome extension cannot be completed."""
+    """Raised when a request to the Chrome extension cannot be completed.
+
+    ``data`` holds what the extension said besides the error: for a message it could not type, the "tab" (and its
+    "chat_path") the message was meant for.
+    """
+
+    def __init__(self, message: str, data: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.data: dict[str, Any] = data or {}
 
 
 class BridgeNotConnected(BridgeError):
@@ -113,12 +131,13 @@ class BridgeEvent:
 
 
 class _PendingRequest:
-    __slots__ = ("done", "result", "error")
+    __slots__ = ("done", "result", "error", "data")
 
     def __init__(self) -> None:
         self.done = threading.Event()
         self.result: Any = None
         self.error: str | None = None
+        self.data: dict[str, Any] = {}
 
 
 def _bind_listener(host: str, port: int) -> socket.socket:
@@ -318,7 +337,7 @@ class BrowserBridge:
             if not pending.done.wait(timeout):
                 raise BridgeError(f"Timed out after {timeout:g}s waiting for the Chrome extension to answer '{method}'.")
             if pending.error is not None:
-                raise BridgeError(pending.error)
+                raise BridgeError(pending.error, pending.data)
             return pending.result
         finally:
             with self._lock:
@@ -447,6 +466,7 @@ class BrowserBridge:
             pending.result = msg.get("result")
         else:
             pending.error = str(msg.get("error") or "The Chrome extension reported an unknown error.")
+            pending.data = {key: msg[key] for key in ("tab", "chat_path") if key in msg}
         pending.done.set()
 
     def _fail_all_pending(self, reason: str) -> None:

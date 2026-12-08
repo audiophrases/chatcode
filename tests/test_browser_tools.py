@@ -20,13 +20,23 @@ from win_gemini_cli.bridge import (
     DEFAULT_EXTENSION_ID,
     EXTENSION_HEADER,
     LINK_FEATURE,
+    WINDOW_FEATURE,
     PROBE_PATH,
     TARGETS_FEATURE,
     BridgeError,
     BridgeNotConnected,
 )
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
-from win_gemini_cli.protocol import parse_relay_message
+from win_gemini_cli.protocol import (
+    BOOTSTRAP_HEADER,
+    BROWSER_ELEMENT_HEADER,
+    PARSE_ERROR_HEADER,
+    RECONNECT_HEADER,
+    SESSION_CHANGE_HEADER,
+    TOOL_RESULT_HEADER,
+    USER_TASK_HEADER,
+    parse_relay_message,
+)
 from win_gemini_cli.runner import RelayRunner
 from win_gemini_cli.sessions import COLOR_HEX, COLORS
 from win_gemini_cli.tools import get_tool_map
@@ -299,7 +309,7 @@ def test_js_constants_match_python():
     web_chat = (EXT_DIR / "src" / "web-chat.js").read_text(encoding="utf-8")
     assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
     assert (f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', "
-            f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}']") in shared
+            f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}', '{WINDOW_FEATURE}']") in shared
     # The chat sites a tab can be linked from in the popup, and the terminals' colors.
     sites = dict(re.findall(r"^  (\w+): '(https://[^']+)',$", shared, re.MULTILINE))
     assert sites == chat_targets.ORIGINS
@@ -316,3 +326,18 @@ def test_a_linked_tab_is_matched_to_the_chat_site_it_shows():
     custom = chat_targets.parse_target({"target": "custom", "url": "https://chat.example.com/new"})
     assert page("https://chat.example.com/c/5", custom) is custom
     assert page("https://chat.example.com/c/5") is None
+
+
+def test_chat_pages_replace_only_messages_chatcode_left_unsent():
+    patterns = {re.search(r"const LEFTOVER = /(.+)/;", (EXT_DIR / "src" / name).read_text(encoding="utf-8")).group(1)
+                for name in ("web-chat.js", "neon.js")}
+    (source,) = patterns  # the same in both
+    leftover = re.compile(source)
+    for header in (BOOTSTRAP_HEADER, USER_TASK_HEADER, TOOL_RESULT_HEADER, PARSE_ERROR_HEADER, RECONNECT_HEADER,
+                   SESSION_CHANGE_HEADER):
+        assert leftover.match(f"\n  {header}\nThe rest of the message."), header
+        older = header.replace("CHATCODE RELAY", "WIN-GEMINI-RELAY").replace("chatcode-relay", "win-gemini-relay")
+        assert leftover.match(older), older  # from when chatcode worked only with Gemini
+    assert not leftover.match(BROWSER_ELEMENT_HEADER)  # a picked element waits there for the user's question
+    assert not leftover.match(f"Can you explain this? {USER_TASK_HEADER}")
+    assert not leftover.match("my own notes")

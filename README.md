@@ -49,7 +49,7 @@ On sites other than Gemini:
 
 To try a chatbot that isn't in the menu, sign in to it in Chrome, choose **Other website…**, and give the address of its new-chat page. chatcode sends it the startup prompt; whether the model then follows the tool-call format is up to the model.
 
-`chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal, or the chat view's **Recover…** menu, turns the autopilot on or off at any time.
+`chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal, or the chat view's **Fix or restart…** menu, turns the autopilot on or off at any time.
 
 ## Several terminals
 
@@ -128,18 +128,27 @@ Drop files onto the workspace or use **Upload files** to add them to the reposit
 
 **Chat** shows the relay conversation: your tasks, the assistant's replies, and each batch of tool calls as it runs. A message sent there goes to the chat the same way as **T** in the terminal: typed in by the browser adapter, or copied to the clipboard for you to paste. **New chat** starts a fresh relay chat, like **B**, and uses any text in the box as its first task. The globe menu next to it picks the chat to type into (see [Choose a chat](#choose-a-chat)). `chatcode --ui` has no relay session, so its chat view only explains how to start one.
 
-When the relay gets stuck, the **Recover…** menu in the chat header does what the terminal's keys do. It lists only the options that apply at the time:
+When the relay or the chat window gets stuck, use the **Fix or restart…** menu in the chat header. It lists only the options that apply at the time, in four groups:
 
 | Option | Terminal key | What it does |
 | --- | --- | --- |
+| **The chat** | | |
+| Show the chat window | | Brings the terminal's chat window to the front, restoring it if it is minimized. If the window was closed, it opens the conversation again in a window of its own. Needs extension 0.9.1 or later. |
+| Reload the chat page | | Loads the chat page again, for a page that stopped responding. If chatcode was waiting for an answer, the notice offers **Send again**. |
+| Start over in a new chat | **B** | Opens a new chat and sends it the startup prompt. Same as **New chat** with an empty box. |
+| Carry on with this folder's last chat | | While the terminal has no chat yet: makes the folder's last conversation its chat. |
+| **Messages** | | |
 | Send the last message again | | Types the last message into the chat again. If it was the startup prompt, it starts a new chat. |
 | Copy the last message to the clipboard | **R** | Copies it for you to paste into the chat yourself. |
 | Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |
+| **Held tool calls** | | |
+| Run the held tool calls here / Ask the chat to use this terminal's session tag / Link the chat that sent them, and run them | | When a chat's tool calls were held back (see [Colors and linked chats](#colors-and-linked-chats)). |
+| **Browser autopilot** | | |
 | Turn the browser autopilot on / off | **G** | Turning it on sends any message that was waiting for it. |
-| Run the held tool calls here / Ask the chat to use this terminal's session tag / Link that chat and run them | | When a chat's tool calls were held back (see [Colors and linked chats](#colors-and-linked-chats)). |
-| Carry on with this folder's last chat | | While the terminal has no chat yet: makes the folder's last conversation its chat. |
 
-When a message cannot be typed in, or the chat drops it, the notice in the chat has a **Send again** button. When the autopilot pauses after too many automatic turns in a row, the bar above the message box has **Turn the autopilot on**, which sends the waiting message.
+When a message cannot be typed in, or the chat drops it, the notice in the chat says why and has **Send again** and **Show the chat window** buttons. The chat tab still becomes this terminal's chat and takes its color, so you can find it, fix what the notice names, and send again into the same window. When the autopilot pauses after too many automatic turns in a row, the bar above the message box has **Turn the autopilot on**, which sends the waiting message.
+
+**Unsent drafts.** Chat sites keep text you typed but did not send, even in a new chat. If chatcode finds one of its own messages there, such as the startup prompt from an earlier run in another folder, it replaces it and the chat view says so. Text you typed yourself is never replaced: the message waits, and the notice asks you to send or clear that text first.
 
 ### Approvals
 

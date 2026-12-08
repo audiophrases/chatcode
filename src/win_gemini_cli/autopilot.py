@@ -51,6 +51,7 @@ class SendReceipt:
     title: str
     chat_path: str
     submitted: bool
+    cleared_draft: str = ""  # chatcode's own message, left unsent in the box by an earlier run, that was replaced
 
 
 def reply_to_relay_text(data: dict[str, Any]) -> str:
@@ -222,7 +223,16 @@ class ChatAutopilot:
                 params["chat_path"] = self.chat_path
         # The extension waits for Gemini to finish any answer in progress before typing, within `timeout`.
         method = "chat.send" if self.provider == "web" else "neon.send"
-        result = self.bridge.request(method, params, timeout=timeout + 45)
+        try:
+            result = self.bridge.request(method, params, timeout=timeout + 45)
+        except BridgeError as exc:
+            # Extension 0.9.1+ names the tab the message was meant for: it stays this terminal's chat, so sending
+            # again, a new chat, or showing the chat window use that tab rather than another.
+            tab = exc.data.get("tab") if isinstance(exc.data.get("tab"), dict) else {}
+            if isinstance(tab.get("id"), int):
+                self.tab_id, self.tab_title = tab["id"], str(tab.get("title") or "")
+                self.chat_path = str(exc.data.get("chat_path") or "") or None
+            raise
         if not isinstance(result, dict) or result.get("submitted") is not submit:
             raise BridgeError("The chat tab did not confirm the requested draft or submission.")
         if images and result.get("image_count") != len(images):
@@ -233,6 +243,7 @@ class ChatAutopilot:
             title=str(tab.get("title") or ""),
             chat_path=str(result.get("chat_path") or ""),
             submitted=result["submitted"],
+            cleared_draft=str(result.get("cleared_draft") or ""),
         )
         if receipt.submitted and receipt.tab_id is not None:
             self.tab_id, self.tab_title, self.chat_path = receipt.tab_id, receipt.title, receipt.chat_path or None

@@ -643,7 +643,7 @@ async function answerApproval(id, decision, actions) {
 
 const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
-  resume_last: "Carry on there"};
+  resume_last: "Carry on there", show_chat: "Show the chat window"};
 
 // This terminal and its chat, side by side in the terminal's color. The same color marks the chat's tab in Chrome
 // (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup.
@@ -780,13 +780,18 @@ function renderRecover(status) {
   const key = JSON.stringify(actions);
   if (select.dataset.options !== key) {
     select.dataset.options = key;
-    const placeholder = node("option", "", "Recover…");
+    const placeholder = node("option", "", "Fix or restart…");
     placeholder.value = "";
-    select.replaceChildren(placeholder, ...actions.map(([value, label]) => {
+    // One section per kind of fix: the chat window, the messages, held tool calls, the autopilot.
+    const sections = new Map();
+    for (const [value, label, section] of actions) {
+      if (!sections.has(section)) sections.set(section, node("optgroup"));
+      sections.get(section).label = section || "";
       const option = node("option", "", label);
       option.value = value;
-      return option;
-    }));
+      sections.get(section).append(option);
+    }
+    select.replaceChildren(placeholder, ...sections.values());
   }
   select.value = "";
   select.disabled = !chat.available || Boolean(chat.acting);

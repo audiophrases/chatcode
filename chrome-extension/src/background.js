@@ -371,6 +371,8 @@ const METHODS = {
   'chat.finish': (params, link) => webChatFinish(params, link),
   'chat.tabs': (params, link) => listChatTabs(params, link),
   'chat.link': (params, link) => linkChat(params, link),
+  'chat.show': (params, link) => showChat(params, link),
+  'chat.reload': (params, link) => reloadChat(params, link),
   'neon.status': (params, link) => neonStatus(link),
 };
 
@@ -382,6 +384,8 @@ async function handleRequest(link, { id, method, params }) {
     reply = { type: 'response', id, ok: true, result: await handler(params || {}, link) };
   } catch (err) {
     reply = { type: 'response', id, ok: false, error: errorMessage(err) };
+    // A message that could not be typed: the tab it was meant for, which is the terminal's chat all the same.
+    if (err?.tab) Object.assign(reply, { tab: err.tab, chat_path: err.chat_path ?? null });
   }
   send(link, reply);
 }
@@ -605,6 +609,14 @@ async function webChatSend(params, link) {
     return { ...injection.result, tab: tabSummary(current) };
   } catch (error) {
     if (link.pendingChat === delivery) link.pendingChat = null;
+    // The tab stays the terminal's chat, in its color, so the user sees which window it is and sending again, or a
+    // new chat, uses it again rather than opening another window.
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (current && originOf(current.url) === url.origin) {
+      setLinkChat(link, { tabId: tab.id, path: current.url, title: current.title || site, web: true });
+      refreshStatus();
+      Object.assign(error, { tab: tabSummary(current), chat_path: current.url });
+    }
     throw error;
   }
 }
@@ -787,10 +799,21 @@ async function neonSend(params, link) {
     await chrome.tabs.update(tab.id, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
   }
-  const result = await callNeon(tab, 'send', {
-    text: String(params.text ?? ''), images: params.images || [], submit, timeout_ms: timeoutMs,
-    chat_path: chatPath(tab.url),
-  }, timeoutMs + 10_000);
+  let result;
+  try {
+    result = await callNeon(tab, 'send', {
+      text: String(params.text ?? ''), images: params.images || [], submit, timeout_ms: timeoutMs,
+      chat_path: chatPath(tab.url),
+    }, timeoutMs + 10_000);
+  } catch (error) {
+    // As on other chat sites (see webChatSend): the tab stays the terminal's chat, and the terminal hears which it is.
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (current && isGeminiUrl(current.url)) {
+      setLinkChat(link, { tabId: tab.id, path: chatPath(current.url), title: current.title || '' });
+      Object.assign(error, { tab: tabSummary(current), chat_path: chatPath(current.url) });
+    }
+    throw error;
+  }
   const current = await chrome.tabs.get(tab.id);
   // A new chat's own address, if Gemini has assigned it by now. It often does so only once it starts to answer:
   // forwardReply then picks it up.
@@ -1028,6 +1051,50 @@ async function linkChat(params, link) {
   if (web) await keepPageGoing(originOf(url), tab.id);
   setLinkChat(link, { tabId: tab.id, path, title: tab.title || '', ...(web ? { web: true } : {}) });
   return { tab: tabSummary(tab), chat_path: path };
+}
+
+// The terminal's chat tab: the one it names, else the one the extension knows as its chat. Null if both are closed.
+async function terminalChatTab(params, link) {
+  for (const id of [params.tab_id, link.chat?.tabId]) {
+    if (!Number.isInteger(id) || id < 0) continue;
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (tab) return tab;
+  }
+  return null;
+}
+
+// chat.show: bring the terminal's chat to the front, so the user can see what it shows. Its window, usually
+// minimized, is restored; chatcode goes on typing there. A conversation whose tab was closed opens again at its
+// address (`url`), in a window of its own.
+async function showChat(params, link) {
+  const tab = await terminalChatTab(params, link);
+  if (tab) {
+    const win = await chrome.windows.get(tab.windowId).catch(() => null);
+    await chrome.windows.update(tab.windowId, win?.state === 'minimized' ? { focused: true, state: 'normal' } : { focused: true });
+    await chrome.tabs.update(tab.id, { active: true });
+    return { tab: tabSummary(tab), opened: false };
+  }
+  const url = String(params.url || '');
+  if (!url) throw new Error('The chat window has been closed. Start a new chat.');
+  if (!chatOrigins(params.origins).has(originOf(url))) throw new Error(`chatcode cannot type into ${originOf(url) || 'that page'}.`);
+  const created = await chrome.windows.create({ url, focused: true });
+  const opened = created.tabs[0];
+  const web = !isGeminiUrl(url);
+  if (web) await keepPageGoing(originOf(url), opened.id);
+  await chrome.tabs.update(opened.id, { autoDiscardable: false }).catch(() => {});
+  const path = web ? url : chatPath(url);
+  setLinkChat(link, { tabId: opened.id, path, title: opened.title || '', ...(web ? { web: true } : {}) });
+  return { tab: tabSummary(opened), chat_path: path, opened: true };
+}
+
+// chat.reload: load the chat's page again, as when it no longer responds. An answer it was writing is not watched
+// after that.
+async function reloadChat(params, link) {
+  const tab = await terminalChatTab(params, link);
+  if (!tab) throw new Error('The chat window has been closed. Start a new chat.');
+  if (link.pendingChat?.tab === tab.id) link.pendingChat = null;
+  await chrome.tabs.reload(tab.id);
+  return { tab: tabSummary(tab) };
 }
 
 // The tab the user looks at, when it shows a chat site the extension knows.
