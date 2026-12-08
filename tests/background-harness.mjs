@@ -169,6 +169,11 @@ globalThis.chrome = {
 
 // One chatcode terminal on the first port.
 let terminal = null;
+const sockets = []; // the addresses the worker connected to
+const hellos = []; // the hello messages it sent
+// While set, the terminal works with Chrome in another profile: a connection hears which terminal it is and is
+// refused, unless it takes the terminal over.
+let busyServer = null;
 const responses = new Map();
 globalThis.fetch = async (url) => {
   if (!String(url).startsWith('http://127.0.0.1:17337/')) throw new TypeError('connection refused');
@@ -180,7 +185,13 @@ globalThis.WebSocket = class {
   handlers = {};
   constructor(url) {
     terminal = this;
+    sockets.push(url);
     setTimeout(() => {
+      if (busyServer && !url.endsWith('?takeover=1')) {
+        this.emit('message', { data: JSON.stringify({ type: 'busy', ...busyServer }) });
+        this.emit('close', { code: 4002, reason: 'busy' });
+        return;
+      }
       this.emit('open', {});
       this.emit('message', { data: JSON.stringify({ type: 'welcome', protocol: 'win-gemini-bridge/v1', server: 'chatcode',
         version: 'test', chat_provider: 'gemini', folder: 'D:/demo', session: 'demo-1' }) });
@@ -190,6 +201,7 @@ globalThis.WebSocket = class {
   emit(type, event) { this.handlers[type]?.(event); }
   send(raw) {
     const msg = JSON.parse(raw);
+    if (msg.type === 'hello') hellos.push(msg);
     if (msg.type === 'response') responses.get(msg.id)?.(msg);
     if (msg.type === 'event') events.push(msg);
   }
@@ -542,6 +554,33 @@ reply = await request('chat.show', { url: 'https://example.com/x' });
 check(!reply.ok && /cannot type into https:\/\/example\.com/.test(reply.error), `no other sites: ${JSON.stringify(reply)}`);
 reply = await request('chat.reload', {});
 check(!reply.ok && /closed/.test(reply.error), `nothing to reload: ${JSON.stringify(reply)}`);
+
+// ---------------------------------------------------------------------------- another Chrome profile
+
+// The hello names this Chrome profile, the same one each time it connects.
+check(hellos.length > 0 && /^[0-9a-f-]{36}$/.test(hellos[0].browser_id) && hellos.every((h) => h.browser_id === hellos[0].browser_id),
+  `profile ids: ${JSON.stringify(hellos.map((h) => h.browser_id))}`);
+check(!sockets.some((url) => url.includes('takeover')), 'no connection takes a terminal over by itself');
+// Another profile took the terminal over: this one names it, in its color, and offers to connect it here.
+busyServer = { folder: 'D:/demo', session: 'demo-1', color: 'green' };
+terminal.emit('close', { code: 4004, reason: 'taken' });
+await settle();
+let status = (await popup({ type: 'wg:get-status' })).status; // opening the popup looks again: still busy
+await settle();
+status = (await popup({ type: 'wg:get-status' })).status;
+const busyRow = status.terminals.find((t) => t.port === 17337);
+check(busyRow?.busy && busyRow.folder === 'D:/demo' && busyRow.color === 'green' && busyRow.state === 'disconnected' &&
+  !busyRow.problem, `a terminal another profile has: ${JSON.stringify(busyRow)}`);
+check(/another profile/.test(status.detail), `status: ${status.detail}`);
+check(!sockets.at(-1).includes('takeover'), 'looking again does not take it over');
+// "Connect here": this profile takes the terminal over. Connections after that do not.
+answer = await popup({ type: 'wg:take-over', port: 17337 });
+await settle();
+check(answer.ok && sockets.at(-1).endsWith('/?takeover=1'), `take over: ${JSON.stringify(answer)} ${sockets.at(-1)}`);
+status = (await popup({ type: 'wg:get-status' })).status;
+const takenRow = status.terminals.find((t) => t.port === 17337);
+check(takenRow?.state === 'connected' && !takenRow.busy, `connected here: ${JSON.stringify(takenRow)}`);
+busyServer = null;
 
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);

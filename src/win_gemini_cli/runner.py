@@ -174,6 +174,7 @@ class RelayRunner:
                     "status": outcome.status,
                     "duration_ms": outcome.duration_ms,
                     "artifacts": outcome.artifacts,
+                    **({"error": outcome.output[:2000]} if outcome.status == "error" else {}),
                 }
             )
 

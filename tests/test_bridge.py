@@ -17,6 +17,7 @@ from win_gemini_cli.bridge import (
     BRIDGE_PROTOCOL,
     CLOSE_BUSY,
     CLOSE_PROTOCOL_MISMATCH,
+    CLOSE_TAKEN,
     EXTENSION_HEADER,
     PROBE_PATH,
     BridgeError,
@@ -164,6 +165,8 @@ def test_rejects_foreign_origins_once_per_origin(bridge: BrowserBridge):
 
 def test_second_profile_is_refused_while_first_is_connected(bridge: BrowserBridge):
     with _connect_extension(bridge), connect(bridge.url, origin=ORIGIN, open_timeout=3) as second:
+        # It hears which terminal is busy, so its popup can name it and offer "Connect here".
+        assert json.loads(second.recv(timeout=3)) == {"type": "busy", "folder": "", "session": "", "color": ""}
         with pytest.raises(ConnectionClosed) as info:
             second.recv(timeout=3)
         assert info.value.rcvd.code == CLOSE_BUSY
@@ -302,3 +305,28 @@ def test_a_chat_picked_in_the_web_ui_reaches_the_extension():
             assert not bridge.provider_synced
     finally:
         bridge.stop()
+
+
+def test_another_profile_can_take_the_terminal_over(bridge: BrowserBridge):
+    with _connect_extension(bridge) as first:
+        thread, box = _request_in_thread(bridge, "dom.query", {"selector": "a"})
+        assert json.loads(first.recv(timeout=3))["method"] == "dom.query"
+        # "Connect here" in the other profile's popup.
+        with connect(bridge.url + "/?takeover=1", origin=ORIGIN, open_timeout=3) as second:
+            assert json.loads(second.recv(timeout=3))["type"] == "welcome"
+            with pytest.raises(ConnectionClosed) as info:
+                first.recv(timeout=3)
+            assert info.value.rcvd.code == CLOSE_TAKEN
+            thread.join(3)
+            assert "took this terminal over" in str(box["error"])  # the request the first profile was answering
+            assert _wait_for_event(bridge, "taken_over")
+            second.send(json.dumps({"type": "hello", "protocol": BRIDGE_PROTOCOL, "extension_version": "9.9.9",
+                                    "browser_id": "school"}))
+            assert _wait_for_event(bridge, "connected").data["extension_version"] == "9.9.9"
+            assert bridge.is_connected and bridge.client_info["browser_id"] == "school"
+            # The first profile's retries are refused now, quietly: the user picked the other one.
+            with connect(bridge.url, origin=ORIGIN, open_timeout=3) as again:
+                assert json.loads(again.recv(timeout=3))["type"] == "busy"
+                with pytest.raises(ConnectionClosed):
+                    again.recv(timeout=3)
+            assert [e.kind for e in bridge.poll_events()] == []

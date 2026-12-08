@@ -72,6 +72,11 @@ p { margin: 0; }
 /* Each connected terminal in its color: its chat tab in Chrome has the same color. */
 .terminals li[data-state="connected"][style] { border-left: 4px solid var(--terminal); }
 .terminals li[data-state="connected"][style] .dot { background: var(--terminal); }
+/* A terminal working with Chrome in another profile: its color, hollow, and a button to connect it here. */
+.terminals li[data-state="busy"] { border-style: dashed; }
+.terminals li[data-state="busy"] .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--terminal, var(--muted)); }
+.terminals li[data-state="busy"][style] { border-left: 4px dashed var(--terminal); }
+.take-over { margin-top: 6px; }
 
 .here { margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; }
 .here[data-linked="true"] { border: 2px solid var(--terminal); }

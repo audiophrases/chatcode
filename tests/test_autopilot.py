@@ -1585,3 +1585,48 @@ def test_a_chrome_extension_out_of_step_with_chatcode_is_reported_once_per_versi
     cli._check_extension(session)
     assert notices()[-1]["text"] == ("Chrome is running chatcode bridge 0.10.0, newer than this chatcode (0.9.2). "
                                      "Run install.bat again, then restart chatcode.")
+
+
+def test_a_failed_tool_call_says_why_in_the_chat_view_and_the_relay_log(tmp_path: Path, clipboard_spy: list[str]):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.chat_log.submit("read missing.txt")
+    cli._deliver_web_messages(session)
+    missing = CALL_JSON.replace("hello.txt", "missing.txt")
+    cli._handle_chat_reply(session, _reply("Let me look.", missing))
+
+    tool = next(e for e in session.chat_log.snapshot()["entries"] if e["role"] == "tool")
+    (call,) = tool["calls"]
+    assert call["status"] == "error" and call["error"].startswith("File does not exist:") and "missing.txt" in call["error"]
+    assert "File does not exist:" in bridge.sent[-1]["text"]  # the chat is told too
+    (log,) = (tmp_path / "logs").glob("*.jsonl")
+    (record,) = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert record["status"] == "error" and "File does not exist:" in record["error"]
+
+
+def test_another_chrome_profile_taking_the_terminal_over_unlinks_its_chat(tmp_path: Path, clipboard_spy: list[str]):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+
+    def notices() -> list[dict]:
+        return [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+
+    bridge.client_info = {"browser_id": "home"}
+    cli._check_extension(session)  # the profile it started with: nothing to say
+    session.chat_log.submit("read hello.txt")
+    cli._deliver_web_messages(session)
+    assert session.autopilot.linked
+    cli._on_link_event(session, "connected", {"browser_id": "home"})  # the same profile, reconnecting
+    assert session.autopilot.linked and notices() == []
+
+    # "Connect here" in the popup of the School profile: the chat is a tab of the other profile.
+    bridge.client_info = {"browser_id": "school"}
+    cli._on_link_event(session, "connected", {"browser_id": "school"})
+    assert not session.autopilot.linked
+    (notice,) = notices()
+    assert notice["actions"] == ["pick_chat", "new_chat"]
+    assert notice["text"].startswith("chatcode now works with Chrome in the profile that connected last. Its Gemini "
+                                     "chat stays in the other profile. Link a chat in this profile (the extension's "
+                                     "popup, This chat, Link to ")
+    cli._check_extension(session)
+    assert len(notices()) == 1

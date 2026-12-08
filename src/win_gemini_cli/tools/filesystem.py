@@ -95,6 +95,37 @@ def _decode_text(raw: bytes, name: str) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _line_ending(text: str) -> str:
+    """The line break most of the text's lines end with: CRLF in files made on Windows, else LF."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf and crlf * 2 >= text.count("\n") else "\n"
+
+
+def _file_line_ending(path: Path) -> str:
+    """The line break of an existing file, from its start: what text written to it should use."""
+    try:
+        with path.open("rb") as fh:
+            return _line_ending(fh.read(65536).decode("latin-1"))
+    except OSError:
+        return "\n"
+
+
+def _apply_edit(original: str, old_text: str, new_text: str, replace_all: bool) -> tuple[str, int]:
+    """Replace ``old_text`` in ``original``, once or with ``replace_all`` everywhere. Returns the new text and how many
+    places matched; the text is unchanged unless exactly one matched, or ``replace_all`` is set.
+
+    A chat writes line breaks as LF whatever the file uses, and fs_read shows lines without them, so a line break in
+    ``old_text`` matches CRLF or LF, and ``new_text`` takes the file's own line breaks."""
+    parts = old_text.replace("\r\n", "\n").split("\n")
+    pattern = re.compile(r"\r?\n".join(re.escape(part) for part in parts))
+    count = len(pattern.findall(original))
+    if count == 0 or (count > 1 and not replace_all):
+        return original, count
+    ending = _line_ending(original)
+    replacement = new_text.replace("\r\n", "\n").replace("\n", ending)
+    return pattern.sub(lambda _match: replacement, original, count=0 if replace_all else 1), count
+
+
 def handle_fs_list(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
     try:
         target = resolve_windows_path(get_str(args, "path"), ctx.cwd, default=ctx.cwd)
@@ -234,6 +265,9 @@ def handle_fs_write(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutio
     if target.is_dir():
         return fail(f"Target path is an existing directory: {target}")
 
+    # An existing file keeps its line breaks: a chat writes LF, files made on Windows use CRLF.
+    if target.is_file() and _file_line_ending(target) == "\r\n":
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
     try:
         if create_parents:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -275,7 +309,7 @@ def handle_fs_edit(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecution
     except (OSError, ValueError) as exc:
         return fail(str(exc))
 
-    count = original.count(old_text)
+    updated, count = _apply_edit(original, old_text, new_text, replace_all)
     if count == 0:
         return fail(f"'old_text' was not found in {target.as_posix()}.")
     if count > 1 and not replace_all:
@@ -284,7 +318,6 @@ def handle_fs_edit(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecution
             "Provide more surrounding context or set replace_all=true."
         )
 
-    updated = original.replace(old_text, new_text) if replace_all else original.replace(old_text, new_text, 1)
     diff_lines = list(
         difflib.unified_diff(
             original.splitlines(),
@@ -477,7 +510,7 @@ def build_write_edit_preview(call_tool: str, args: dict[str, Any], ctx: Executio
             replace_all = get_bool(args, "replace_all", False)
             if target.is_file():
                 original = _read_text_smart(target)
-                updated = original.replace(old_text, new_text) if replace_all else original.replace(old_text, new_text, 1)
+                updated, _count = _apply_edit(original, old_text, new_text, replace_all)
                 diff = "\n".join(
                     difflib.unified_diff(
                         original.splitlines(),

@@ -2,7 +2,10 @@
 
 The CLI listens on ``ws://127.0.0.1:<port>``; the extension's service worker connects to it.
 Only the pinned extension origin may connect (browsers always send ``Origin`` on WebSocket
-handshakes and pages cannot forge it), and only one browser session is served at a time.
+handshakes and pages cannot forge it), and only one browser session is served at a time. Another Chrome profile is
+told which terminal is busy ({"type": "busy", "folder", "session", "color"}) and refused with CLOSE_BUSY, unless it
+connects to ``/?takeover=1`` (its popup's "Connect here"): then the profile connected so far is closed with
+CLOSE_TAKEN, and the requests it was answering fail.
 
 Before opening the WebSocket the extension sends a plain ``GET /probe``, answered with the protocol name:
 Chrome logs every refused WebSocket as an extension error, while a refused fetch is silent. Chrome sends
@@ -23,7 +26,7 @@ Server -> extension
   {"type": "pong", "t": ...}
 Extension -> server
   {"type": "hello", "protocol": BRIDGE_PROTOCOL, "extension_version": "...", "user_agent": "...",
-   "features": ["neon"]}
+   "features": ["neon"], "browser_id": "..."}  (browser_id, extension 0.9.3+: the Chrome profile, the same each run)
   {"type": "response", "id": "r1", "ok": true, "result": {...}}  |  {"ok": false, "error": "...", "tab"?, "chat_path"?}
    (a message that could not be typed names the tab it was meant for, which stays the terminal's chat)
   {"type": "event", "event": "element_picked", "data": {"tab": {...}, "element": {...}}}
@@ -74,6 +77,7 @@ import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import urlsplit
 
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
@@ -91,6 +95,8 @@ EXTENSION_HEADER = "X-Win-Gemini-Extension"  # how the extension identifies itse
 
 CLOSE_BUSY = 4002
 CLOSE_PROTOCOL_MISMATCH = 4003
+CLOSE_TAKEN = 4004  # another Chrome profile took the terminal over ("Connect here" in its popup)
+TAKEOVER_QUERY = "takeover=1"
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 TARGETS_FEATURE = "chat_targets"  # the extension follows chat switches sent in info messages
 LINK_FEATURE = "chat_link"  # chat tabs in the terminal's color, and chat.tabs / chat.link
@@ -366,8 +372,14 @@ class BrowserBridge:
         return connection.respond(HTTPStatus.FORBIDDEN, "Origin not allowed.\n")
 
     def _handle_connection(self, conn: ServerConnection) -> None:
+        request = conn.request
+        takeover = request is not None and TAKEOVER_QUERY in urlsplit(request.path).query.split("&")
         with self._lock:
-            busy = self._conn is not None
+            previous = self._conn
+            busy = previous is not None and not takeover
+            if previous is not None and takeover:
+                # The user picked this profile: the other one's retries need no warning in the terminal.
+                self._busy_reported = True
             if not busy:
                 self._conn = conn
                 self._client_info = None
@@ -388,8 +400,21 @@ class BrowserBridge:
         if busy:
             if report_busy:
                 self._events.put(BridgeEvent("busy_rejected", {}))
+            # Which terminal this is, so the other profile's popup can name it and offer to connect it there.
+            try:
+                self._send(conn, {"type": "busy", "folder": self.folder, "session": self.session, "color": self.color})
+            except ConnectionClosed:
+                return
             conn.close(CLOSE_BUSY, "chatcode is already connected to another browser profile")
             return
+        if previous is not None:
+            # "Connect here" in another profile's popup: that profile has the terminal from now on.
+            self._fail_all_pending("Chrome in another profile took this terminal over before the answer came.")
+            try:
+                previous.close(CLOSE_TAKEN, "Another Chrome profile took this terminal over.")
+            except Exception:  # noqa: BLE001 - it may be closing already
+                pass
+            self._events.put(BridgeEvent("taken_over", {}))
 
         try:
             self._send(conn, welcome)
@@ -431,6 +456,8 @@ class BrowserBridge:
                 "extension_version": msg.get("extension_version"),
                 "user_agent": msg.get("user_agent"),
                 "features": [f for f in features if isinstance(f, str)] if isinstance(features, list) else [],
+                # The Chrome profile it runs in (extension 0.9.3+): another one may take the terminal over.
+                "browser_id": str(msg.get("browser_id") or "")[:64],
             }
             if info["protocol"] != BRIDGE_PROTOCOL:
                 self._events.put(BridgeEvent("protocol_mismatch", info))

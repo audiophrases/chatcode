@@ -29,8 +29,10 @@ function folderName(folder) {
 
 function terminalItem(terminal) {
   const item = document.createElement('li');
-  item.dataset.state = terminal.problem ? 'problem' : terminal.state;
-  if (terminal.state === 'connected' && COLORS[terminal.color]) item.style.setProperty('--terminal', COLORS[terminal.color]);
+  item.dataset.state = terminal.problem ? 'problem' : terminal.busy ? 'busy' : terminal.state;
+  if ((terminal.state === 'connected' || terminal.busy) && COLORS[terminal.color]) {
+    item.style.setProperty('--terminal', COLORS[terminal.color]);
+  }
   const dot = document.createElement('span');
   dot.className = 'dot';
   dot.setAttribute('aria-hidden', 'true');
@@ -55,8 +57,29 @@ function terminalItem(terminal) {
     meta.textContent = terminal.detail;
   }
   body.append(name, meta);
+  if (terminal.busy) {
+    // Chrome in another profile has this terminal: take it over, to type into the chats of this profile.
+    const take = document.createElement('button');
+    take.type = 'button';
+    take.className = 'take-over';
+    take.textContent = 'Connect here';
+    take.title = 'Connect this terminal to this Chrome profile instead. Its chats here can then be linked to it.';
+    take.addEventListener('click', () => takeOver(terminal.port, take));
+    body.append(take);
+  }
   item.append(dot, body);
   return item;
+}
+
+async function takeOver(port, button) {
+  showError(null);
+  button.disabled = true;
+  try {
+    await ask(MSG.takeOver, { port });
+  } catch (err) {
+    showError(err);
+    button.disabled = false;
+  }
 }
 
 function renderStatus(next) {

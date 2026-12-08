@@ -478,6 +478,7 @@ function chatEntry(e) {
       item.append(node("span", "tool-status " + status, callMarks[status] || status.toUpperCase()),
                   node("strong", "", call.tool), node("span", "args", call.args));
       if (call.ms !== undefined) item.append(node("span", "tool-time", call.ms + " ms"));
+      if (call.error) item.append(node("span", "tool-error", call.error));
       list.append(item);
     }
     body.append(list);
@@ -643,7 +644,7 @@ async function answerApproval(id, decision, actions) {
 
 const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
-  resume_last: "Carry on there", show_chat: "Show the chat window"};
+  resume_last: "Carry on there", show_chat: "Show the chat window", new_chat: "Start a new chat"};
 
 // This terminal and its chat, side by side in the terminal's color. The same color marks the chat's tab in Chrome
 // (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup.

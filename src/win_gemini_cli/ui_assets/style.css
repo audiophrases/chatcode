@@ -169,7 +169,8 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .tool-head .icon { width: 15px; color: #6a7d9c }
 .tool-thought { color: var(--muted); font-size: .82rem; margin: 4px 0 0 }
 .tool-calls { list-style: none; margin: 7px 0 0; padding: 0; display: grid; gap: 3px; font: .76rem/1.45 var(--mono) }
-.tool-calls li { display: flex; gap: 8px; align-items: baseline; min-width: 0 }
+.tool-calls li { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; min-width: 0 }
+.tool-error { flex-basis: 100%; color: #b03847; white-space: normal; overflow-wrap: anywhere; padding-left: 1.6em }
 .tool-calls .args { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 }
 .tool-time { color: var(--muted); flex: none }
 .tool-status { font-weight: 600; flex: none }.tool-status.ok { color: #1d7a4b }.tool-status.error { color: #b03847 }.tool-status.denied { color: #966300 }.tool-status.running { color: #4a64b0 }.tool-status.pending { color: #8a96a8 }

@@ -16,12 +16,14 @@ from win_gemini_cli.bridge import (
     BRIDGE_PROTOCOL,
     CLOSE_BUSY,
     CLOSE_PROTOCOL_MISMATCH,
+    CLOSE_TAKEN,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_EXTENSION_ID,
     EXTENSION_HEADER,
     LINK_FEATURE,
     WINDOW_FEATURE,
     PROBE_PATH,
+    TAKEOVER_QUERY,
     TARGETS_FEATURE,
     BridgeError,
     BridgeNotConnected,
@@ -292,6 +294,8 @@ def test_js_constants_match_python():
     assert f"PROBE_PATH = '{PROBE_PATH}'" in shared
     assert f"EXTENSION_HEADER = '{EXTENSION_HEADER}'" in shared
     assert f"CLOSE_PROTOCOL_MISMATCH = {CLOSE_PROTOCOL_MISMATCH}" in shared
+    assert f"CLOSE_TAKEN = {CLOSE_TAKEN}" in shared
+    assert f"?{TAKEOVER_QUERY}" in (EXT_DIR / "src" / "background.js").read_text(encoding="utf-8")
     inspector = (EXT_DIR / "src" / "inspector.js").read_text(encoding="utf-8")
     neon = (EXT_DIR / "src" / "neon.js").read_text(encoding="utf-8")
     messages = dict(re.findall(r"(\w+): '(wg:[\w-]+)'", shared))

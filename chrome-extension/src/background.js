@@ -8,6 +8,7 @@ import {
   CLOSE_BUSY,
   COLORS,
   CLOSE_PROTOCOL_MISMATCH,
+  CLOSE_TAKEN,
   DEFAULT_PORT,
   EXTENSION_HEADER,
   FEATURES,
@@ -52,7 +53,22 @@ function newLink(port) {
     chat: null, // { tabId, path, title, web }: the chat this terminal last typed into (path is a URL when web)
     pendingChat: null, // the delivery to another chat site (src/web-chat.js) waiting for its reply
     held: [], // finished replies that arrived while this link was still opening
+    busy: null, // { folder, session, color } of a terminal that works with Chrome in another profile
+    takeover: false, // the next connection takes the terminal over from that profile ("Connect here")
   };
+}
+
+// This Chrome profile, the same from run to run, so a terminal can tell when another profile took it over.
+let browserIdReady = null;
+function browserId() {
+  browserIdReady ??= (async () => {
+    const { browserId: stored } = await chrome.storage.local.get({ browserId: '' });
+    if (stored) return stored;
+    const made = crypto.randomUUID();
+    await chrome.storage.local.set({ browserId: made });
+    return made;
+  })();
+  return browserIdReady;
 }
 
 async function buildLinks() {
@@ -141,6 +157,10 @@ async function probe(port) {
 
 async function openSocket(link) {
   clearTimeout(link.retryTimer);
+  // Only the connection made for "Connect here" takes the terminal over, never a later retry.
+  const takeover = link.takeover;
+  link.takeover = false;
+  const browser = await browserId();
   const refused = await probe(link.port);
   if (link.socket || !isCurrent(link)) return;
   if (refused) {
@@ -150,7 +170,7 @@ async function openSocket(link) {
   }
   let socket;
   try {
-    socket = new WebSocket(`ws://127.0.0.1:${link.port}/`);
+    socket = new WebSocket(`ws://127.0.0.1:${link.port}/${takeover ? '?takeover=1' : ''}`);
   } catch (err) {
     setLinkState(link, 'disconnected', `Bad bridge address: ${errorMessage(err)}`, true);
     return;
@@ -166,6 +186,7 @@ async function openSocket(link) {
       extension_version: EXT_VERSION,
       user_agent: navigator.userAgent,
       features: FEATURES,
+      browser_id: browser,
     });
     link.keepAlive = setInterval(() => send(link, { type: 'ping', t: Date.now() }), KEEPALIVE_MS);
   });
@@ -201,6 +222,7 @@ function onSocketMessage(link, socket, raw) {
       color: COLORS[msg.color] ? msg.color : '',
     };
     link.retryDelay = 1000;
+    link.busy = null;
     setLinkState(link, 'connected', `Connected to ${msg.server} ${msg.version} on port ${link.port}.`);
     flushHeldReplies(link);
   } else if (msg?.type === 'info' && link.server) {
@@ -218,16 +240,25 @@ function onSocketMessage(link, socket, raw) {
     refreshStatus();
   } else if (msg?.type === 'request') {
     handleRequest(link, msg);
+  } else if (msg?.type === 'busy') {
+    // The terminal works with Chrome in another profile, and says which terminal it is before it closes.
+    link.busy = { folder: String(msg.folder ?? ''), session: String(msg.session ?? ''), color: COLORS[msg.color] ? msg.color : '' };
   }
 }
 
 function onSocketClose(link, socket, event) {
   if (link.socket !== socket) return;
   const wasConnected = link.state === 'connected';
+  const server = link.server;
   forgetSocket(link);
-  if (event.code === CLOSE_BUSY) {
-    // Retrying right away would only bounce again; the 30 s alarm keeps trying.
-    setLinkState(link, 'disconnected', `The terminal on port ${link.port} is already connected to another Chrome profile.`, true);
+  if (event.code === CLOSE_BUSY || event.code === CLOSE_TAKEN) {
+    // The terminal works with Chrome in another profile. The popup offers "Connect here". Retrying right away would
+    // only bounce again; the 30 s alarm keeps trying, so this profile connects once the other one lets go.
+    if (event.code === CLOSE_TAKEN && server) link.busy = { folder: server.folder, session: server.session, color: server.color };
+    link.busy ??= { folder: '', session: '', color: '' }; // a chatcode too old to say which terminal it is
+    setLinkState(link, 'disconnected', event.code === CLOSE_TAKEN
+      ? 'Chrome in another profile took this terminal over.'
+      : 'This terminal works with Chrome in another profile.');
     return;
   }
   if (event.code === CLOSE_PROTOCOL_MISMATCH) {
@@ -288,6 +319,7 @@ function lastPort() {
 function statusDetail(all, connected) {
   if (connected.length === 1) return connected[0].detail;
   if (connected.length > 1) return 'Each terminal runs only the tool calls from its own chat.';
+  if (all.some((link) => link.busy)) return 'chatcode works with Chrome in another profile. Select Connect here to use this one.';
   const refused = all.find((link) => link.problem);
   if (refused) return refused.detail;
   if (all.some((link) => link.state === 'connecting')) return 'Connecting to chatcode…';
@@ -304,16 +336,17 @@ function statusSnapshot() {
     last_port: lastPort(),
     // The terminals found, plus ports that refused this extension.
     terminals: all
-      .filter((link) => link.state !== 'disconnected' || link.problem)
+      .filter((link) => link.state !== 'disconnected' || link.problem || link.busy)
       .map((link) => ({
         port: link.port,
         state: link.state,
         detail: link.detail,
         problem: link.problem,
+        busy: Boolean(link.busy) && link.state !== 'connected',
         server: link.server ? `${link.server.name} ${link.server.version}` : '',
-        folder: link.server?.folder || '',
-        session: link.server?.session || '',
-        color: link.server?.color || '',
+        folder: link.server?.folder || link.busy?.folder || '',
+        session: link.server?.session || link.busy?.session || '',
+        color: link.server?.color || link.busy?.color || '',
         chat: link.chat?.title || '',
         chat_tab: link.chat?.tabId ?? null,
       })),
@@ -1342,6 +1375,26 @@ const POPUP_HANDLERS = {
   },
   // The chat site tab the popup was opened on, and the terminal whose chat it is.
   [MSG.activeChat]: async () => ({ chat: await activeChatTab() }),
+  [MSG.takeOver]: async (msg) => {
+    const link = links.get(Number(msg.port));
+    if (!link) throw new Error('That terminal is no longer listed.');
+    if (link.state === 'connected') return {};
+    // A look already under way, as opening the popup starts one, would only be refused: drop it, then connect anew.
+    await link.opening;
+    if (link.socket && link.state !== 'connected') {
+      const socket = link.socket;
+      forgetSocket(link);
+      socket.close(1000, 'taking the terminal over');
+    }
+    link.takeover = true;
+    link.retryDelay = 1000;
+    try {
+      await connect(link);
+    } finally {
+      link.takeover = false; // only this connection, even if it could not start
+    }
+    return {};
+  },
   [MSG.linkTab]: async (msg) => {
     const link = links.get(Number(msg.port));
     if (!link || link.state !== 'connected') throw new Error('That terminal is no longer connected.');

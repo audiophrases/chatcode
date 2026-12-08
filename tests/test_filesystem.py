@@ -94,3 +94,54 @@ def test_binary_file_rejected_by_fs_read(tmp_path: Path):
     res = handle_fs_read({"path": "bin.dat"}, ctx)
     assert not res.ok
     assert "binary" in res.output.lower()
+
+
+def test_fs_edit_matches_and_keeps_windows_line_breaks(tmp_path: Path):
+    # A chat writes line breaks as LF and fs_read shows lines without them, but files made on Windows use CRLF.
+    ctx = _ctx(tmp_path)
+    css = tmp_path / "style.css"
+    css.write_bytes(b"#review span { display: none; }\r\n#review.blunder span { display: inline; }\r\n"
+                    b".controls { opacity: 1; }\r\n")
+
+    edit = handle_fs_edit({
+        "path": "style.css",
+        "old_text": "#review span { display: none; }\n#review.blunder span { display: inline; }",
+        "new_text": "#review span { display: none; }\n#review.blunder span { display: inline; }\n"
+                    "#review.slip span { display: inline; }",
+    }, ctx)
+    assert edit.ok, edit.output
+    assert "+#review.slip span { display: inline; }" in edit.output
+    assert css.read_bytes() == (b"#review span { display: none; }\r\n#review.blunder span { display: inline; }\r\n"
+                                b"#review.slip span { display: inline; }\r\n.controls { opacity: 1; }\r\n")
+
+    # A one-line match whose replacement adds a line: the new line break is CRLF too.
+    assert handle_fs_edit({"path": "style.css", "old_text": ".controls { opacity: 1; }",
+                           "new_text": ".controls { opacity: 1; }\n.extra { }"}, ctx).ok
+    assert css.read_bytes().endswith(b".controls { opacity: 1; }\r\n.extra { }\r\n")
+
+    # A file an earlier edit left with one LF line among CRLF ones still matches.
+    css.write_bytes(b"a {}\nb {}\r\nc {}\r\n")
+    assert handle_fs_edit({"path": "style.css", "old_text": "a {}\nb {}\nc {}", "new_text": "abc {}"}, ctx).ok
+    assert css.read_bytes() == b"abc {}\r\n"
+
+
+def test_fs_edit_and_fs_write_leave_unix_line_breaks_alone(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    script = tmp_path / "run.sh"
+    script.write_bytes(b"one\ntwo\n")
+    assert handle_fs_edit({"path": "run.sh", "old_text": "one\ntwo", "new_text": "1\n2"}, ctx).ok
+    assert script.read_bytes() == b"1\n2\n"
+    assert handle_fs_write({"path": "run.sh", "content": "three\nfour\n"}, ctx).ok
+    assert script.read_bytes() == b"three\nfour\n"
+    assert handle_fs_write({"path": "new.txt", "content": "a\nb\n"}, ctx).ok
+    assert (tmp_path / "new.txt").read_bytes() == b"a\nb\n"
+
+
+def test_fs_write_keeps_the_windows_line_breaks_of_a_file_it_replaces_or_appends_to(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(b"old\r\nfile\r\n")
+    assert handle_fs_write({"path": "notes.txt", "content": "new\ncontent\n"}, ctx).ok
+    assert notes.read_bytes() == b"new\r\ncontent\r\n"
+    assert handle_fs_write({"path": "notes.txt", "content": "more\n", "append": True}, ctx).ok
+    assert notes.read_bytes() == b"new\r\ncontent\r\nmore\r\n"

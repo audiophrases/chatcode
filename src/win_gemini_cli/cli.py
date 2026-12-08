@@ -271,10 +271,14 @@ def _process_bridge_events(
                     "[dim]If that is your chatcode bridge extension with a modified manifest key, restart with "
                     f"--bridge-allow-origin {escape(origin)}[/dim]"
                 )
+        elif event.kind == "taken_over":
+            console.print("[cyan]Chrome in another profile took this terminal over (Connect here, in the extension's "
+                          "popup).[/cyan]")
         elif event.kind == "busy_rejected":
             console.print(
-                "[yellow]Another Chrome profile tried to connect to the browser bridge; "
-                "only the first connected profile is served.[/yellow]"
+                "[yellow]chatcode bridge in another Chrome profile, or another browser, tried to connect too. This "
+                "terminal stays with the one that connected first, and types only into chats there. Remove the "
+                "extension from the profile you don't use for chats, or reload it there too after an update.[/yellow]"
             )
         elif event.kind == "protocol_mismatch":
             console.print(
@@ -433,6 +437,8 @@ class RelaySession:
     resume_ok: bool = True
     # The version of the Chrome extension this terminal last said was out of step with it, so it says so once.
     extension_warned: str = ""
+    # The Chrome profile the extension connected from last (its "browser_id"): another one took the terminal over.
+    browser_id: str = ""
 
     def __post_init__(self) -> None:
         self.chat_log.describe = lambda: _chat_status(self)
@@ -770,7 +776,8 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
         chat_log.update(tool_entry, calls=list(calls_view))
 
     def on_finish(index: int, outcome: ToolCallOutcome) -> None:
-        calls_view[index - 1] = _chat_call(outcome.call, status=outcome.status, ms=outcome.duration_ms)
+        why = {"error": _why_failed(outcome.output)} if outcome.status == "error" else {}
+        calls_view[index - 1] = _chat_call(outcome.call, status=outcome.status, ms=outcome.duration_ms, **why)
         chat_log.update(tool_entry, calls=list(calls_view))
 
     outcomes = runner.execute_batch(parsed.tool_calls, confirm_fn=confirm, thought=parsed.thought,
@@ -791,6 +798,10 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
             f"{out.duration_ms}ms",
         )
     console.print(summary_table)
+    # Why each call failed, as the chat is told: it may try the same thing again.
+    for out in outcomes:
+        if out.status == "error":
+            console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", "red"), _why_failed(out.output)))
 
     result_block = format_tool_results(outcomes, runner.ctx)
     images = tuple(
@@ -817,6 +828,13 @@ def _task_message(session: RelaySession, task: str) -> str:
         session.relink = False
         return build_bootstrap_prompt(get_all_tools(), session.runner.ctx, task=task or None, relink=True)
     return _format_followup_task(task, session.runner.ctx)
+
+
+def _why_failed(output: str) -> str:
+    """The first line of a failed tool call's output: what went wrong."""
+    line = next((line.strip() for line in output.splitlines() if line.strip()), "No reason given.")
+    line = line.removeprefix("ERROR: ")
+    return line if len(line) <= 240 else line[:239] + "…"
 
 
 def _chat_call(call: ToolCall, **result: Any) -> dict[str, Any]:
@@ -1099,11 +1117,34 @@ def _version_tuple(text: str) -> tuple[int, ...] | None:
         return None
 
 
+def _switched_browser(session: RelaySession, info: dict[str, Any] | None) -> bool:
+    """Whether the extension now connected runs in another Chrome profile than before, as after "Connect here" in
+    its popup. The chat this terminal used is a tab of the other profile, so it is not this terminal's chat any more."""
+    browser = str((info or {}).get("browser_id") or "")
+    if not browser:
+        return False
+    before, session.browser_id = session.browser_id, browser
+    if not before or before == browser:
+        return False
+    ap = session.autopilot
+    had = f"Its {ap.name} chat stays in the other profile. " if ap.linked else ""
+    ap.unlink()
+    session.relink = False
+    folder = Path(session.runner.ctx.cwd).name
+    message = (f"chatcode now works with Chrome in the profile that connected last. {had}Link a chat in this profile "
+               f"(the extension's popup, This chat, Link to {folder}), or start a new chat.")
+    console.print(f"[cyan]{escape(message)}[/cyan]")
+    session.chat_log.add("notice", message, actions=["pick_chat", "new_chat"])
+    return True
+
+
 def _check_extension(session: RelaySession) -> None:
     """chatcode and its Chrome extension come from the same folder. A Chrome still running an older extension lacks
-    what this chatcode asks of it, such as the chat tab's colors and linking, so say once how to update it."""
+    what this chatcode asks of it, such as the chat tab's colors and linking, so say once how to update it. And
+    notice another Chrome profile taking the terminal over."""
     bridge = session.runner.ctx.bridge
     info = bridge.client_info if bridge is not None else None
+    _switched_browser(session, info)
     theirs = str((info or {}).get("extension_version") or "")
     ours, other = _version_tuple(__version__), _version_tuple(theirs)
     if ours is None or other is None:
@@ -1238,6 +1279,8 @@ def _on_link_event(session: RelaySession, kind: str, data: dict[str, Any]) -> No
     ap = session.autopilot
     tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
     if kind == "connected":
+        if _switched_browser(session, data):
+            return  # the chat is a tab of the other profile
         bridge = session.runner.ctx.bridge
         if ap.linked and not ap.closed and bridge is not None and bridge.supports(LINK_FEATURE):
             try:

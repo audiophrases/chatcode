@@ -104,7 +104,19 @@ The linked tab takes the terminal's color right away. If the chat is on another 
 
 Calls tagged for another terminal that is running are left to that terminal, without a notice.
 
-`--bridge-port N` gives a terminal a fixed port. For a port outside 17337–17346, set N as the first port in the extension popup under **Connection**. To split terminals between Chrome profiles, give each profile its own first port, and start each terminal with `--bridge-port` set to a port in that profile's range.
+### Several Chrome profiles
+
+A terminal works with one Chrome profile at a time: the first one whose extension connects. If another profile has chatcode bridge too, its popup still lists the terminal, with a dashed outline in the terminal's color, and the note "This terminal works with Chrome in another profile".
+
+To use the chats of that profile instead:
+
+1. In that profile, open the conversation you want, or a new chat on the site.
+2. Click the extension's icon. Next to the terminal, select **Connect here**.
+3. Under **This chat**, select **Link to** followed by the terminal's folder.
+
+The tab takes the terminal's color, and your next message goes there, starting with the reconnect prompt. The terminal says that it changed profiles. Its old chat stays in the other profile, without a color. To switch back, select **Connect here** in the other profile. A profile never takes a terminal over by itself.
+
+`--bridge-port N` gives a terminal a fixed port. For a port outside 17337–17346, set N as the first port in the extension popup under **Connection**. To split terminals between Chrome profiles for good, give each profile its own first port, and start each terminal with `--bridge-port` set to a port in that profile's range.
 
 ## Web UI
 

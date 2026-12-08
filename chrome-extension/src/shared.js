@@ -15,6 +15,8 @@ export const EXTENSION_HEADER = 'X-Win-Gemini-Extension';
 // WebSocket close codes the CLI uses for refusals that retrying immediately will not fix.
 export const CLOSE_BUSY = 4002;
 export const CLOSE_PROTOCOL_MISMATCH = 4003;
+// Another Chrome profile took the terminal over with "Connect here" in its popup.
+export const CLOSE_TAKEN = 4004;
 
 // Messages between the popup / content script and the service worker.
 export const MSG = {
@@ -31,6 +33,7 @@ export const MSG = {
   tick: 'wg:tick',                // chat page script -> SW: answer after `ms`, a clock for hidden tabs
   activeChat: 'wg:active-chat',   // popup -> SW: the chat site tab the popup was opened on
   linkTab: 'wg:link-tab',         // popup -> SW: make that tab the chat of the terminal on `port`
+  takeOver: 'wg:take-over',       // popup -> SW: connect the terminal on `port`, used by another Chrome profile, here
 };
 
 // The chat sites chatcode knows (CHOICES in src/win_gemini_cli/chat_targets.py, checked by the Python tests). A tab on
