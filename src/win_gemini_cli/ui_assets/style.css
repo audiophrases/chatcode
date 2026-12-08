@@ -262,7 +262,8 @@ dialog.wide { width: min(640px,94vw) }
 .link-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: .78rem; color: var(--muted) }
 .notice-actions[hidden], .notice-actions button[hidden] { display: none }
 .chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 12px 14px; background: white }
-.chat-compose textarea { min-height: 44px; max-height: 200px }
+/* It grows with the message (fitChatInput), up to half the window, then scrolls. */
+.chat-compose textarea { min-height: 44px; max-height: 50vh; resize: none; overflow-y: auto }
 .chat-compose button { min-height: 44px }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85rem }dd { margin: 0 }kbd { background: #f4f6fb; border: 1px solid #d5dce6; border-radius: 4px; padding: 2px 4px }
 @media (min-width: 1650px) { .page { padding-top: 42px }.panes { grid-template-columns: minmax(330px, .75fr) 2fr } }

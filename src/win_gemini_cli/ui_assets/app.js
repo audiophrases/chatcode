@@ -870,6 +870,15 @@ async function pollChat() {
   }
 }
 
+// The message box grows to show the whole message, up to half the window (style.css), and shrinks back once it is
+// sent or emptied.
+function fitChatInput() {
+  const box = $("chat-input");
+  box.style.height = "auto";
+  if (box.value) box.style.height = box.scrollHeight + box.offsetHeight - box.clientHeight + "px";
+  else box.style.removeProperty("height");
+}
+
 async function sendChat(newChat = false) {
   const text = $("chat-input").value.trim();
   if (chat.sending || !chat.available || (!text && !newChat)) return;
@@ -877,6 +886,7 @@ async function sendChat(newChat = false) {
   try {
     await post("/api/chat", {text, new_chat:newChat});
     $("chat-input").value = "";
+    fitChatInput();
   } catch (e) { notice(e.message, true); }
   finally {
     chat.sending = false; controls();
@@ -916,7 +926,7 @@ $("branch-form").onsubmit = e => {
   if (!$("branch-create").disabled) mutate(() => postAction("create_branch", {branch:$("branch-name").value}), () => $("dialog").close());
 };
 $("discard-submit").onclick = () => mutate(() => postAction("discard", state.discard), () => $("dialog").close());
-$("chat-input").oninput = controls;
+$("chat-input").oninput = () => { fitChatInput(); controls(); };
 $("chat-input").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
 };
