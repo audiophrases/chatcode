@@ -22,8 +22,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, chat_targets, clipboard
-from .autopilot import DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, reply_to_relay_text
+from . import __version__, chat_targets, clipboard, last_chats
+from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
     DEFAULT_BRIDGE_PORT,
@@ -35,6 +35,7 @@ from .bridge import (
 )
 from .chat_log import ChatLog
 from .chat_targets import ChatTarget
+from .last_chats import LastChat
 from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolCallOutcome, ToolSpec
 from .protocol import (
     BOOTSTRAP_HEADER,
@@ -421,6 +422,14 @@ class RelaySession:
     accepted_tags: set[str] = field(default_factory=set)
     # The user linked a chat that is under way: their next message comes with the startup prompt.
     relink: bool = False
+    # Where each folder's last conversation is kept between runs; this folder's, read once per folder; and what was
+    # kept last, as (folder, address, title).
+    chats_file: Path | None = None
+    last_chat: LastChat | None = None
+    last_chat_folder: str | None = None
+    remembered: tuple[str, str, str] | None = None
+    # False when another terminal in this folder was running at startup: the last chat is most likely that one's.
+    resume_ok: bool = True
 
     def __post_init__(self) -> None:
         self.chat_log.describe = lambda: _chat_status(self)
@@ -908,17 +917,19 @@ def _pair_status(session: RelaySession) -> dict[str, Any]:
     return {
         "tag": ctx.session_tag or "", "color": ctx.session_color or "", "folder": ctx.cwd.name or ctx.cwd.as_posix(),
         "state": state, "site": ap.name, "title": ap.tab_title, "path": ap.chat_path or "",
-        "relink": session.relink and ap.linked,
+        "relink": session.relink and ap.linked, "closed": ap.closed,
         "can_link": bridge is not None and bridge.is_connected and bridge.supports(LINK_FEATURE),
+        "resume": _resume_summary(session),
         "held": {"reason": held.reason, "tag": held.tag, "calls": held.calls} if held is not None else None,
         "palette": COLOR_HEX,
     }
 
 
-def _link_origins(session: RelaySession) -> list[str]:
-    """Chat sites the extension does not know but this terminal can type into: its own other website."""
-    target = session.autopilot.target
-    return [target.url] if target.id == "custom" and target.url else []
+def _link_origins(session: RelaySession, *extra: ChatTarget) -> list[str]:
+    """Chat sites the extension does not know but this terminal can type into: its own other website, and those of
+    ``extra``."""
+    targets = (session.autopilot.target, *extra)
+    return list(dict.fromkeys(target.url for target in targets if target.id == "custom" and target.url))
 
 
 def _chat_tabs(session: RelaySession) -> list[dict[str, Any]]:
@@ -941,6 +952,17 @@ def _chat_tabs(session: RelaySession) -> list[dict[str, Any]]:
         raise ValueError(f"Could not list the chats open in Chrome: {exc}") from None
     mine = ctx.session_tag
     others = {other.tag: other for other in _other_terminals(session)}
+    last = _last_chat(session)
+
+    def tag_fields(tag: str | None) -> dict[str, Any]:
+        running = others.get(tag) if tag else None
+        return {
+            "tag": tag,
+            "tag_state": (None if tag is None else "mine" if tag == mine or tag in session.accepted_tags
+                          else "running" if running is not None else "old"),
+            "tag_owner": {"folder": running.folder, "color": running.color} if running is not None else None,
+        }
+
     listed = []
     for tab in (result.get("tabs") if isinstance(result, dict) else None) or []:
         if not isinstance(tab, dict) or type(tab.get("id")) is not int:
@@ -951,27 +973,35 @@ def _chat_tabs(session: RelaySession) -> list[dict[str, Any]]:
         owner = tab.get("owner") if isinstance(tab.get("owner"), dict) else None
         here = tab["id"] == ap.tab_id or (owner is not None and bool(mine) and owner.get("session") == mine)
         tag = tab.get("session_tag") if isinstance(tab.get("session_tag"), str) and tab.get("session_tag") else None
-        running = others.get(tag) if tag else None
+        url = str(tab.get("url") or "")
         listed.append({
-            "id": tab["id"], "title": str(tab.get("title") or ""), "url": str(tab.get("url") or ""),
-            "site": target.name, "here": here,
+            "id": tab["id"], "title": str(tab.get("title") or ""), "url": url, "site": target.name, "here": here,
             "owner": None if here or owner is None else {key: str(owner.get(key) or "") for key in ("session", "folder", "color")},
-            "tag": tag,
-            "tag_state": (None if tag is None else "mine" if tag == mine or tag in session.accepted_tags
-                          else "running" if running is not None else "old"),
-            "tag_owner": {"folder": running.folder, "color": running.color} if running is not None else None,
+            **tag_fields(tag), "last": last is not None and last_chats.same_page(url, last.url), "closed": False,
         })
-    # This terminal's chat first, then chats no terminal uses, then the other terminals' chats.
-    listed.sort(key=lambda tab: (not tab["here"], tab["owner"] is not None))
+    if last is not None and not any(tab["last"] for tab in listed):
+        # This folder's last conversation, though no tab shows it: carrying on there opens it again.
+        current = last_chats.conversation_url(ap.target, ap.chat_path) if ap.linked else None
+        listed.append({
+            "id": None, "title": last.title, "url": last.url, "site": last.target.name,
+            "here": current is not None and last_chats.same_page(current, last.url), "owner": None,
+            **tag_fields(last.tag or None), "last": True, "closed": True, "ago": _ago(last.at),
+        })
+    # This terminal's chat first, then chats no terminal uses, this folder's last one first, then the other
+    # terminals' chats.
+    listed.sort(key=lambda tab: (not tab["here"], tab["owner"] is not None, not tab["last"]))
     return listed
 
 
-def _adopt_chat(session: RelaySession, tab: dict[str, Any], chat_path: str | None, how: str) -> bool:
-    """Make the conversation in ``tab`` this terminal's chat, switching to its site if needed. Its startup prompt
-    comes with the user's next message."""
+def _adopt_chat(
+    session: RelaySession, tab: dict[str, Any], chat_path: str | None, how: str, *, target: ChatTarget | None = None
+) -> bool:
+    """Make the conversation in ``tab`` this terminal's chat, switching to its site (``target``, or the one its address
+    shows) if needed. Its startup prompt comes with the user's next message. A ``tab`` whose id is CLOSED_TAB is a
+    conversation no tab shows: that message opens it again."""
     ap, ctx, chat_log = session.autopilot, session.runner.ctx, session.chat_log
     url = str(tab.get("url") or "")
-    target = chat_targets.target_for_page(url, ap.target)
+    target = target or chat_targets.target_for_page(url, ap.target)
     if target is None:
         chat_log.add("notice", f"chatcode cannot type into {url or 'that tab'}: pick that site as another website "
                                "in the chat picker first.", alert=True)
@@ -985,11 +1015,141 @@ def _adopt_chat(session: RelaySession, tab: dict[str, Any], chat_path: str | Non
     ap.link(tab, chat_path)
     session.relink = True
     title = str(tab.get("title") or "").strip() or target.name
+    if ap.closed:
+        console.print(f"[cyan]Carrying on with the {escape(target.name)} chat \u201c{escape(title)}\u201d[/cyan] "
+                      f"[dim]({escape(how)}). Your next message opens it again in a minimized window and tells it how "
+                      "to reach this PC.[/dim]")
+        chat_log.add("notice", f"Carrying on with the {target.name} chat \u201c{title}\u201d. Your next message opens "
+                               "it again in a minimized window and tells it how to reach this PC.", linked=True)
+        return True
     console.print(f"[cyan]Linked the {escape(target.name)} chat \u201c{escape(title)}\u201d to this terminal[/cyan] "
                   f"[dim]({escape(how)}). Your next message also tells it how to reach this PC.[/dim]")
     chat_log.add("notice", f"Linked the {target.name} chat \u201c{title}\u201d to this terminal. Your next message "
                            "also tells it how to reach this PC.", linked=True)
     return True
+
+
+def _last_chat(session: RelaySession) -> LastChat | None:
+    """The conversation this folder's terminal used last: in an earlier run, or this one. Read once per folder."""
+    if session.chats_file is None:
+        return None
+    cwd = session.runner.ctx.cwd
+    key = last_chats.folder_key(cwd)
+    if key != session.last_chat_folder:
+        session.last_chat, session.last_chat_folder = last_chats.load(session.chats_file, cwd), key
+    return session.last_chat
+
+
+def _remember_chat(session: RelaySession, *, touch: bool = False) -> None:
+    """Keep this terminal's conversation as its folder's last one, for the next run in that folder.
+
+    Called on every turn of the relay loop, it writes only when the folder, the conversation or its title changed,
+    or with ``touch`` (at exit), to note when it was used last. A new chat counts once it has an address of its own.
+    """
+    ap, ctx = session.autopilot, session.runner.ctx
+    if session.chats_file is None or not ap.linked or ap.provider == "clipboard":
+        return
+    url = last_chats.conversation_url(ap.target, ap.chat_path)
+    if url is None:
+        return
+    folder, title = last_chats.folder_key(ctx.cwd), ap.tab_title.strip()
+    if (folder, url, title) == session.remembered and not touch:
+        return
+    session.remembered = (folder, url, title)
+    chat = LastChat(ap.target, url, title, ctx.session_tag or "", time.time())
+    session.last_chat, session.last_chat_folder = chat, folder
+    last_chats.save(session.chats_file, ctx.cwd, chat)
+
+
+def _resume_offer(session: RelaySession) -> LastChat | None:
+    """This folder's last conversation, while carrying on there makes sense: this terminal types into chats but has
+    none yet."""
+    ap = session.autopilot
+    if not session.resume_ok or ap.linked or not ap.enabled or ap.bridge is None:
+        return None
+    return _last_chat(session)
+
+
+def _resume_summary(session: RelaySession) -> dict[str, str] | None:
+    last = _resume_offer(session)
+    return None if last is None else {"site": last.target.name, "title": last.title, "url": last.url,
+                                      "ago": _ago(last.at)}
+
+
+def _ago(at: float) -> str:
+    """How long ago ``at`` (time.time()) was, in words."""
+    if at <= 0:
+        return ""
+    minutes = int(max(0.0, time.time() - at) // 60)
+    if minutes < 2:
+        return "just now"
+    if minutes < 120:
+        return f"{minutes} minutes ago"
+    hours = minutes // 60
+    return f"{hours} hours ago" if hours < 48 else f"{hours // 24} days ago"
+
+
+def _offer_last_chat(session: RelaySession) -> None:
+    """At startup: name the conversation this folder's terminal used last, and offer to carry on there."""
+    last = _resume_offer(session)
+    if last is None:
+        return
+    here = last_chats.folder_key(session.runner.ctx.cwd)
+    if any(last_chats.folder_key(Path(other.folder)) == here for other in _other_terminals(session)):
+        session.resume_ok = False  # that terminal's chat, most likely
+        return
+    title = last.title or last.target.name
+    when = f", {_ago(last.at)}" if last.at else ""
+    console.print(f"[cyan]Your last chat in this folder:[/cyan] {escape(last.target.name)} \u201c{escape(title)}\u201d"
+                  f"{escape(when)}. [dim]To carry on there, choose Carry on in the web UI's chat. A task sent without it "
+                  "starts a new chat.[/dim]")
+    session.chat_log.add("notice", f"Your last chat in this folder: {last.target.name} \u201c{title}\u201d{when}. "
+                                   "Carry on there, or send a task to start a new chat.",
+                         actions=["resume_last"], linked=True)
+
+
+def _resume_last_chat(session: RelaySession) -> None:
+    """Carry on with this folder's last conversation: link its tab if one shows it, or else have the next message
+    open it again at its address."""
+    ap, last, chat_log, ctx = session.autopilot, _last_chat(session), session.chat_log, session.runner.ctx
+    if last is None:
+        chat_log.add("notice", "There is no earlier chat in this folder to carry on with.")
+        return
+    current = last_chats.conversation_url(ap.target, ap.chat_path) if ap.linked else None
+    if current is not None and last_chats.same_page(current, last.url):
+        chat_log.add("notice", "That is this terminal's chat already.")
+        return
+    bridge = ctx.bridge
+    if bridge is None:
+        chat_log.add("notice", "The Chrome bridge is off (--no-bridge), so chatcode cannot open that chat.", alert=True)
+        return
+    origins = _link_origins(session, last.target)
+    how = "your last chat in this folder"
+    if bridge is not None and bridge.is_connected and bridge.supports(LINK_FEATURE):
+        try:
+            result = bridge.request("chat.tabs", {"origins": origins}, timeout=20)
+        except BridgeError:
+            result = None
+        for tab in (result.get("tabs") if isinstance(result, dict) else None) or []:
+            if (not isinstance(tab, dict) or type(tab.get("id")) is not int
+                    or not last_chats.same_page(str(tab.get("url") or ""), last.url)):
+                continue
+            owner = tab.get("owner") if isinstance(tab.get("owner"), dict) else None
+            if owner is not None and owner.get("session") != ctx.session_tag:
+                message = (f"The terminal in {owner.get('folder') or 'another folder'} uses that chat now. To move it "
+                           "here, pick it under Link a chat\u2026")
+                console.print(f"[yellow]{escape(message)}[/yellow]")
+                chat_log.add("notice", message, actions=["pick_chat"], alert=True)
+                return
+            try:
+                linked = bridge.request("chat.link", {"tab_id": tab["id"], "origins": origins}, timeout=20)
+            except BridgeError:
+                break  # the next message opens it again instead
+            shown = linked.get("tab") if isinstance(linked, dict) and isinstance(linked.get("tab"), dict) else tab
+            _adopt_chat(session, shown, str(linked.get("chat_path") or last.chat_path), how, target=last.target)
+            return
+    _adopt_chat(session, {"id": CLOSED_TAB, "title": last.title, "url": last.url}, last.chat_path, how,
+                target=last.target)
 
 
 def _link_chat(session: RelaySession, tab_id: int) -> None:
@@ -1030,7 +1190,7 @@ def _on_link_event(session: RelaySession, kind: str, data: dict[str, Any]) -> No
     tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
     if kind == "connected":
         bridge = session.runner.ctx.bridge
-        if ap.linked and bridge is not None and bridge.supports(LINK_FEATURE):
+        if ap.linked and not ap.closed and bridge is not None and bridge.supports(LINK_FEATURE):
             try:
                 bridge.request("chat.link", {"tab_id": ap.tab_id, "chat_path": ap.chat_path,
                                              "origins": _link_origins(session)}, timeout=20)
@@ -1155,6 +1315,7 @@ WEB_ACTIONS = {
     "run_held": "Run the held tool calls here",
     "retag": "Ask the chat to use this terminal's session tag",
     "link_held": "Link the chat that sent the held tool calls, and run them",
+    "resume_last": "Carry on with this folder's last chat",
 }
 
 
@@ -1170,6 +1331,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "run_held": held is not None and held.reason == "tag",
         "retag": held is not None and held.reason == "tag",
         "link_held": held is not None and held.reason == "unlinked",
+        "resume_last": _resume_offer(session) is not None,
     }
     return [[action, label] for action, label in WEB_ACTIONS.items() if available[action]]
 
@@ -1215,6 +1377,8 @@ def _web_action(session: RelaySession, action: str) -> None:
         chat_log.add("notice", _switch_autopilot(session, action == "resume"))
     elif action in ("run_held", "retag", "link_held"):
         _decide_held(session, action)
+    elif action == "resume_last":
+        _resume_last_chat(session)
 
 
 def _decide_held(session: RelaySession, action: str) -> None:
@@ -1708,6 +1872,7 @@ def _run_relay_session(
         ui_port=args.ui_port,
         registry=registry,
         target_file=target_file,
+        chats_file=_chats_file(),
     )
 
     try:
@@ -1716,6 +1881,8 @@ def _run_relay_session(
 
         initial_task, web_entry = args.task, None
         if initial_task is None and not args.no_clipboard_init and sys.stdin.isatty():
+            if session.workspace_ui is not None:
+                _offer_last_chat(session)
             try:
                 initial_task, web_entry = _read_first_task(session)
             except (EOFError, KeyboardInterrupt):
@@ -1750,6 +1917,7 @@ def _run_relay_session(
 
         return _relay_commands(session)
     finally:
+        _remember_chat(session, touch=True)
         session.close_workspace()
 
 
@@ -1776,6 +1944,13 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
         if (target := session.chat_log.take_switch()) is not None:
             console.print()
             _apply_target(session, target, start_chat=False)  # the bootstrap goes there once the task is in
+            sys.stdout.write("> ")
+            sys.stdout.flush()
+            continue
+        if actions := session.chat_log.take_actions():
+            console.print()
+            for action in actions:
+                _web_action(session, action)  # such as carrying on with this folder's last chat
             sys.stdout.write("> ")
             sys.stdout.flush()
             continue
@@ -1807,6 +1982,7 @@ def _relay_commands(session: RelaySession) -> int:
             while True:
                 _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
+                _remember_chat(session)
                 new_text = session.relay_state.poll_new_text()
                 if new_text is not None:
                     _handle_inbound_text(new_text, session, source="clipboard")
@@ -1826,6 +2002,7 @@ def _relay_commands(session: RelaySession) -> int:
             while True:
                 _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
+                _remember_chat(session)
                 cmd = input("relay [p/m/t/b/r/i/e/g/a/c/s/w/h/q]> ").strip().lower()
                 if not cmd:
                     continue
@@ -1841,6 +2018,11 @@ def _relay_commands(session: RelaySession) -> int:
 def _target_file() -> Path:
     """Where the chat picked in the web UI is kept between runs."""
     return get_app_data_dir() / "chat-target.json"
+
+
+def _chats_file() -> Path:
+    """Where each folder's last conversation is kept between runs."""
+    return get_app_data_dir() / "last-chats.json"
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

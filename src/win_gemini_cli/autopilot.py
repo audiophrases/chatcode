@@ -28,6 +28,9 @@ SEND_TIMEOUT_SEC = 120.0
 DUPLICATE_WINDOW_SEC = 120.0
 _PARSER_FENCE_LANGS = {"json", "jsonc", "neon-tool", "tool"}
 _NEW_CHAT_PATH = re.compile(r"^(/u/\d+)?/app/?$")  # a blank Gemini chat, as in the extension's isNewChatPath
+# The tab of a conversation no tab shows, such as one from an earlier run: the extension finds no tab with this id
+# (Chrome's TAB_ID_NONE), so it opens the conversation again at its address with the next message.
+CLOSED_TAB = -1
 
 
 def same_chat(expected: str | None, actual: str) -> bool:
@@ -250,6 +253,11 @@ class ChatAutopilot:
         self.tab_id = tab.get("id") if isinstance(tab.get("id"), int) else None
         self.tab_title = str(tab.get("title") or "")
         self.chat_path = chat_path or None
+
+    @property
+    def closed(self) -> bool:
+        """The conversation has no tab until the next message opens it again."""
+        return self.tab_id == CLOSED_TAB
 
     def unlink(self) -> None:
         """Forget the chat tab, closed or linked to another terminal: the next message needs a new chat."""

@@ -642,7 +642,8 @@ async function answerApproval(id, decision, actions) {
 }
 
 const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
-  retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…"};
+  retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
+  resume_last: "Carry on there"};
 
 // This terminal and its chat, side by side in the terminal's color. The same color marks the chat's tab in Chrome
 // (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup.
@@ -663,8 +664,10 @@ function renderPair(status) {
     held: pair.held?.reason === "unlinked" ? "Another chat sent tool calls" : "Chat set up for another session",
   }[pair.state];
   const sub = {
-    linked: pair.relink ? "Your next message tells it how to reach this PC" : (pair.path && pair.title === pair.site ? pair.path : ""),
-    none: pair.can_link ? "New chat opens one, or link one that is open" : "New chat opens one",
+    linked: pair.closed ? (pair.relink ? "Your next message opens it again and tells it how to reach this PC" : "Your next message opens it again")
+      : pair.relink ? "Your next message tells it how to reach this PC" : (pair.path && pair.title === pair.site ? pair.path : ""),
+    none: pair.resume ? "Carry on with your last chat here, or start a new one"
+      : pair.can_link ? "New chat opens one, or link one that is open" : "New chat opens one",
     clipboard: "Paste each message into any chat",
     held: pair.held?.tag ? "session " + pair.held.tag : "decide below",
   }[pair.state];
@@ -674,6 +677,15 @@ function renderPair(status) {
     ? "The chat's tool calls did not run: they may be meant for another terminal. Decide in the red notice below."
     : pair.state === "linked" ? "This terminal's chat. Its tab in Chrome has this terminal's color." : "";
   $("pair-pick").hidden = !pair.can_link;
+  const resume = pair.resume, button = $("pair-resume");
+  button.hidden = !resume;
+  button.disabled = Boolean(chat.acting);
+  if (resume) {
+    const title = "\u201c" + (resume.title || resume.site) + "\u201d";
+    $("pair-resume-label").textContent = "Carry on: " + title;
+    button.title = "Your last chat in this folder: " + resume.site + " " + title + (resume.ago ? ", " + resume.ago : "") +
+      ". It takes this terminal's color, and your next message tells it how to reach this PC.";
+  }
 }
 
 function setSessionColor(color, pair) {
@@ -715,14 +727,16 @@ async function loadLinkList() {
 
 function linkRow(tab) {
   const palette = chat.palette || {}, mine = chat.sessionColor || "#9aa6b8";
-  const row = node("div", "link-row" + (tab.here ? " here" : ""));
+  const row = node("div", "link-row" + (tab.here ? " here" : "") + (tab.closed ? " closed" : ""));
   const color = tab.here ? mine : tab.owner ? palette[tab.owner.color] || "#9aa6b8" : "";
   if (color) row.style.setProperty("--c", color);
   const main = node("div", "link-main");
   main.append(node("strong", "", tab.site + " \u00b7 " + (tab.title || "Untitled")), node("span", "link-url", tab.url));
+  if (tab.last) main.append(node("span", "link-last", "Your last chat in this folder" + (tab.ago ? ", " + tab.ago : "")));
   const folder = path => (path || "").split(/[\\/]/).filter(Boolean).pop() || path;
   let state, kind = "", dot = "";
-  if (tab.here) { state = "This terminal's chat"; kind = "ok"; dot = mine; }
+  if (tab.here) { state = tab.closed ? "This terminal's chat. Your next message opens it again." : "This terminal's chat"; kind = "ok"; dot = mine; }
+  else if (tab.closed) { state = "Not open in Chrome. Carrying on opens it again with your next message."; kind = "ok"; dot = mine; }
   else if (tab.owner) { state = "The terminal in " + folder(tab.owner.folder) + " uses it"; kind = "busy"; dot = color; }
   else if (tab.tag_state === "mine") { state = "Set up for this terminal before (session " + tab.tag + ")"; kind = "ok"; dot = mine; }
   else if (tab.tag_state === "running") {
@@ -739,18 +753,19 @@ function linkRow(tab) {
   row.append(main);
   if (tab.here) row.append(node("span", "link-here", "\u2713 Linked here"));
   else {
-    const button = node("button", tab.owner ? "" : "primary", tab.owner ? "Move it here" : "Link here");
+    const button = node("button", tab.owner ? "" : "primary", tab.owner ? "Move it here" : tab.closed ? "Carry on here" : "Link here");
     button.title = tab.owner ? "The other terminal loses this chat" : "This terminal's next message goes to this chat";
-    button.onclick = () => linkChat(tab.id, button);
+    button.onclick = () => linkChat(tab, button);
     row.append(button);
   }
   return row;
 }
 
-async function linkChat(tabId, button) {
+async function linkChat(tab, button) {
   button.disabled = true;
   try {
-    await post("/api/chat/link", {tab_id: tabId});
+    // A chat no tab shows is this folder's last one: the terminal opens it again at its address.
+    await (tab.closed ? post("/api/chat/action", {action: "resume_last"}) : post("/api/chat/link", {tab_id: tab.id}));
     $("dialog").close();
     setTimeout(pollChat, 400);  // the terminal links it within a moment
   } catch (e) {
@@ -896,6 +911,7 @@ $("chat-new").onclick = () => sendChat(true);
 $("chat-finish").onclick = finishAnswer;
 $("chat-resume").onclick = () => runAction("resume");
 $("pair-pick").onclick = openLinkDialog;
+$("pair-resume").onclick = () => runAction("resume_last");
 $("link-refresh").onclick = loadLinkList;
 $("chat-recover").onchange = e => runAction(e.target.value);
 $("chat-mode").onchange = setMode;

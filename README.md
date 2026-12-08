@@ -72,7 +72,9 @@ Each terminal has a color: green, blue, purple, orange, cyan, pink or yellow. A 
 
 A green terminal's chat is green and a blue terminal's chat is blue. Red means something needs you, and grey means a chat no terminal uses.
 
-**Carrying on an old conversation.** A conversation from an earlier run, or one you started yourself, can become this terminal's chat:
+**Carrying on after a restart.** chatcode remembers the last conversation of each folder: its site, address and title, in `last-chats.json` in chatcode's data folder. A new chat counts once it has an address of its own, usually after its first answer. When you start chatcode again in that folder, the chat view names that conversation and the strip above it has a **Carry on** button in the terminal's color. Select it before sending your first task, and the task goes to that conversation with the reconnect prompt described below. If the conversation is open in Chrome, its tab is linked to the terminal right away. If not, your first message opens it again in a minimized window. A task sent without selecting **Carry on** starts a new chat as before. While another terminal is running in the same folder, chatcode doesn't offer the button, since that conversation is probably that terminal's chat. **Link a chat…** still lists it.
+
+**Linking an open conversation.** A conversation from an earlier run, or one you started yourself, can become this terminal's chat:
 
 - In the web UI, select **Link a chat…** in the strip above the chat. The list shows every chat open in Chrome, this terminal's first, each marked with the terminal it belongs to:
 
@@ -83,6 +85,7 @@ A green terminal's chat is green and a blue terminal's chat is blue. Red means s
   | **Set up for the terminal in X** or **for session X** (amber) | It uses another session's tag. Linking tells it this terminal's tag. |
   | **The terminal in X uses it** (that terminal's color) | **Move it here** takes it from that terminal, which then says so in red. |
   | **Not set up for chatcode yet** | Linking tells it how to reach this PC. |
+  | **Your last chat in this folder** (badge) | The conversation chatcode remembers for this folder. When no tab shows it, it is listed as **Not open in Chrome**, and **Carry on here** opens it again with your next message. |
 
 - In Chrome, open the conversation and click the chatcode bridge icon. **This chat** shows whose chat it is, with a **Link to** button for each terminal, named by its folder.
 
@@ -134,6 +137,7 @@ When the relay gets stuck, the **Recover…** menu in the chat header does what 
 | Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |
 | Turn the browser autopilot on / off | **G** | Turning it on sends any message that was waiting for it. |
 | Run the held tool calls here / Ask the chat to use this terminal's session tag / Link that chat and run them | | When a chat's tool calls were held back (see [Colors and linked chats](#colors-and-linked-chats)). |
+| Carry on with this folder's last chat | | While the terminal has no chat yet: makes the folder's last conversation its chat. |
 
 When a message cannot be typed in, or the chat drops it, the notice in the chat has a **Send again** button. When the autopilot pauses after too many automatic turns in a row, the bar above the message box has **Turn the autopilot on**, which sends the waiting message.
 

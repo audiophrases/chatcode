@@ -227,6 +227,10 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .pair-wire { flex: 0 0 34px; height: 3px; background: var(--session, #9aa6b8); position: relative; display: grid; place-items: center }
 .pair-break { display: none; position: absolute; background: #d23f3f; color: white; border-radius: 50%; width: 17px; height: 17px; line-height: 16px; text-align: center; font-weight: 700; font-size: .8rem }
 .chat-pair button { margin-left: auto; flex-shrink: 0 }
+.chat-pair button + button { margin-left: 6px }
+#pair-resume { background: var(--session, var(--blue)); border-color: var(--session, var(--blue)); color: white; flex-shrink: 1; min-width: 0; max-width: 34% }
+#pair-resume:hover:not(:disabled) { filter: brightness(.92) }
+#pair-resume > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chat-pair.none .pair-wire, .chat-pair.clipboard .pair-wire { background: repeating-linear-gradient(90deg, #a7b1c2 0 5px, transparent 5px 9px) }
 .chat-pair.none .pair-chat, .chat-pair.clipboard .pair-chat { border-style: dashed; border-color: #a7b1c2; color: var(--muted) }
 .chat-pair.none .pair-chat .pair-dot, .chat-pair.clipboard .pair-chat .pair-dot { background: #c3cad6 }
@@ -251,6 +255,8 @@ dialog.wide { width: min(640px,94vw) }
 .link-state .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, currentColor); margin-right: 5px; vertical-align: 0 }
 .link-row button { flex-shrink: 0 }
 .link-here { color: var(--c); font-weight: 650; font-size: .82rem; flex-shrink: 0 }
+.link-last { justify-self: start; font-size: .7rem; font-weight: 650; color: var(--session, var(--blue)); border: 1px solid currentColor; border-radius: 999px; padding: 0 7px }
+.link-row.closed { border-style: dashed; border-left-style: solid; border-left-color: var(--session, #c3cad6) }
 .link-empty { color: var(--muted); font-size: .88rem; padding: 12px 0 }
 .link-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: .78rem; color: var(--muted) }
 .notice-actions[hidden], .notice-actions button[hidden] { display: none }

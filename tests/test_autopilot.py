@@ -9,14 +9,16 @@ import time
 from pathlib import Path
 from threading import Thread
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from PIL import Image
 from websockets.sync.client import connect
 
-from win_gemini_cli import chat_targets, cli, clipboard
-from win_gemini_cli.autopilot import ChatAutopilot, GeminiAutopilot, reply_to_relay_text, same_chat
+from win_gemini_cli import chat_targets, cli, clipboard, last_chats
+from win_gemini_cli.autopilot import CLOSED_TAB, ChatAutopilot, GeminiAutopilot, reply_to_relay_text, same_chat
 from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BridgeEvent, BrowserBridge
+from win_gemini_cli.last_chats import LastChat
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
 from win_gemini_cli.protocol import BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER, parse_relay_message
 from win_gemini_cli.runner import RelayRunner
@@ -1134,7 +1136,10 @@ class FakeLinkBridge(FakeNeonBridge):
 
     def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
         if method not in ("chat.tabs", "chat.link"):
-            return super().request(method, params, timeout)
+            result = super().request(method, params, timeout)
+            if (params or {}).get("tab_id") == CLOSED_TAB:
+                result["tab"] = {**result["tab"], "id": 55}  # the conversation, opened again in a tab of its own
+            return result
         params = dict(params or {})
         self.sent.append(params)
         self.methods.append(method)
@@ -1143,7 +1148,10 @@ class FakeLinkBridge(FakeNeonBridge):
         if method == "chat.tabs":
             return {"tabs": self.tabs}
         tab = next(tab for tab in self.tabs if tab["id"] == params["tab_id"])
-        return {"tab": {key: tab[key] for key in ("id", "title", "url")}, "chat_path": tab["url"]}
+        # The conversation: its path on Gemini, its whole address elsewhere.
+        url = tab["url"]
+        path = urlsplit(url).path if url.startswith(chat_targets.GEMINI_ORIGIN) else url
+        return {"tab": {key: tab[key] for key in ("id", "title", "url")}, "chat_path": path}
 
     def poll_events(self) -> list:
         events, self.events = self.events, []
@@ -1175,7 +1183,8 @@ def test_the_web_ui_lists_the_open_chats_by_whose_they_are(tmp_path, clipboard_s
     here, old, theirs, blank, other = tabs
     assert here["here"] and here["owner"] is None and here["site"] == "Gemini"
     assert old == {"id": 90, "title": "Old project chat", "url": "https://chatgpt.com/c/old", "site": "ChatGPT",
-                   "here": False, "owner": None, "tag": "mine-0000", "tag_state": "mine", "tag_owner": None}
+                   "here": False, "owner": None, "tag": "mine-0000", "tag_state": "mine", "tag_owner": None,
+                   "last": False, "closed": False}
     assert theirs["site"] == "Claude" and theirs["tag_state"] == "running"
     assert theirs["tag_owner"] == {"folder": "D:/other", "color": "blue"}
     assert blank["tag"] is None and blank["tag_state"] is None
@@ -1289,6 +1298,156 @@ def test_links_made_in_the_popup_or_for_another_terminal_reach_this_one(tmp_path
     bridge.sent.clear()
     cli._on_link_event(session, "connected", {})
     assert not bridge.sent  # no chat to claim
+
+
+# ---------------------------------------------------------------------------- each folder's last chat
+
+
+GEMINI_CHAT = "https://gemini.google.com/app/abc123"
+
+
+def _remembered(folder: Path) -> Path:
+    """The folder's last chat, as a run three hours ago left it."""
+    chats_file = cli._chats_file()
+    last_chats.save(chats_file, folder, LastChat(chat_targets.BUILT_IN["gemini"], GEMINI_CHAT, "Neon chat - Gemini",
+                                                 "mine-0000", time.time() - 3 * 3600))
+    return chats_file
+
+
+class _Tty:
+    @staticmethod
+    def isatty() -> bool:
+        return True
+
+
+def test_each_folder_keeps_its_last_chat_for_the_next_run(tmp_path, clipboard_spy, monkeypatch):
+    saved: list[LastChat] = []
+    save = last_chats.save
+    monkeypatch.setattr(last_chats, "save", lambda path, folder, chat: (saved.append(chat), save(path, folder, chat)))
+    session = _session(tmp_path, FakeNeonBridge())
+    session.chats_file = cli._chats_file()
+    session.runner.ctx.session_tag = "mine-0000"
+    session.autopilot.send("bootstrap", new_chat=True)
+    cli._remember_chat(session)
+    assert not saved  # a new chat has no address of its own yet
+    cli._handle_chat_reply(session, _reply("", CALL_JSON))  # it has now: /app/abc123
+    cli._remember_chat(session)
+    cli._remember_chat(session)  # every turn of the relay loop: written only when something changed
+    last = last_chats.load(session.chats_file, tmp_path)
+    assert len(saved) == 1 and (last.target.id, last.url, last.title, last.tag) == (
+        "gemini", GEMINI_CHAT, "Neon chat - Gemini", "mine-0000")
+    cli._remember_chat(session, touch=True)  # at exit: when it was used last
+    assert len(saved) == 2
+    # [c] moves the terminal to another folder: its chat works there now, so it is that folder's last chat too.
+    session.runner.ctx.cwd = tmp_path / "logs"
+    cli._remember_chat(session)
+    assert last_chats.load(session.chats_file, tmp_path / "logs").url == GEMINI_CHAT and len(saved) == 3
+
+
+def test_a_new_run_offers_the_folders_last_chat_and_carries_on_there(tmp_path, clipboard_spy, monkeypatch):
+    _remembered(tmp_path)
+    bridge = FakeLinkBridge()  # no tab shows that chat now
+    args = cli.build_arg_parser().parse_args(["--no-open"])
+    ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
+    ctx.session_tag = "mine-0000"
+    seen: dict[str, Any] = {}
+    offer = cli._offer_last_chat
+
+    def offered(session: cli.RelaySession) -> None:
+        offer(session)
+        snapshot = session.chat_log.snapshot()
+        seen.update(session=session, notice=snapshot["entries"][-1], status=snapshot["status"])
+        # In the web UI, the user presses Carry on, then sends the first task.
+        session.chat_log.request_action("resume_last")
+        session.chat_log.submit("carry on with the tests")
+
+    monkeypatch.setattr(cli.sys, "stdin", _Tty())
+    monkeypatch.setattr(cli, "msvcrt", _Keys(pressed=False))
+    monkeypatch.setattr(cli, "_offer_last_chat", offered)
+    monkeypatch.setattr(cli, "_relay_commands", lambda session: 0)
+    assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
+
+    notice, status = seen["notice"], seen["status"]
+    assert notice["actions"] == ["resume_last"] and notice["linked"] and notice["text"] == (
+        "Your last chat in this folder: Gemini “Neon chat - Gemini”, 3 hours ago. Carry on there, or send a task to "
+        "start a new chat.")
+    assert status["pair"]["state"] == "none" and status["pair"]["resume"] == {
+        "site": "Gemini", "title": "Neon chat - Gemini", "url": GEMINI_CHAT, "ago": "3 hours ago"}
+    assert "resume_last" in [action for action, _ in status["actions"]]
+    # No tab shows it, so the first task goes to its address, which opens it again, with the reconnect prompt.
+    assert bridge.methods == ["chat.tabs", "neon.send"]
+    sent = bridge.sent[-1]
+    assert (sent["tab_id"], sent["chat_path"]) == (CLOSED_TAB, "/app/abc123") and "new_chat" not in sent
+    assert sent["text"].startswith(RECONNECT_HEADER) and sent["text"].endswith("## Task\ncarry on with the tests")
+    session = seen["session"]
+    assert session.autopilot.tab_id == 55 and not session.autopilot.closed
+    notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert ("Carrying on with the Gemini chat “Neon chat - Gemini”. Your next message opens it again in a minimized "
+            "window and tells it how to reach this PC.") in notices
+
+
+def test_carrying_on_links_the_last_chat_where_it_is_open_unless_another_terminal_has_it(tmp_path, clipboard_spy):
+    _remembered(tmp_path)
+    tab = {"id": 63, "title": "Neon chat - Gemini", "url": GEMINI_CHAT + "?hl=en", "owner": None, "session_tag": "mine-0000"}
+    bridge = FakeLinkBridge([tab])
+    session = _session(tmp_path, bridge)
+    session.chats_file = cli._chats_file()
+    session.runner.ctx.session_tag = "mine-0000"
+    (listed,) = session.chat_log.chat_tabs()
+    assert listed["id"] == 63 and listed["last"] and not listed["closed"]
+
+    # Another terminal has it now: it stays there, and the user hears how to move it here.
+    tab["owner"] = {"session": OTHER.tag, "folder": "D:/other", "color": "blue"}
+    session.chat_log.request_action("resume_last")
+    cli._deliver_web_messages(session)
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["actions"] == ["pick_chat"] and notice["text"] == (
+        "The terminal in D:/other uses that chat now. To move it here, pick it under Link a chat…")
+    assert not session.autopilot.linked and bridge.methods == ["chat.tabs", "chat.tabs"]
+
+    # Free: carrying on links its tab, which takes this terminal's color.
+    tab["owner"] = None
+    session.chat_log.request_action("resume_last")
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    assert bridge.methods[-1] == "chat.link" and bridge.sent[-1] == {"tab_id": 63, "origins": []}
+    assert (ap.tab_id, ap.chat_path, ap.closed, session.relink) == (63, "/app/abc123", False, True)
+    assert session.chat_log.snapshot()["entries"][-1]["text"].startswith(
+        "Linked the Gemini chat “Neon chat - Gemini” to this terminal.")
+    status = session.chat_log.snapshot()["status"]
+    assert status["pair"]["resume"] is None and "resume_last" not in [action for action, _ in status["actions"]]
+
+
+def test_the_closed_last_chat_is_listed_but_not_offered_beside_another_terminal_in_the_folder(tmp_path, clipboard_spy):
+    _remembered(tmp_path)
+    bridge = FakeLinkBridge()
+    session = _session(tmp_path, bridge)
+    session.chats_file = cli._chats_file()
+    session.runner.ctx.session_tag = "mine-0000-2"  # a second terminal in this folder
+    session.registry = FakeRegistry(SessionInfo(tag="mine-0000", folder=tmp_path.as_posix(), pid=1, color="green"))
+    cli._offer_last_chat(session)
+    snapshot = session.chat_log.snapshot()
+    assert snapshot["entries"] == [] and snapshot["status"]["pair"]["resume"] is None  # most likely that one's chat
+
+    # The list of chats still shows it, for the user to decide.
+    (closed,) = session.chat_log.chat_tabs()
+    assert closed == {"id": None, "title": "Neon chat - Gemini", "url": GEMINI_CHAT, "site": "Gemini", "here": False,
+                      "owner": None, "tag": "mine-0000", "tag_state": "running",
+                      "tag_owner": {"folder": tmp_path.as_posix(), "color": "green"},
+                      "last": True, "closed": True, "ago": "3 hours ago"}
+    session.chat_log.request_action("resume_last")  # its Carry on here button
+    cli._deliver_web_messages(session)
+    assert session.autopilot.closed and session.autopilot.chat_path == "/app/abc123"
+    assert session.chat_log.snapshot()["status"]["pair"]["closed"]
+    (closed,) = session.chat_log.chat_tabs()
+    assert closed["here"] and closed["closed"]
+    # A chat with no tab is not claimed when the extension reconnects: the next message opens it.
+    bridge.sent.clear()
+    cli._on_link_event(session, "connected", {})
+    assert not bridge.sent
+    session.chat_log.request_action("resume_last")
+    cli._deliver_web_messages(session)
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "That is this terminal's chat already."
 
 
 # ---------------------------------------------------------------------------- bridge wire format
