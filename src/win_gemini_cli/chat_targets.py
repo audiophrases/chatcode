@@ -83,6 +83,31 @@ CHOICES = [
 ]
 
 
+GEMINI_ORIGIN = "https://gemini.google.com"
+
+
+def _origin(url: str | None) -> str:
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}".lower() if parts.scheme in {"http", "https"} and parts.netloc else ""
+
+
+# Each built-in chat site's address, as chrome-extension/src/shared.js lists them for linking chats from its popup.
+ORIGINS = {"gemini": GEMINI_ORIGIN, **{key: _origin(target.url) for key, target in BUILT_IN.items() if target.url}}
+
+
+def target_for_page(url: str, current: ChatTarget | None = None) -> ChatTarget | None:
+    """The chat whose site shows ``url``: a built-in one, or ``current`` when it is another website on that site."""
+    origin = _origin(url)
+    if not origin:
+        return None
+    if current is not None and current.id == "custom" and _origin(current.url) == origin:
+        return current
+    return next((BUILT_IN[key] for key, site in ORIGINS.items() if site == origin), None)
+
+
 def chat_url(value: Any) -> str:
     """An http(s) address without credentials in it, or ValueError."""
     if isinstance(value, str):

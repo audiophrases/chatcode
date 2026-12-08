@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from win_gemini_cli import cli, clipboard
+from win_gemini_cli import chat_targets, cli, clipboard
 from win_gemini_cli.autopilot import IMAGE_FEATURE, NEON_FEATURE, PROGRESS_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot
 from win_gemini_cli.bridge import (
     BRIDGE_PORT_COUNT,
@@ -19,6 +19,7 @@ from win_gemini_cli.bridge import (
     DEFAULT_BRIDGE_PORT,
     DEFAULT_EXTENSION_ID,
     EXTENSION_HEADER,
+    LINK_FEATURE,
     PROBE_PATH,
     TARGETS_FEATURE,
     BridgeError,
@@ -27,6 +28,7 @@ from win_gemini_cli.bridge import (
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
 from win_gemini_cli.protocol import parse_relay_message
 from win_gemini_cli.runner import RelayRunner
+from win_gemini_cli.sessions import COLOR_HEX, COLORS
 from win_gemini_cli.tools import get_tool_map
 from win_gemini_cli.tools.browser import (
     format_picked_element_message,
@@ -296,4 +298,21 @@ def test_js_constants_match_python():
     # src/web-chat.js is serialized into the page by itself, so it spells out the tick message and the event too.
     web_chat = (EXT_DIR / "src" / "web-chat.js").read_text(encoding="utf-8")
     assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
-    assert f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', '{PROGRESS_FEATURE}']" in shared
+    assert (f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', "
+            f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}']") in shared
+    # The chat sites a tab can be linked from in the popup, and the terminals' colors.
+    sites = dict(re.findall(r"^  (\w+): '(https://[^']+)',$", shared, re.MULTILINE))
+    assert sites == chat_targets.ORIGINS
+    colors = dict(re.findall(r"^  (\w+): '(#[0-9a-f]{6})',$", shared, re.MULTILINE))
+    assert colors == COLOR_HEX and tuple(colors) == COLORS
+
+
+def test_a_linked_tab_is_matched_to_the_chat_site_it_shows():
+    page = chat_targets.target_for_page
+    assert page("https://chatgpt.com/c/old").id == "chatgpt" and page("https://gemini.google.com/app/x").id == "gemini"
+    assert page("https://claude.ai/chat/1", chat_targets.BUILT_IN["gemini"]).id == "claude"
+    assert page("https://example.com/") is None and page("not a url") is None and page("") is None
+    # Another website the user set up: a tab on its site counts as that chat.
+    custom = chat_targets.parse_target({"target": "custom", "url": "https://chat.example.com/new"})
+    assert page("https://chat.example.com/c/5", custom) is custom
+    assert page("https://chat.example.com/c/5") is None

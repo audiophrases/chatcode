@@ -16,9 +16,9 @@ Wire format: one JSON object per text frame.
 
 Server -> extension
   {"type": "welcome", "protocol": BRIDGE_PROTOCOL, "server": "...", "version": "...", "chat_provider": "...",
-   "folder": "D:/repo", "session": "repo-3f9a"}
-  {"type": "info", "folder": "...", "session": "...", "chat_provider": "..."}  (the terminal changed folder, or
-   the chat picked in its web UI; extensions without the "chat_targets" feature read only the folder)
+   "folder": "D:/repo", "session": "repo-3f9a", "color": "green"}
+  {"type": "info", "folder": "...", "session": "...", "color": "...", "chat_provider": "..."}  (the terminal changed
+   folder, or the chat picked in its web UI; extensions without the "chat_targets" feature read only the folder)
   {"type": "request", "id": "r1", "method": "dom.query", "params": {...}}
   {"type": "pong", "t": ...}
 Extension -> server
@@ -41,6 +41,17 @@ follows the chat_provider of info messages, so the terminal can switch chats whi
 chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed"}, plus "text" and
 "code_blocks" (the answer so far) whenever the answer changed since the last one. And chat.finish
 {"delivery_id"} has the page send the answer it shows now, finished or not, as the usual chat_reply event.
+
+With "chat_link" (extension 0.9+), a terminal's chat tab is shown in the terminal's color (a tab group, and a stripe
+on the page), neon_reply events name the terminal whose chat the tab shows ("owner_session"), and:
+  chat.tabs {"origins": [...], "tab_id"?: n}  lists the tabs open on a chat site (the built-in ones plus "origins"):
+      {"tabs": [{"id", "title", "url", "owner": {"session", "folder", "color", "port"} | null,
+                 "session_tag": the last session tag the page shows, or null}]}
+  chat.link {"tab_id", "origins"}  makes that tab this terminal's chat: {"tab", "chat_path"}. A terminal that had
+      it hears chat_unlinked.
+  event chat_linked {"tab", "chat_path"}: the user linked a tab to this terminal from the extension's popup.
+  event chat_unlinked {"tab", "reason": "taken" | "closed", "by": {"session", "folder", "color"}?}: this terminal's
+      chat tab was linked to another terminal, or closed.
 """
 
 from __future__ import annotations
@@ -73,6 +84,7 @@ CLOSE_BUSY = 4002
 CLOSE_PROTOCOL_MISMATCH = 4003
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 TARGETS_FEATURE = "chat_targets"  # the extension follows chat switches sent in info messages
+LINK_FEATURE = "chat_link"  # chat tabs in the terminal's color, and chat.tabs / chat.link
 
 _logger = logging.getLogger("win_gemini_cli.bridge")
 # websockets logs handshake noise; keep it off the Rich console unless someone configures logging.
@@ -139,12 +151,14 @@ class BrowserBridge:
         port_count: int = 1,
         folder: str = "",
         session: str = "",
+        color: str = "",
     ) -> None:
         self.host = host
         self.port = port
         self.port_count = max(1, port_count)  # try port, port + 1, ... until one is free
         self.folder = folder
         self.session = session
+        self.color = color
         self.allowed_origins = frozenset(allowed_origins or {extension_origin(DEFAULT_EXTENSION_ID)})
         self.server_name = server_name
         self.chat_provider = chat_provider
@@ -261,7 +275,8 @@ class BrowserBridge:
         with self._lock:
             provider = self.chat_provider
             follows = self._client_info is not None and TARGETS_FEATURE in self._client_info.get("features", ())
-            payload = {"type": "info", "folder": self.folder, "session": self.session, "chat_provider": provider}
+            payload = {"type": "info", "folder": self.folder, "session": self.session, "color": self.color,
+                       "chat_provider": provider}
         try:
             self._send(conn, payload)
         except ConnectionClosed:
@@ -346,6 +361,7 @@ class BrowserBridge:
                     "version": __version__,
                     "folder": self.folder,
                     "session": self.session,
+                    "color": self.color,
                 }
             report_busy = busy and not self._busy_reported
             if report_busy:
@@ -418,6 +434,8 @@ class BrowserBridge:
                 self._events.put(BridgeEvent("element_picked", data))
             elif (self.chat_provider, msg.get("event")) in (("gemini", "neon_reply"), ("web", "chat_reply"),
                                                              ("web", "chat_progress")):
+                self._events.put(BridgeEvent(msg["event"], data))
+            elif msg.get("event") in ("chat_linked", "chat_unlinked"):
                 self._events.put(BridgeEvent(msg["event"], data))
 
     def _resolve(self, msg: dict[str, Any]) -> None:

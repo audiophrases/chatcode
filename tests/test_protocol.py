@@ -5,8 +5,11 @@ from pathlib import Path
 
 from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
 from win_gemini_cli.protocol import (
+    BOOTSTRAP_HEADER,
     PROMPT_TOOLS,
     PROTOCOL_VERSION,
+    RECONNECT_HEADER,
+    SESSION_CHANGE_HEADER,
     TOOL_ALIASES,
     TOOL_RESULT_HEADER,
     USER_TASK_HEADER,
@@ -14,6 +17,7 @@ from win_gemini_cli.protocol import (
     build_bootstrap_prompt,
     is_relay_prompt,
     format_parse_error,
+    format_session_change,
     format_tool_results,
     parse_relay_message,
 )
@@ -159,6 +163,28 @@ def test_the_session_tag_travels_in_the_prompt_results_and_tool_calls(tmp_path: 
     ctx.session_tag = None
     assert '"session"' not in build_bootstrap_prompt(get_all_tools(), ctx)
     assert "| session:" not in format_tool_results([outcome], ctx)
+
+
+def test_a_linked_chat_is_told_it_works_with_this_terminal_now(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    ctx.session_tag = "repo-3f9a"
+    relink = build_bootstrap_prompt(get_all_tools(), ctx, task="Carry on", relink=True)
+    first, second = relink.splitlines()[:2]
+    assert first == RECONNECT_HEADER and second.startswith("This conversation is now linked to chatcode")
+    assert "such as another session tag, follow these instructions" in second
+    assert '- Keep `"session": "repo-3f9a"` in every block:' in relink and relink.endswith("## Task\nCarry on")
+    assert BOOTSTRAP_HEADER not in relink
+
+    change = format_session_change(ctx)
+    assert change.startswith(f"{SESSION_CHANGE_HEADER}\nThis conversation now works with the chatcode terminal in the "
+                             f"folder `{tmp_path.as_posix()}`.")
+    example = change.split("```json\n", 1)[1].split("\n```", 1)[0]
+    assert parse_relay_message(example).session == "repo-3f9a"
+
+    # chatcode's own messages: never run, also when the clipboard watch sees them.
+    for message in (relink, change):
+        assert is_relay_prompt(message) and _is_outbound_relay_text(message)
+        assert parse_relay_message(message).kind == "ignored"
 
 
 def test_parser_reads_the_session_tag_of_each_reply_kind():

@@ -40,6 +40,10 @@ class ChatLog:
         self._actions: deque[str] = deque()  # the recovery menu's requests, until the relay acts on them
         # Set by the relay session: the actions it knows (send the last message again, resume the autopilot...).
         self.known_actions: frozenset[str] = frozenset()
+        # Set by the relay session: the chat tabs open in Chrome, for linking one to this terminal. Raises ValueError
+        # with the reason when it cannot list them. Called on the web UI's request threads.
+        self.list_chats: Callable[[], list[dict[str, Any]]] | None = None
+        self._link: int | None = None  # the chat tab the web UI asked to link, until the relay links it
         self._next_id = 1
         self._rev = 0
 
@@ -175,6 +179,27 @@ class ChatLog:
             taken = list(self._actions)
             self._actions.clear()
             return taken
+
+    def chat_tabs(self) -> list[dict[str, Any]]:
+        """The chats open in Chrome that the web UI can link to this terminal."""
+        if self.list_chats is None:
+            raise ValueError("This session cannot link chats.")
+        return self.list_chats()
+
+    def link_chat(self, tab_id: Any) -> None:
+        """Ask the relay to make the chat in Chrome tab ``tab_id`` this terminal's chat. The latest request counts."""
+        if self.list_chats is None:
+            raise ValueError("This session cannot link chats.")
+        if type(tab_id) is not int:
+            raise ValueError("Pick one of the listed chats.")
+        with self._lock:
+            self._link = tab_id
+
+    def take_link(self) -> int | None:
+        """The chat tab the web UI asked to link since the last call, if any."""
+        with self._lock:
+            tab_id, self._link = self._link, None
+            return tab_id
 
     def take_finish(self) -> bool:
         """Whether "Use the answer so far" was pressed since the last call."""

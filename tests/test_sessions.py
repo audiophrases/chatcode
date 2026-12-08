@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from win_gemini_cli.sessions import SessionRegistry, session_tag
+from win_gemini_cli.sessions import COLORS, SessionRegistry, session_color, session_tag
 
 
 def test_session_tag_is_readable_stable_and_unique_per_folder(tmp_path: Path):
@@ -37,6 +37,28 @@ def test_running_terminals_see_each_other_until_they_exit(tmp_path: Path):
     assert len(list(tmp_path.glob("*.json"))) == 1
     first.close()
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_each_terminal_has_a_color_that_lasts_and_differs_from_the_others(tmp_path: Path):
+    assert session_color("repo-3f9a") == session_color("repo-3f9a") in COLORS
+    taken = {session_color("repo-3f9a")}
+    assert session_color("repo-3f9a", taken) not in taken
+    assert session_color("repo-3f9a", COLORS) == session_color("repo-3f9a")  # every color taken: share one
+
+    registries = [SessionRegistry(tmp_path / "reg") for _ in COLORS]
+    try:
+        infos = [registry.register(tmp_path / f"repo{n}") for n, registry in enumerate(registries)]
+        assert sorted(info.color for info in infos) == sorted(COLORS)  # one color each while there are enough
+        assert {other.color for other in registries[0].others()} == set(COLORS) - {infos[0].color}
+    finally:
+        for registry in registries:
+            registry.close()
+    # Alone, a folder's terminal gets the same color at every restart: its own, which others only borrow.
+    again = SessionRegistry(tmp_path / "reg")
+    try:
+        assert again.register(tmp_path / "repo3").color == session_color(infos[3].tag)
+    finally:
+        again.close()
 
 
 def test_a_second_terminal_in_the_same_folder_gets_its_own_tag(tmp_path: Path):

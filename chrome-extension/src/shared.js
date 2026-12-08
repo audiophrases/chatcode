@@ -29,11 +29,36 @@ export const MSG = {
   neonReply: 'wg:neon-reply',     // Gemini content script (src/neon.js) -> SW: a finished relay reply
   wake: 'wg:wake',                // Gemini content script -> SW: the user is back on Gemini, reconnect now
   tick: 'wg:tick',                // chat page script -> SW: answer after `ms`, a clock for hidden tabs
+  activeChat: 'wg:active-chat',   // popup -> SW: the chat site tab the popup was opened on
+  linkTab: 'wg:link-tab',         // popup -> SW: make that tab the chat of the terminal on `port`
+};
+
+// The chat sites chatcode knows (CHOICES in src/win_gemini_cli/chat_targets.py, checked by the Python tests). A tab on
+// one of them can be linked to a terminal from the popup.
+export const CHAT_SITES = {
+  gemini: 'https://gemini.google.com',
+  chatgpt: 'https://chatgpt.com',
+  claude: 'https://claude.ai',
+  grok: 'https://grok.com',
+  deepseek: 'https://chat.deepseek.com',
+  qwen: 'https://chat.qwen.ai',
+};
+
+// Each terminal's color (COLORS in src/win_gemini_cli/sessions.py), by the name Chrome gives that tab group color.
+export const COLORS = {
+  green: '#16a34a',
+  blue: '#2563eb',
+  purple: '#9333ea',
+  orange: '#ea580c',
+  cyan: '#0891b2',
+  pink: '#db2777',
+  yellow: '#ca8a04',
 };
 
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.
 // chat_targets: the extension follows the chat a terminal picks in its web UI (info messages carry chat_provider).
-export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets', 'chat_progress'];
+// chat_link: chat tabs in their terminal's color, chat.tabs and chat.link.
+export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets', 'chat_progress', 'chat_link'];
 
 export function errorMessage(err) {
   return (err && err.message) || String(err);

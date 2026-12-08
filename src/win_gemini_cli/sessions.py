@@ -4,6 +4,9 @@ Every terminal watches the same clipboard, and the Chrome extension reports ever
 terminal it is connected to. The chat therefore puts the terminal's session tag in its tool-call JSON, and
 each terminal leaves the calls tagged for another running terminal alone.
 
+Each terminal also has a color, shown on its web UI, on its chat's tab in Chrome and in the extension's popup, so the
+user can tell at a glance which chat works for which terminal.
+
 A running terminal registers itself with a small JSON file that it keeps open until it exits. Windows
 cannot delete a file that another process holds open, so a file that can be deleted belonged to a terminal
 that has exited: it is removed on sight.
@@ -31,6 +34,31 @@ class SessionInfo:
     folder: str
     pid: int
     bridge_port: int | None = None
+    color: str = ""
+
+
+# The colors terminals get, named as Chrome names its tab groups' colors: a terminal's chat tab joins a tab group
+# of the terminal's color. Red is kept for mistakes, such as a chat set up for another terminal, and grey for chats
+# that no terminal uses.
+COLORS = ("green", "blue", "purple", "orange", "cyan", "pink", "yellow")
+# How the web UI and the extension (chrome-extension/src/shared.js) draw them.
+COLOR_HEX = {"green": "#16a34a", "blue": "#2563eb", "purple": "#9333ea", "orange": "#ea580c", "cyan": "#0891b2",
+             "pink": "#db2777", "yellow": "#ca8a04"}
+
+
+def session_color(tag: str, taken: Iterable[str] = ()) -> str:
+    """The color of the terminal tagged ``tag``.
+
+    Like the tag, it stays the same after a restart. It differs from the other running terminals' colors while
+    there are colors left.
+    """
+    used = set(taken)
+    start = int(hashlib.sha1(tag.encode("utf-8")).hexdigest(), 16) % len(COLORS)
+    for step in range(len(COLORS)):
+        color = COLORS[(start + step) % len(COLORS)]
+        if color not in used:
+            return color
+    return COLORS[start]
 
 
 def session_tag(folder: Path, taken: Iterable[str] = ()) -> str:
@@ -73,12 +101,13 @@ def _still_running(path: Path) -> bool:
 def _read(path: Path) -> SessionInfo | None:
     try:
         data: Any = json.loads(path.read_text(encoding="utf-8"))
-        port = data.get("bridge_port")
+        port, color = data.get("bridge_port"), data.get("color")
         return SessionInfo(
             tag=str(data["tag"]),
             folder=str(data["folder"]),
             pid=int(data["pid"]),
             bridge_port=port if isinstance(port, int) else None,
+            color=color if color in COLORS else "",
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None  # unreadable, or being rewritten right now
@@ -94,10 +123,11 @@ class SessionRegistry:
         self._handle: IO[str] | None = None
 
     def register(self, folder: Path, bridge_port: int | None = None) -> SessionInfo:
-        """Pick this terminal's tag (unique among the running terminals) and announce it to them."""
-        taken = {other.tag for other in self.others()}
-        self.info = SessionInfo(tag=session_tag(folder, taken), folder=folder.as_posix(), pid=os.getpid(),
-                                bridge_port=bridge_port)
+        """Pick this terminal's tag (unique among the running terminals) and color, and announce them."""
+        others = self.others()
+        tag = session_tag(folder, {other.tag for other in others})
+        self.info = SessionInfo(tag=tag, folder=folder.as_posix(), pid=os.getpid(), bridge_port=bridge_port,
+                                color=session_color(tag, {other.color for other in others}))
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             self._path = self.directory / f"{os.getpid()}-{uuid4().hex[:8]}.json"

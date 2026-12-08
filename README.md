@@ -61,6 +61,43 @@ You can run `chatcode` in several folders at once, each in its own terminal with
 
 A terminal keeps its tag after **C** and after a restart in the same folder, so a chat that already uses the tag keeps working. A second terminal in the same folder gets a numbered tag, such as `my-repo-3f9a-2`.
 
+### Colors and linked chats
+
+Each terminal has a color: green, blue, purple, orange, cyan, pink or yellow. A folder keeps its color from run to run, and terminals running at the same time get different colors while there are enough. The color appears in:
+
+- the terminal's banner;
+- the web UI's top bar, its browser tab icon and the strip above the chat;
+- the extension popup's list of terminals;
+- the terminal's chat tab in Chrome, which sits in a tab group of that color named `chatcode · <folder>` and has a thin stripe of the color at the top of the page.
+
+A green terminal's chat is green and a blue terminal's chat is blue. Red means something needs you, and grey means a chat no terminal uses.
+
+**Carrying on an old conversation.** A conversation from an earlier run, or one you started yourself, can become this terminal's chat:
+
+- In the web UI, select **Link a chat…** in the strip above the chat. The list shows every chat open in Chrome, this terminal's first, each marked with the terminal it belongs to:
+
+  | The list shows | Meaning |
+  | --- | --- |
+  | **This terminal's chat** | Linked here already. |
+  | **Set up for this terminal before** | It uses this terminal's session tag, from an earlier run. |
+  | **Set up for the terminal in X** or **for session X** (amber) | It uses another session's tag. Linking tells it this terminal's tag. |
+  | **The terminal in X uses it** (that terminal's color) | **Move it here** takes it from that terminal, which then says so in red. |
+  | **Not set up for chatcode yet** | Linking tells it how to reach this PC. |
+
+- In Chrome, open the conversation and click the chatcode bridge icon. **This chat** shows whose chat it is, with a **Link to** button for each terminal, named by its folder.
+
+The linked tab takes the terminal's color right away. If the chat is on another site, chatcode switches to that site. Your next message starts with a short reconnect prompt, `[CHATCODE RECONNECT | chatcode-relay/v1]`, which gives the chat this terminal's folder, tools and session tag, and tells it that these replace anything earlier in the conversation.
+
+**When something doesn't match**, nothing runs until you decide. A red notice in the chat says what happened, and the strip above the chat turns red:
+
+| What happened | Buttons |
+| --- | --- |
+| This terminal's chat sent tool calls tagged for a session no running terminal has, for example a chat set up for another folder or an earlier run. | **Run them here** runs them, and from then on that tag counts as this terminal's. **Ask the chat to use this terminal's tag** sends `[SESSION CHANGE \| chatcode-relay/v1]`, and the chat sends the calls again with the right tag. |
+| A Gemini chat that isn't linked to this terminal sent tool calls tagged for it. | **Link that chat and run them** |
+| This terminal's chat was linked to another terminal. | **Link a chat…**; or start a new chat. |
+
+Calls tagged for another terminal that is running are left to that terminal, without a notice.
+
 `--bridge-port N` gives a terminal a fixed port. For a port outside 17337–17346, set N as the first port in the extension popup under **Connection**. To split terminals between Chrome profiles, give each profile its own first port, and start each terminal with `--bridge-port` set to a port in that profile's range.
 
 ## Web UI
@@ -96,6 +133,7 @@ When the relay gets stuck, the **Recover…** menu in the chat header does what 
 | Copy the last message to the clipboard | **R** | Copies it for you to paste into the chat yourself. |
 | Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |
 | Turn the browser autopilot on / off | **G** | Turning it on sends any message that was waiting for it. |
+| Run the held tool calls here / Ask the chat to use this terminal's session tag / Link that chat and run them | | When a chat's tool calls were held back (see [Colors and linked chats](#colors-and-linked-chats)). |
 
 When a message cannot be typed in, or the chat drops it, the notice in the chat has a **Send again** button. When the autopilot pauses after too many automatic turns in a row, the bar above the message box has **Turn the autopilot on**, which sends the waiting message.
 

@@ -325,7 +325,8 @@ function switchView(view) {
   if (view === "chat") { renderChat(true); pollChat(); $("chat-input").focus(); }
 }
 function showPanel(name) {
-  for (const id of ["upload", "push", "help", "branch", "discard", "site"]) $(id + "-panel").hidden = id !== name;
+  for (const id of ["upload", "push", "help", "branch", "discard", "site", "link"]) $(id + "-panel").hidden = id !== name;
+  $("dialog").classList.toggle("wide", name === "link");
   $("dialog-error").hidden = true;
   if (!$("dialog").open) $("dialog").showModal();
 }
@@ -447,14 +448,14 @@ function chatEntry(e) {
   if (e.role === "approval") return approvalEntry(e);
   if (e.role === "notice" || (e.role === "user" && e.new_chat && !e.text)) {
     const text = e.role === "notice" ? e.text : "Started a new relay chat. " + (userStates[e.state] || "");
-    const box = node("div", "msg notice", text);
+    const box = node("div", "msg notice" + (e.alert ? " alert" : "") + (e.linked ? " linked" : ""), text);
     if (e.role === "notice" && e.actions?.length) {
       // A way out of what went wrong, while it is the latest news (renderChat hides it after).
       const actions = node("div", "notice-actions");
       for (const action of e.actions) {
         const button = node("button", "small-tool", noticeActions[action] || action);
         button.dataset.action = action;
-        button.onclick = () => runAction(action);
+        button.onclick = () => action === "pick_chat" ? openLinkDialog() : runAction(action);
         actions.append(button);
       }
       box.append(actions);
@@ -544,6 +545,8 @@ function renderChat(changed = []) {
   $("chat-resume").disabled = Boolean(chat.acting);
   renderRecover(status);
   const offered = new Set((status.actions || []).map(([action]) => action));
+  if (status.pair?.can_link) offered.add("pick_chat");  // opens the list of chats, here in the page
+  renderPair(status);
   for (const actions of log.querySelectorAll(".notice-actions")) {
     actions.hidden = actions.parentElement !== log.lastElementChild;
     for (const button of actions.children) {
@@ -638,7 +641,123 @@ async function answerApproval(id, decision, actions) {
   }
 }
 
-const noticeActions = {resend: "Send again", resume: "Turn the autopilot on"};
+const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
+  retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…"};
+
+// This terminal and its chat, side by side in the terminal's color. The same color marks the chat's tab in Chrome
+// (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup.
+function renderPair(status) {
+  const pair = status.pair, strip = $("chat-pair");
+  strip.hidden = !chat.available || !pair;
+  if (strip.hidden) return;
+  const palette = pair.palette || {}, color = palette[pair.color] || "";
+  chat.palette = palette;
+  setSessionColor(color, pair);
+  strip.className = "chat-pair " + pair.state;
+  $("pair-terminal-name").textContent = pair.folder;
+  $("pair-tag").textContent = pair.tag;
+  const name = {
+    linked: pair.site + (pair.title && pair.title !== pair.site ? " \u00b7 \u201c" + pair.title + "\u201d" : ""),
+    none: "No " + pair.site + " chat yet",
+    clipboard: "Clipboard",
+    held: pair.held?.reason === "unlinked" ? "Another chat sent tool calls" : "Chat set up for another session",
+  }[pair.state];
+  const sub = {
+    linked: pair.relink ? "Your next message tells it how to reach this PC" : (pair.path && pair.title === pair.site ? pair.path : ""),
+    none: pair.can_link ? "New chat opens one, or link one that is open" : "New chat opens one",
+    clipboard: "Paste each message into any chat",
+    held: pair.held?.tag ? "session " + pair.held.tag : "decide below",
+  }[pair.state];
+  $("pair-chat-name").textContent = name || "";
+  $("pair-chat-sub").textContent = sub || "";
+  $("pair-chat").title = pair.state === "held"
+    ? "The chat's tool calls did not run: they may be meant for another terminal. Decide in the red notice below."
+    : pair.state === "linked" ? "This terminal's chat. Its tab in Chrome has this terminal's color." : "";
+  $("pair-pick").hidden = !pair.can_link;
+}
+
+function setSessionColor(color, pair) {
+  if (chat.sessionColor === color) return;
+  chat.sessionColor = color;
+  document.documentElement.style.setProperty("--session", color || "");
+  if (!color) document.documentElement.style.removeProperty("--session");
+  // The tab's icon: a dot in this terminal's color, to find its web UI among several.
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="' + color + '"/></svg>';
+  if (color) $("favicon").href = "data:image/svg+xml," + encodeURIComponent(svg); else $("favicon").removeAttribute("href");
+  const name = $("session-name");
+  if (color) {
+    const tag = node("code", "", pair.tag);
+    name.replaceChildren("Session ", tag);
+    $("session").title = "This terminal's color: its chat tab in Chrome has the same color.";
+  } else name.textContent = "Local workspace";
+}
+
+// The chats open in Chrome, each in the color of the terminal it works for, to link one to this terminal.
+async function openLinkDialog() {
+  $("link-list").replaceChildren(node("p", "link-empty", "Looking at the tabs open in Chrome…"));
+  showPanel("link");
+  await loadLinkList();
+}
+
+async function loadLinkList() {
+  const list = $("link-list");
+  $("link-refresh").disabled = true;
+  try {
+    const {tabs} = await request("/api/chat/tabs");
+    $("dialog-error").hidden = true;
+    list.replaceChildren(...(tabs.length ? tabs.map(linkRow)
+      : [node("p", "link-empty", "No chat site is open in Chrome. Open the conversation you want in Chrome, then press Refresh.")]));
+  } catch (e) {
+    list.replaceChildren();
+    $("dialog-error").textContent = e.message; $("dialog-error").hidden = false;
+  } finally { $("link-refresh").disabled = false; }
+}
+
+function linkRow(tab) {
+  const palette = chat.palette || {}, mine = chat.sessionColor || "#9aa6b8";
+  const row = node("div", "link-row" + (tab.here ? " here" : ""));
+  const color = tab.here ? mine : tab.owner ? palette[tab.owner.color] || "#9aa6b8" : "";
+  if (color) row.style.setProperty("--c", color);
+  const main = node("div", "link-main");
+  main.append(node("strong", "", tab.site + " \u00b7 " + (tab.title || "Untitled")), node("span", "link-url", tab.url));
+  const folder = path => (path || "").split(/[\\/]/).filter(Boolean).pop() || path;
+  let state, kind = "", dot = "";
+  if (tab.here) { state = "This terminal's chat"; kind = "ok"; dot = mine; }
+  else if (tab.owner) { state = "The terminal in " + folder(tab.owner.folder) + " uses it"; kind = "busy"; dot = color; }
+  else if (tab.tag_state === "mine") { state = "Set up for this terminal before (session " + tab.tag + ")"; kind = "ok"; dot = mine; }
+  else if (tab.tag_state === "running") {
+    state = "Set up for the terminal in " + folder(tab.tag_owner.folder) + ". Linking tells it this terminal's tag.";
+    kind = "warn"; dot = palette[tab.tag_owner.color] || "";
+  } else if (tab.tag_state === "old") {
+    state = "Set up for session " + tab.tag + ": another folder, or an earlier run. Linking tells it this terminal's tag.";
+    kind = "warn";
+  } else state = "Not set up for chatcode yet. Linking tells it how to reach this PC.";
+  const line = node("span", "link-state " + kind);
+  if (dot) { const mark = node("span", "dot"); mark.style.setProperty("--dot", dot); line.append(mark); }
+  line.append(state);
+  main.append(line);
+  row.append(main);
+  if (tab.here) row.append(node("span", "link-here", "\u2713 Linked here"));
+  else {
+    const button = node("button", tab.owner ? "" : "primary", tab.owner ? "Move it here" : "Link here");
+    button.title = tab.owner ? "The other terminal loses this chat" : "This terminal's next message goes to this chat";
+    button.onclick = () => linkChat(tab.id, button);
+    row.append(button);
+  }
+  return row;
+}
+
+async function linkChat(tabId, button) {
+  button.disabled = true;
+  try {
+    await post("/api/chat/link", {tab_id: tabId});
+    $("dialog").close();
+    setTimeout(pollChat, 400);  // the terminal links it within a moment
+  } catch (e) {
+    $("dialog-error").textContent = e.message; $("dialog-error").hidden = false;
+    button.disabled = false;
+  }
+}
 
 // The recovery menu: what the terminal's R, P and G keys do, and sending the last message again.
 function renderRecover(status) {
@@ -776,6 +895,8 @@ $("chat-form").onsubmit = e => { e.preventDefault(); sendChat(); };
 $("chat-new").onclick = () => sendChat(true);
 $("chat-finish").onclick = finishAnswer;
 $("chat-resume").onclick = () => runAction("resume");
+$("pair-pick").onclick = openLinkDialog;
+$("link-refresh").onclick = loadLinkList;
 $("chat-recover").onchange = e => runAction(e.target.value);
 $("chat-mode").onchange = setMode;
 $("chat-target").onchange = () => {

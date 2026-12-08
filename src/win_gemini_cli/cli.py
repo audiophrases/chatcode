@@ -28,6 +28,7 @@ from .bridge import (
     BRIDGE_PORT_COUNT,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_EXTENSION_ID,
+    LINK_FEATURE,
     BridgeError,
     BrowserBridge,
     extension_origin,
@@ -41,12 +42,13 @@ from .protocol import (
     USER_TASK_HEADER,
     build_bootstrap_prompt,
     format_parse_error,
+    format_session_change,
     format_tool_results,
     parse_relay_message,
 )
 from .runner import RelayRunner
 from .safety import SafetyAssessment
-from .sessions import SessionInfo, SessionRegistry, session_tag
+from .sessions import COLOR_HEX, SessionInfo, SessionRegistry, session_color, session_tag
 from .tools import get_all_tools
 from .tools.browser import format_picked_element_message
 from .web_ui import WorkspaceServer, folder_root, run_workspace
@@ -76,6 +78,9 @@ _MODES = {
                              "Read-only tools and commands, and screenshots, run without asking. Other calls wait for your approval."),
     ApprovalMode.AUTO: ("Auto", "Tool calls run without asking, except calls with a safety warning."),
 }
+# Each session color (sessions.COLORS) as the terminal shows it.
+_RICH_COLORS = {"green": "green", "blue": "dodger_blue1", "purple": "medium_purple1", "orange": "dark_orange",
+                "cyan": "cyan", "pink": "hot_pink", "yellow": "yellow"}
 _DECISIONS = {"yes": "approved", "no": "denied", "always": "always allow this tool", "batch": "approve the rest of the batch"}
 # Arguments shown on a web UI approval card; the terminal shows them in full.
 MAX_APPROVAL_ARGS = 4000
@@ -118,6 +123,8 @@ def _print_banner(
     if ctx.session_tag:
         body.append("  |  Session: ", style="bold")
         body.append(ctx.session_tag, style="bright_white")
+        if ctx.session_color:
+            body.append(f"  ● {ctx.session_color}", style=f"bold {_RICH_COLORS.get(ctx.session_color, 'white')}")
     body.append("\n")
     if others:
         body.append("Other terminals: ", style="bold")
@@ -156,7 +163,8 @@ def _print_banner(
 
 def _describe_terminal(info: SessionInfo) -> str:
     port = f", port {info.bridge_port}" if info.bridge_port else ""
-    return f"{info.folder} ({info.tag}{port})"
+    color = f", {info.color}" if info.color else ""
+    return f"{info.folder} ({info.tag}{color}{port})"
 
 
 def _print_tools_table() -> None:
@@ -227,8 +235,9 @@ def _process_bridge_events(
     bridge: Any,
     on_chat_reply: Callable[[dict[str, Any]], None] | None = None,
     on_chat_progress: Callable[[dict[str, Any]], None] | None = None,
+    on_link: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> None:
-    """Surface connection changes and picks queued by the browser bridge thread; pass chat replies on."""
+    """Surface connection changes and picks queued by the browser bridge thread; pass chat replies and links on."""
     if bridge is None:
         return
     for event in bridge.poll_events():
@@ -239,10 +248,15 @@ def _process_bridge_events(
         elif event.kind == "chat_progress":
             if on_chat_progress is not None:
                 on_chat_progress({**data, "provider": "web"})
+        elif event.kind in {"chat_linked", "chat_unlinked"}:
+            if on_link is not None:
+                on_link(event.kind, data)
         elif event.kind == "connected":
             console.print(
                 f"[green]✓ Chrome extension connected[/green] [dim](chatcode bridge v{escape(str(data.get('extension_version')))})[/dim]"
             )
+            if on_link is not None:
+                on_link("connected", data)
         elif event.kind == "disconnected":
             console.print("[yellow]Chrome extension disconnected.[/yellow]")
         elif event.kind == "element_picked":
@@ -369,6 +383,17 @@ def _prompt_confirmation(
 
 
 @dataclass
+class HeldReply:
+    """Tool calls held back until the user says whether this terminal should run them."""
+
+    text: str
+    reason: str  # "unlinked": from a chat not linked to this terminal; "tag": tagged for a session no terminal has
+    tag: str | None
+    calls: int
+    data: dict[str, Any] | None = None  # the extension's report, for a reply read from a chat tab
+
+
+@dataclass
 class RelaySession:
     """State of one interactive relay: tools, clipboard watcher and the browser autopilot."""
 
@@ -390,12 +415,19 @@ class RelaySession:
     registry: SessionRegistry | None = None
     # Where the chat picked in the web UI is remembered for the next run.
     target_file: Path | None = None
+    # Tool calls from a chat not linked here, or tagged for another session, until the user decides.
+    held_reply: HeldReply | None = None
+    # Session tags this terminal answers to besides its own: those of chats whose calls the user ran here.
+    accepted_tags: set[str] = field(default_factory=set)
+    # The user linked a chat that is under way: their next message comes with the startup prompt.
+    relink: bool = False
 
     def __post_init__(self) -> None:
         self.chat_log.describe = lambda: _chat_status(self)
         self.chat_log.set_mode = lambda value: _set_mode(self, value)
         self.chat_log.check_target = chat_targets.parse_target
         self.chat_log.known_actions = frozenset(WEB_ACTIONS)
+        self.chat_log.list_chats = lambda: _chat_tabs(self)
         self.mode_shown = self.runner.mode
 
     def close_workspace(self) -> None:
@@ -515,20 +547,25 @@ def _other_terminals(session: RelaySession) -> list[SessionInfo]:
     return session.registry.others() if session.registry is not None else []
 
 
-def _is_for_this_terminal(session: RelaySession, tag: str | None, source: str, *, from_my_chat: bool = False) -> bool:
-    """Whether a reply from the chat should be handled here, when other chatcode terminals may be running.
+def _reply_verdict(session: RelaySession, tag: str | None, source: str, *, from_my_chat: bool = False) -> str:
+    """Whether a reply from the chat runs here ("run"), is left to another terminal ("skip"), or waits for the user
+    ("hold").
 
-    The clipboard and the extension's replies reach every terminal. A reply is this terminal's when it
-    carries this terminal's session tag, or when no other terminal runs. Otherwise a reply tagged for a
-    running terminal is left to it, and an untagged one is handled only if it came from this terminal's
-    own chat tab. [p] and [m] ("manual") always run here.
+    The clipboard and the extension's replies reach every terminal. A reply runs here when it carries this
+    terminal's session tag, or one the user accepted. A reply tagged for another running terminal is left to it. One
+    tagged for a session that no terminal has was set up for another folder or an earlier run: it is held, and the
+    user decides. An untagged reply runs when no other terminal runs, or when it came from this terminal's own chat
+    tab. [p] and [m] ("manual") always run here.
     """
-    if source == "manual" or (tag is not None and tag == session.runner.ctx.session_tag):
-        return True
+    mine = session.runner.ctx.session_tag
+    if source == "manual" or (tag is not None and (tag == mine or tag in session.accepted_tags)):
+        return "run"
     others = _other_terminals(session)
     owner = next((other for other in others if other.tag == tag), None) if tag else None
+    if owner is None and tag is not None and mine:
+        return "hold"
     if owner is None and (not others or from_my_chat):
-        return True
+        return "run"
     if source == "clipboard":  # replies from the extension are left alone quietly: every terminal gets them
         if owner is not None:
             console.print(
@@ -541,7 +578,27 @@ def _is_for_this_terminal(session: RelaySession, tag: str | None, source: str, *
                 "[yellow]The copied reply has no session tag for this terminal, and other chatcode terminals are "
                 rf"running ({escape(folders)}), so it did not run here. Press \[p] to run it in this terminal.[/yellow]"
             )
-    return False
+    return "skip"
+
+
+def _hold_reply(session: RelaySession, text: str, parsed: Any, reason: str, data: dict[str, Any] | None = None) -> None:
+    """Keep tool calls from running until the user says so in the web UI: they may be meant for another terminal."""
+    ap, ctx = session.autopilot, session.runner.ctx
+    count = len(parsed.tool_calls)
+    calls = f"{count} tool call{'' if count == 1 else 's'}"
+    session.held_reply = HeldReply(text, reason, parsed.session, count, data)
+    if reason == "unlinked":
+        title = str(((data or {}).get("tab") or {}).get("title") or "").strip()
+        chat = f"The {ap.name} chat \u201c{title}\u201d" if title else f"A {ap.name} chat"
+        message = f"{chat} is not linked to this terminal, but it sent {calls}. They did not run."
+        actions = ["link_held"]
+    else:
+        message = (f"The chat sent {calls} for session `{parsed.session}`, not this terminal's `{ctx.session_tag}`: it "
+                   "was set up for another folder or an earlier run. They did not run.")
+        actions = ["run_held", "retag"]
+    console.print(f"[bold red]{escape(message)}[/bold red]")
+    console.print(r"[dim]Decide in the web UI's chat view (\[w] opens it), or copy the calls and press \[p] to run them here.[/dim]")
+    session.chat_log.add("notice", message, actions=actions, alert=True)
 
 
 def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
@@ -554,7 +611,13 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         return
     text = reply_to_relay_text(data)
     parsed = parse_relay_message(text, from_chat=True)
-    if not _is_for_this_terminal(session, parsed.session, "browser", from_my_chat=ap.owns_chat(data)):
+    ctx = session.runner.ctx
+    # Extension 0.9+ names the terminal whose chat the tab shows. It knows best: the user may have just linked the tab
+    # to another terminal, or this one, in its popup.
+    owner = data.get("owner_session") if isinstance(data.get("owner_session"), str) else ""
+    mine = owner == ctx.session_tag if owner else ap.owns_chat(data)
+    verdict = _reply_verdict(session, parsed.session, "browser", from_my_chat=mine)
+    if (owner and not mine) or verdict == "skip":
         ap.note_other_chat(parsed.raw_json)  # another terminal's conversation
         return
     if not ap.enabled:
@@ -563,6 +626,18 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
             console.print(
                 r"[dim]The chat replied in Chrome, but the browser autopilot is off (\[g] turns it on); copy its JSON as usual.[/dim]"
             )
+        return
+    if not mine:
+        # A Gemini conversation this terminal does not type into (other sites' replies answer its own messages).
+        if ap.linked or verdict != "run":
+            if parsed.kind == "tool_calls":
+                _hold_reply(session, text, parsed, "unlinked", data)
+            return  # an answer in another conversation is none of this terminal's business
+        # This terminal has no chat yet, and this one answers a chatcode message: it becomes this terminal's chat.
+        _link_from_reply(session, data, "it answered while this terminal had no chat", notice=False)
+    elif verdict == "hold" and parsed.kind == "tool_calls":
+        ap.note_reply(data)  # the chat has answered; what it asked for waits for the user
+        _hold_reply(session, text, parsed, "tag", data)
         return
     ap.note_reply(data)
     _handle_inbound_text(text, session, source="browser")
@@ -616,7 +691,11 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
         if session.autopilot.from_other_chat(parsed.raw_json):
             console.print("[dim]Skipped the copied reply: it comes from another terminal's chat, which handles it.[/dim]")
             return
-        if not _is_for_this_terminal(session, parsed.session, source):
+        verdict = _reply_verdict(session, parsed.session, source)
+        if verdict == "hold" and parsed.kind == "tool_calls":
+            _hold_reply(session, text, parsed, "tag")
+            return
+        if verdict == "skip":
             return
     if source != "manual" and session.autopilot.seen_from_other_source(parsed.raw_json, source):
         console.print("[dim]Skipped a second copy of the last reply (it came from both the chat tab and the clipboard).[/dim]")
@@ -704,6 +783,15 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
 def _format_followup_task(task: str, ctx: ExecutionContext) -> str:
     session = f" | session: {ctx.session_tag}" if ctx.session_tag else ""
     return f"{USER_TASK_HEADER}\ncwd: `{ctx.cwd.as_posix()}`{session}\n\n{task.strip()}"
+
+
+def _task_message(session: RelaySession, task: str) -> str:
+    """A task for the chat. The first one after the user linked a chat that is under way brings the startup prompt,
+    so that chat learns how to reach this PC and this terminal's session tag."""
+    if session.relink:
+        session.relink = False
+        return build_bootstrap_prompt(get_all_tools(), session.runner.ctx, task=task or None, relink=True)
+    return _format_followup_task(task, session.runner.ctx)
 
 
 def _chat_call(call: ToolCall, **result: Any) -> dict[str, Any]:
@@ -796,7 +884,7 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     pending = session.chat_log.pending_target()
     target = ap.target
     waiting = ap.waiting()
-    return {"delivery": via, "label": label, "mode": session.runner.mode.value,
+    return {"delivery": via, "label": label, "mode": session.runner.mode.value, "pair": _pair_status(session),
             "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"]} if waiting else None,
             "actions": _web_actions(session),
             "paused": not ap.enabled and _can_switch_autopilot(session) is None,
@@ -805,6 +893,162 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
             "target_pending": pending.id if pending is not None else None,
             "custom": {"url": target.url, "selectors": target.selectors} if target.id == "custom" else None,
             "targets": [list(choice) for choice in chat_targets.CHOICES]}
+
+
+def _pair_status(session: RelaySession) -> dict[str, Any]:
+    """This terminal and its chat, for the chat view's strip that shows them in the terminal's color."""
+    ap, ctx, held = session.autopilot, session.runner.ctx, session.held_reply
+    bridge = ap.bridge
+    if ap.provider == "clipboard" or bridge is None:
+        state = "clipboard"
+    elif held is not None:
+        state = "held"
+    else:
+        state = "linked" if ap.linked else "none"
+    return {
+        "tag": ctx.session_tag or "", "color": ctx.session_color or "", "folder": ctx.cwd.name or ctx.cwd.as_posix(),
+        "state": state, "site": ap.name, "title": ap.tab_title, "path": ap.chat_path or "",
+        "relink": session.relink and ap.linked,
+        "can_link": bridge is not None and bridge.is_connected and bridge.supports(LINK_FEATURE),
+        "held": {"reason": held.reason, "tag": held.tag, "calls": held.calls} if held is not None else None,
+        "palette": COLOR_HEX,
+    }
+
+
+def _link_origins(session: RelaySession) -> list[str]:
+    """Chat sites the extension does not know but this terminal can type into: its own other website."""
+    target = session.autopilot.target
+    return [target.url] if target.id == "custom" and target.url else []
+
+
+def _chat_tabs(session: RelaySession) -> list[dict[str, Any]]:
+    """The chats open in Chrome, for the web UI's list of chats to link. Runs on the web UI's request threads.
+
+    Each one says whether it is this terminal's chat, another terminal's, or free, and which session tag its page
+    shows last: a chat set up for this folder before, or for another one.
+    """
+    ap, ctx = session.autopilot, session.runner.ctx
+    bridge = ctx.bridge
+    if bridge is None:
+        raise ValueError("The Chrome bridge is off (--no-bridge), so chats cannot be linked.")
+    if not bridge.is_connected:
+        raise ValueError("The chatcode bridge extension is not connected. Click its icon in Chrome to connect it.")
+    if not bridge.supports(LINK_FEATURE):
+        raise ValueError("Reload the chatcode bridge extension in chrome://extensions to link chats.")
+    try:
+        result = bridge.request("chat.tabs", {"origins": _link_origins(session)}, timeout=20)
+    except BridgeError as exc:
+        raise ValueError(f"Could not list the chats open in Chrome: {exc}") from None
+    mine = ctx.session_tag
+    others = {other.tag: other for other in _other_terminals(session)}
+    listed = []
+    for tab in (result.get("tabs") if isinstance(result, dict) else None) or []:
+        if not isinstance(tab, dict) or type(tab.get("id")) is not int:
+            continue
+        target = chat_targets.target_for_page(str(tab.get("url") or ""), ap.target)
+        if target is None:
+            continue
+        owner = tab.get("owner") if isinstance(tab.get("owner"), dict) else None
+        here = tab["id"] == ap.tab_id or (owner is not None and bool(mine) and owner.get("session") == mine)
+        tag = tab.get("session_tag") if isinstance(tab.get("session_tag"), str) and tab.get("session_tag") else None
+        running = others.get(tag) if tag else None
+        listed.append({
+            "id": tab["id"], "title": str(tab.get("title") or ""), "url": str(tab.get("url") or ""),
+            "site": target.name, "here": here,
+            "owner": None if here or owner is None else {key: str(owner.get(key) or "") for key in ("session", "folder", "color")},
+            "tag": tag,
+            "tag_state": (None if tag is None else "mine" if tag == mine or tag in session.accepted_tags
+                          else "running" if running is not None else "old"),
+            "tag_owner": {"folder": running.folder, "color": running.color} if running is not None else None,
+        })
+    # This terminal's chat first, then chats no terminal uses, then the other terminals' chats.
+    listed.sort(key=lambda tab: (not tab["here"], tab["owner"] is not None))
+    return listed
+
+
+def _adopt_chat(session: RelaySession, tab: dict[str, Any], chat_path: str | None, how: str) -> bool:
+    """Make the conversation in ``tab`` this terminal's chat, switching to its site if needed. Its startup prompt
+    comes with the user's next message."""
+    ap, ctx, chat_log = session.autopilot, session.runner.ctx, session.chat_log
+    url = str(tab.get("url") or "")
+    target = chat_targets.target_for_page(url, ap.target)
+    if target is None:
+        chat_log.add("notice", f"chatcode cannot type into {url or 'that tab'}: pick that site as another website "
+                               "in the chat picker first.", alert=True)
+        return False
+    if target != ap.target:
+        ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
+        if ctx.bridge is not None:
+            ctx.bridge.set_chat_provider(target.provider)
+        if session.target_file is not None:
+            chat_targets.save(session.target_file, target)
+    ap.link(tab, chat_path)
+    session.relink = True
+    title = str(tab.get("title") or "").strip() or target.name
+    console.print(f"[cyan]Linked the {escape(target.name)} chat \u201c{escape(title)}\u201d to this terminal[/cyan] "
+                  f"[dim]({escape(how)}). Your next message also tells it how to reach this PC.[/dim]")
+    chat_log.add("notice", f"Linked the {target.name} chat \u201c{title}\u201d to this terminal. Your next message "
+                           "also tells it how to reach this PC.", linked=True)
+    return True
+
+
+def _link_chat(session: RelaySession, tab_id: int) -> None:
+    """Link the chat the user picked in the web UI: the extension gives its tab this terminal's color."""
+    bridge = session.runner.ctx.bridge
+    try:
+        if bridge is None or not bridge.supports(LINK_FEATURE):
+            raise BridgeError("Reload the chatcode bridge extension in chrome://extensions to link chats.")
+        result = bridge.request("chat.link", {"tab_id": tab_id, "origins": _link_origins(session)}, timeout=20)
+    except BridgeError as exc:
+        console.print(f"[yellow]Could not link that chat: {escape(str(exc))}[/yellow]")
+        session.chat_log.add("notice", f"Could not link that chat: {exc}", alert=True)
+        return
+    tab = result.get("tab") if isinstance(result, dict) and isinstance(result.get("tab"), dict) else {}
+    _adopt_chat(session, tab, str(result.get("chat_path") or ""), "picked in the web UI")
+
+
+def _link_from_reply(session: RelaySession, data: dict[str, Any], why: str, *, notice: bool = True) -> None:
+    """Make the Gemini chat a reply came from this terminal's chat, with the extension's colors when it has them."""
+    ap, bridge = session.autopilot, session.runner.ctx.bridge
+    ap.note_reply(data)
+    if bridge is not None and bridge.supports(LINK_FEATURE) and ap.tab_id is not None:
+        try:
+            bridge.request("chat.link", {"tab_id": ap.tab_id, "origins": []}, timeout=20)
+        except BridgeError as exc:
+            console.print(f"[dim]The chat tab keeps its colors: {escape(str(exc))}[/dim]")
+    title = ap.tab_title.strip()
+    chat = f"the {ap.name} chat \u201c{title}\u201d" if title else f"the {ap.name} chat"
+    console.print(f"[cyan]Linked {escape(chat)} to this terminal[/cyan] [dim]({escape(why)}).[/dim]")
+    if notice:
+        session.chat_log.add("notice", f"Linked {chat} to this terminal: {why}.", linked=True)
+
+
+def _on_link_event(session: RelaySession, kind: str, data: dict[str, Any]) -> None:
+    """The user linked a chat to this terminal from the extension's popup, or linked this terminal's chat elsewhere.
+    Or the extension (re)connected: a reloaded extension knows nothing of this terminal's chat until it is claimed."""
+    ap = session.autopilot
+    tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
+    if kind == "connected":
+        bridge = session.runner.ctx.bridge
+        if ap.linked and bridge is not None and bridge.supports(LINK_FEATURE):
+            try:
+                bridge.request("chat.link", {"tab_id": ap.tab_id, "chat_path": ap.chat_path,
+                                             "origins": _link_origins(session)}, timeout=20)
+            except BridgeError:
+                pass  # the tab has gone or shows another chat: the next message finds the conversation again
+        return
+    if kind == "chat_linked":
+        _adopt_chat(session, tab, str(data.get("chat_path") or ""), "linked from the extension's popup")
+        return
+    if tab.get("id") is None or tab.get("id") != ap.tab_id:
+        return
+    name = ap.name
+    ap.unlink()
+    by = data.get("by") if isinstance(data.get("by"), dict) else {}
+    where = f" in {by['folder']}" if by.get("folder") else ""
+    message = f"Your {name} chat is now linked to the terminal{where}. Start a new chat, or link another one."
+    console.print(f"[yellow]{escape(message)}[/yellow]")
+    session.chat_log.add("notice", message, actions=["pick_chat"], alert=True)
 
 
 def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool = True) -> None:
@@ -829,6 +1073,7 @@ def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool
     session.chat_log.add("notice", f"Chat: {target.name}.")
     if start_chat:
         prompt = build_bootstrap_prompt(get_all_tools(), ctx)
+        session.relink = False
         via = _deliver(session, prompt, f"the bootstrap prompt (new {target.name} chat)", new_chat=True)
         session.chat_log.add("user", "", state=via, new_chat=True)
 
@@ -838,6 +1083,8 @@ def _deliver_web_messages(session: RelaySession) -> None:
     _announce_mode(session)
     if session.chat_log.take_finish():
         _use_answer_so_far(session)
+    if (tab_id := session.chat_log.take_link()) is not None:
+        _link_chat(session, tab_id)
     for action in session.chat_log.take_actions():
         _web_action(session, action)
     ctx = session.runner.ctx
@@ -853,9 +1100,10 @@ def _deliver_web_messages(session: RelaySession) -> None:
             console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
             if new_chat:
                 prompt = build_bootstrap_prompt(get_all_tools(), ctx, task=text or None)
+                session.relink = False
                 via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True)
             else:
-                via = _deliver(session, _format_followup_task(text, ctx), "your task")
+                via = _deliver(session, _task_message(session, text), "your task")
             session.chat_log.update(entry_id, state=via)
 
 
@@ -904,18 +1152,24 @@ WEB_ACTIONS = {
     "clipboard": "Run the tool calls on the clipboard",
     "resume": "Turn the browser autopilot on",
     "pause": "Turn the browser autopilot off",
+    "run_held": "Run the held tool calls here",
+    "retag": "Ask the chat to use this terminal's session tag",
+    "link_held": "Link the chat that sent the held tool calls, and run them",
 }
 
 
 def _web_actions(session: RelaySession) -> list[list[str]]:
     """The actions that make sense now, as [action, label], for the chat view's recovery menu."""
-    ap, last = session.autopilot, session.relay_state.last_outbound_text
+    ap, last, held = session.autopilot, session.relay_state.last_outbound_text, session.held_reply
     available = {
         "resend": bool(last) and ap.waiting() is None,
         "copy": bool(last),
         "clipboard": True,
         "resume": not ap.enabled and _can_switch_autopilot(session) is None,
         "pause": ap.enabled and _can_switch_autopilot(session) is None,
+        "run_held": held is not None and held.reason == "tag",
+        "retag": held is not None and held.reason == "tag",
+        "link_held": held is not None and held.reason == "unlinked",
     }
     return [[action, label] for action, label in WEB_ACTIONS.items() if available[action]]
 
@@ -959,6 +1213,28 @@ def _web_action(session: RelaySession, action: str) -> None:
         _handle_inbound_text(text, session, source="manual")
     elif action in ("resume", "pause"):
         chat_log.add("notice", _switch_autopilot(session, action == "resume"))
+    elif action in ("run_held", "retag", "link_held"):
+        _decide_held(session, action)
+
+
+def _decide_held(session: RelaySession, action: str) -> None:
+    """The user's answer to held tool calls: run them here, link the chat that sent them, or ask it to retag them."""
+    held, session.held_reply = session.held_reply, None
+    ctx, chat_log = session.runner.ctx, session.chat_log
+    if held is None:
+        chat_log.add("notice", "No tool calls are waiting.")
+        return
+    if action == "retag":
+        _deliver(session, format_session_change(ctx), "a request to use this terminal's session tag")
+        chat_log.add("notice", f"Asked the chat to tag its tool calls `{ctx.session_tag}` and send them again.")
+        return
+    if held.tag and held.tag != ctx.session_tag:
+        session.accepted_tags.add(held.tag)  # the user says this chat works for this terminal
+    if action == "link_held" and held.data is not None:
+        _link_from_reply(session, held.data, "you chose to run its tool calls here")
+    elif held.tag:
+        chat_log.add("notice", f"Running them here. Tool calls tagged `{held.tag}` run here from now on.")
+    _handle_inbound_text(held.text, session, source="manual")
 
 
 def _use_answer_so_far(session: RelaySession) -> None:
@@ -1112,7 +1388,8 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         else:
             console.print(f"[bold]Chrome bridge:[/bold] {bridge.url} [yellow]waiting for extension[/yellow]")
         if runner.ctx.session_tag:
-            console.print(f"[bold]Session:[/bold] {escape(runner.ctx.session_tag)}")
+            color = f" ({runner.ctx.session_color})" if runner.ctx.session_color else ""
+            console.print(f"[bold]Session:[/bold] {escape(runner.ctx.session_tag)}{color}")
         others = _other_terminals(session)
         if others:
             listed = ", ".join(_describe_terminal(other) for other in others)
@@ -1125,7 +1402,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         _flush_keyboard_buffer()
         task = input("Task / follow-up (blank to cancel): ").strip()
         if task:
-            via = _deliver(session, _format_followup_task(task, runner.ctx), "your task")
+            via = _deliver(session, _task_message(session, task), "your task")
             session.chat_log.add("user", task, state=via)
         return True
 
@@ -1133,6 +1410,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         _flush_keyboard_buffer()
         task = input("First task (Enter to skip): ").strip()
         prompt = build_bootstrap_prompt(get_all_tools(), runner.ctx, task=task or None)
+        session.relink = False
         via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True)
         session.chat_log.add("user", task, state=via, new_chat=True)
         return True
@@ -1333,7 +1611,8 @@ def run_interactive_relay(args: argparse.Namespace) -> int:
 
     registry = SessionRegistry(data_dir / "sessions")
     try:
-        ctx.session_tag = registry.register(start_cwd).tag
+        info = registry.register(start_cwd)
+        ctx.session_tag, ctx.session_color = info.tag, info.color or session_color(info.tag)
         ctx.bridge = _start_bridge(args, ctx)
         if ctx.bridge is not None:
             registry.update(bridge_port=ctx.bridge.port)
@@ -1356,7 +1635,7 @@ def _start_bridge(args: argparse.Namespace, ctx: ExecutionContext) -> BrowserBri
     bridge = BrowserBridge(
         port=args.bridge_port if fixed else DEFAULT_BRIDGE_PORT, allowed_origins=origins,
         chat_provider=chat_targets.load(_target_file()).provider, port_count=1 if fixed else BRIDGE_PORT_COUNT,
-        folder=ctx.cwd.as_posix(), session=ctx.session_tag or "",
+        folder=ctx.cwd.as_posix(), session=ctx.session_tag or "", color=ctx.session_color or "",
     )
     try:
         bridge.start()
@@ -1443,13 +1722,18 @@ def _run_relay_session(
                 return 0
 
         if not args.no_clipboard_init:
-            bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
             _wait_for_autopilot(session)
-            via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True)
-            if web_entry is None:
-                session.chat_log.add("user", initial_task or "", state=via, new_chat=True)
+            # A chat linked in the web UI before the first task carries on there; otherwise a new chat starts.
+            new_chat = not (session.relink and autopilot.linked)
+            if new_chat:
+                bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
+                via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True)
             else:
-                session.chat_log.update(web_entry, state=via, new_chat=True)
+                via = _deliver(session, _task_message(session, initial_task or ""), "your task (linked chat)")
+            if web_entry is not None:
+                session.chat_log.update(web_entry, state=via, new_chat=new_chat)
+            elif new_chat or initial_task:
+                session.chat_log.add("user", initial_task or "", state=via, new_chat=new_chat)
             if via == "browser":
                 console.print("Tool calls and approval requests appear here.")
             elif via == "clipboard":
@@ -1483,6 +1767,12 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
     sys.stdout.flush()
     # kbhit() leaves the key in the console buffer, so input() still gets it, with the console's own line editing.
     while not msvcrt.kbhit():
+        if (tab_id := session.chat_log.take_link()) is not None:
+            console.print()
+            _link_chat(session, tab_id)  # the first task goes to that chat
+            sys.stdout.write("> ")
+            sys.stdout.flush()
+            continue
         if (target := session.chat_log.take_switch()) is not None:
             console.print()
             _apply_target(session, target, start_chat=False)  # the bootstrap goes there once the task is in
@@ -1507,12 +1797,15 @@ def _relay_commands(session: RelaySession) -> int:
 
     on_chat_progress = session.autopilot.note_progress
 
+    def on_link(kind: str, data: dict[str, Any]) -> None:
+        _on_link_event(session, kind, data)
+
     _print_shortcuts(auto_watch)
     if auto_watch:
         console.print(r"[dim]Listening to Windows clipboard changes (Ctrl+C or \[q] to quit)...[/dim]")
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
                 new_text = session.relay_state.poll_new_text()
                 if new_text is not None:
@@ -1531,7 +1824,7 @@ def _relay_commands(session: RelaySession) -> int:
     else:
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
                 _deliver_web_messages(session)
                 cmd = input("relay [p/m/t/b/r/i/e/g/a/c/s/w/h/q]> ").strip().lower()
                 if not cmd:

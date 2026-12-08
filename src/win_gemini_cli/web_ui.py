@@ -19,7 +19,7 @@ ASSETS = Path(__file__).with_name("ui_assets")
 STATIC_FILES = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icons.svg": "icons.svg"}
 ACTION_BYTES = 64 * 1024
 CHAT_ROUTES = ("/api/chat", "/api/chat/approval", "/api/chat/mode", "/api/chat/target", "/api/chat/finish",
-               "/api/chat/action")
+               "/api/chat/action", "/api/chat/tabs", "/api/chat/link")
 GIT_ERRORS = (ValueError, OSError, subprocess.SubprocessError)
 
 
@@ -68,7 +68,7 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -119,10 +119,18 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
             if path == "/api/chat/action":
                 chat.request_action(data.get("action"))
                 return self.respond(200, {"ok": True})
+            if path == "/api/chat/link":
+                chat.link_chat(data.get("tab_id"))
+                return self.respond(200, {"ok": True})
             text, new_chat = data.get("text", ""), data.get("new_chat", False)
             if not isinstance(text, str) or not isinstance(new_chat, bool):
                 raise ValueError("Expected a chat message.")
             return self.respond(200, {"id": chat.submit(text, new_chat=new_chat)})
+        if path == "/api/chat/tabs":
+            # The chats open in Chrome, from the extension: this can take a few seconds.
+            if chat is None:
+                return self.respond(409, {"error": "Chat needs a relay session. Run chatcode and press W."})
+            return self.respond(200, {"tabs": chat.chat_tabs()})
         if path != "/api/chat":
             return self.respond(404, {"error": "Unknown route."})
         if chat is None:

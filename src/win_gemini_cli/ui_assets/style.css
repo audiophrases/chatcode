@@ -209,6 +209,50 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .waiting-dot.paused { background: #e2a73a; animation: none }
 .recover-pick select { max-width: 120px }
 .notice-actions { display: flex; gap: 8px; justify-content: center; margin-top: 7px }
+/* This terminal's color (--session) and its chat: the same color on both ends when they are linked, red when the
+   chat sent something meant for another terminal, grey when there is no chat. */
+.topbar { box-shadow: inset 0 3px var(--session, transparent) }
+.session .lamp { background: var(--session, #71d5ae) }
+.session code { font: .78rem var(--mono); color: #e5eaf5 }
+.chat-pair { display: flex; align-items: center; gap: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); background: #fafbfd; font-size: .8rem; min-width: 0 }
+.pair-end { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; border: 2px solid var(--session, #9aa6b8); background: white; min-width: 0; max-width: 42%; flex-shrink: 1 }
+.pair-end > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pair-end code { font: .72rem var(--mono); color: var(--muted); margin-left: 6px }
+.pair-terminal { background: var(--session, #9aa6b8); border-color: var(--session, #9aa6b8); color: white }
+.pair-terminal code { color: #ffffffcc }
+.pair-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none }
+.pair-terminal .pair-dot { background: white }
+.pair-chat .pair-dot { background: var(--session, #9aa6b8) }
+.pair-sub { color: var(--muted); margin-left: 6px }
+.pair-wire { flex: 0 0 34px; height: 3px; background: var(--session, #9aa6b8); position: relative; display: grid; place-items: center }
+.pair-break { display: none; position: absolute; background: #d23f3f; color: white; border-radius: 50%; width: 17px; height: 17px; line-height: 16px; text-align: center; font-weight: 700; font-size: .8rem }
+.chat-pair button { margin-left: auto; flex-shrink: 0 }
+.chat-pair.none .pair-wire, .chat-pair.clipboard .pair-wire { background: repeating-linear-gradient(90deg, #a7b1c2 0 5px, transparent 5px 9px) }
+.chat-pair.none .pair-chat, .chat-pair.clipboard .pair-chat { border-style: dashed; border-color: #a7b1c2; color: var(--muted) }
+.chat-pair.none .pair-chat .pair-dot, .chat-pair.clipboard .pair-chat .pair-dot { background: #c3cad6 }
+.chat-pair.held .pair-wire { background: #d23f3f }
+.chat-pair.held .pair-break { display: block }
+.chat-pair.held .pair-chat { border-color: #d23f3f; background: #fff0ef; color: #913e3c }
+.chat-pair.held .pair-chat .pair-dot { background: #d23f3f }
+.msg.notice.alert { color: #913e3c; background: #fff0ef; border: 1px solid #efc9c4; border-radius: 9px; padding: 8px 12px; font-weight: 600 }
+.msg.notice.linked { color: #20283a; border: 2px solid var(--session, #9aa6b8); border-radius: 9px; padding: 6px 12px }
+dialog.wide { width: min(640px,94vw) }
+.link-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: var(--session, #9aa6b8); vertical-align: -1px }
+.link-list { display: grid; gap: 8px; max-height: 52vh; overflow: auto; margin-bottom: 12px }
+.link-row { display: flex; gap: 12px; align-items: center; border: 1px solid var(--line); border-left: 6px solid var(--c, #c3cad6); border-radius: 9px; padding: 9px 12px; min-width: 0 }
+.link-row.here { border-color: var(--c); background: #fafbfd }
+.link-main { display: grid; gap: 2px; min-width: 0; flex: 1 }
+.link-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .88rem }
+.link-url { font: .72rem var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.link-state { font-size: .78rem; color: var(--muted) }
+.link-state.ok { color: #20683f }
+.link-state.warn { color: #8a5a00 }
+.link-state.busy { color: var(--c) }
+.link-state .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot, currentColor); margin-right: 5px; vertical-align: 0 }
+.link-row button { flex-shrink: 0 }
+.link-here { color: var(--c); font-weight: 650; font-size: .82rem; flex-shrink: 0 }
+.link-empty { color: var(--muted); font-size: .88rem; padding: 12px 0 }
+.link-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: .78rem; color: var(--muted) }
 .notice-actions[hidden], .notice-actions button[hidden] { display: none }
 .chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 12px 14px; background: white }
 .chat-compose textarea { min-height: 44px; max-height: 200px }

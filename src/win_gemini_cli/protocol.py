@@ -26,10 +26,15 @@ USER_TASK_HEADER = f"[USER TASK | {PROTOCOL_VERSION}]"
 TOOL_RESULT_HEADER = f"[WINDOWS TOOL RESULT | {PROTOCOL_VERSION}]"
 PARSE_ERROR_HEADER = f"[RELAY PARSE ERROR | {PROTOCOL_VERSION}]"
 BROWSER_ELEMENT_HEADER = f"[BROWSER ELEMENT | {PROTOCOL_VERSION}]"
+# The startup prompt for a conversation the user linked to chatcode, sent with their next message, and the note that
+# asks a chat set up for another session to use this terminal's tag.
+RECONNECT_HEADER = f"[CHATCODE RECONNECT | {PROTOCOL_VERSION}]"
+SESSION_CHANGE_HEADER = f"[SESSION CHANGE | {PROTOCOL_VERSION}]"
 # Any message chatcode sends, under either name.
 _RELAY_PROMPT_RE = re.compile(
     r"(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP"
-    r"|\[(?:WINDOWS TOOL RESULT|RELAY PARSE ERROR|BROWSER ELEMENT) \| (?:chatcode|win-gemini)-relay/v1\]"
+    r"|\[(?:WINDOWS TOOL RESULT|RELAY PARSE ERROR|BROWSER ELEMENT|CHATCODE RECONNECT|SESSION CHANGE)"
+    r" \| (?:chatcode|win-gemini)-relay/v1\]"
 )
 # One of those messages itself, as chatcode copies it: its header comes first.
 _OWN_MESSAGE_RE = re.compile(r"\s*(?:#\s*)?(?:" + _RELAY_PROMPT_RE.pattern + ")")
@@ -505,11 +510,14 @@ def build_bootstrap_prompt(
     tools: list[ToolSpec],
     ctx: ExecutionContext,
     task: str | None = None,
+    *,
+    relink: bool = False,
 ) -> str:
     """Build the relay instructions, the short tool list, and the optional first task.
 
     It stays short: the chatbot already knows PowerShell, so it needs the format, a few rules and the tools that do
-    what a shell cannot do well (PROMPT_TOOLS).
+    what a shell cannot do well (PROMPT_TOOLS). ``relink`` words it for a conversation that is already under way,
+    which the user linked to this terminal: what it says overrides what earlier messages said about chatcode.
     """
     task = (task or "").strip()
     task_section = f"## Task\n{task}" if task else "Ask the user what they would like to do."
@@ -522,8 +530,11 @@ def build_bootstrap_prompt(
         f'- Keep `"session": "{ctx.session_tag}"` in every block: it tells this PC\'s terminal that the calls are for it.\n'
         if ctx.session_tag else ""
     )
-    return f"""{BOOTSTRAP_HEADER}
-This chat can use a Windows PC through chatcode, in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell}).{overview and chr(10) + overview}
+    where = f"in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell})"
+    opening = (f"{RECONNECT_HEADER}\nThis conversation is now linked to chatcode: from here on it can use a Windows PC "
+               f"{where}. Where earlier messages say otherwise, such as another session tag, follow these instructions."
+               if relink else f"{BOOTSTRAP_HEADER}\nThis chat can use a Windows PC through chatcode, {where}.")
+    return f"""{opening}{overview and chr(10) + overview}
 
 To use it, reply with a JSON block like this one, then stop. The results come back in the next message.
 {_tool_call_example(ctx.session_tag)}
@@ -582,6 +593,17 @@ def format_tool_results(
 
     joined = "\n\n".join(sections)
     return _truncate(joined, MAX_TOTAL_RESULT_CHARS)
+
+
+def format_session_change(ctx: ExecutionContext) -> str:
+    """Ask a chat that tags its tool calls for another session to use this terminal's tag from now on."""
+    return (
+        f"{SESSION_CHANGE_HEADER}\n"
+        f"This conversation now works with the chatcode terminal in the folder `{ctx.cwd.as_posix()}`. Put "
+        f'`"session": "{ctx.session_tag}"` in every tool-call block from here on, and send your last tool calls '
+        "again with it.\n"
+        f"{_tool_call_example(ctx.session_tag)}"
+    )
 
 
 def format_parse_error(error: str, session: str | None = None) -> str:

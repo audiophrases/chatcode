@@ -69,6 +69,18 @@ p { margin: 0; }
 .terminal-name { font-weight: 600; overflow-wrap: anywhere; }
 .terminal-port { font-weight: 400; color: var(--muted); font-size: 11px; }
 .terminal-meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+/* Each connected terminal in its color: its chat tab in Chrome has the same color. */
+.terminals li[data-state="connected"][style] { border-left: 4px solid var(--terminal); }
+.terminals li[data-state="connected"][style] .dot { background: var(--terminal); }
+
+.here { margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; }
+.here[data-linked="true"] { border: 2px solid var(--terminal); }
+.here h2 { margin: 0 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.here-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.here-state { color: var(--muted); font-size: 12px; margin: 2px 0 8px; }
+.here-state strong { color: var(--terminal); }
+.here-links { display: grid; gap: 6px; }
+.here-links button { justify-content: flex-start; border-left: 6px solid var(--terminal); }
 .port-last { font-size: 12px; color: var(--muted); }
 
 button {

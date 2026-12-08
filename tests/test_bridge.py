@@ -261,7 +261,7 @@ def test_welcome_names_the_terminal_and_folder_changes_are_sent():
             ws.send(json.dumps({"type": "hello", "protocol": BRIDGE_PROTOCOL}))
             _wait_for_event(bridge, "connected")
             bridge.set_folder("D:/other")
-            assert json.loads(ws.recv(timeout=3)) == {"type": "info", "folder": "D:/other", "session": "repo-3f9a",
+            assert json.loads(ws.recv(timeout=3)) == {"type": "info", "folder": "D:/other", "session": "repo-3f9a", "color": "",
                                                       "chat_provider": "gemini"}
     finally:
         bridge.stop()

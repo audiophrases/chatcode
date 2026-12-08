@@ -1,10 +1,11 @@
-import { MSG, errorMessage } from './shared.js';
+import { COLORS, MSG, errorMessage } from './shared.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { connected: 'Connected to chatcode', connecting: 'Connecting…', disconnected: 'Not connected' };
 
 let status = null;
 let lastPicked = null;
+let here = null; // the chat site tab the popup was opened on, if any
 
 async function ask(type, extra = {}) {
   const reply = await chrome.runtime.sendMessage({ type, ...extra });
@@ -29,6 +30,7 @@ function folderName(folder) {
 function terminalItem(terminal) {
   const item = document.createElement('li');
   item.dataset.state = terminal.problem ? 'problem' : terminal.state;
+  if (terminal.state === 'connected' && COLORS[terminal.color]) item.style.setProperty('--terminal', COLORS[terminal.color]);
   const dot = document.createElement('span');
   dot.className = 'dot';
   dot.setAttribute('aria-hidden', 'true');
@@ -71,6 +73,59 @@ function renderStatus(next) {
   $('terminals').hidden = !terminals.length;
   if (next.last_port) $('port-last').textContent = `to ${next.last_port}`;
   renderPicked();
+  renderHere();
+}
+
+// The chat this popup was opened on: which terminal it works for, in that terminal's color, and buttons that link
+// it to another one.
+function renderHere() {
+  const section = $('here');
+  const connected = (status?.terminals || []).filter((terminal) => terminal.state === 'connected');
+  section.hidden = !here || !connected.length;
+  if (section.hidden) return;
+  const owner = connected.find((terminal) => terminal.port === here.owner_port);
+  section.dataset.linked = String(Boolean(owner));
+  section.style.setProperty('--terminal', COLORS[owner?.color] || 'currentColor');
+  $('here-title').textContent = here.title || here.url;
+  $('here-title').title = here.url;
+  const state = $('here-state');
+  if (owner) {
+    const name = document.createElement('strong');
+    name.textContent = `\u25cf ${folderName(owner.folder)}`;
+    state.replaceChildren('Linked to ', name, '. Its tab has the same color.');
+  } else {
+    state.textContent = 'Not linked to a terminal. Link it to carry on this conversation there:';
+  }
+  $('here-links').replaceChildren(...connected.filter((terminal) => terminal !== owner).map((terminal) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.style.setProperty('--terminal', COLORS[terminal.color] || 'currentColor');
+    button.textContent = `${owner ? 'Move it to' : 'Link to'} ${folderName(terminal.folder || `port ${terminal.port}`)}`;
+    button.title = `Session ${terminal.session}: its next message goes to this chat`;
+    button.addEventListener('click', () => linkHere(terminal.port, button));
+    return button;
+  }));
+}
+
+async function loadHere() {
+  try {
+    ({ chat: here = null } = await ask(MSG.activeChat));
+  } catch {
+    here = null;
+  }
+  renderHere();
+}
+
+async function linkHere(port, button) {
+  showError(null);
+  button.disabled = true;
+  try {
+    await ask(MSG.linkTab, { port });
+    await loadHere();
+  } catch (err) {
+    showError(err);
+    button.disabled = false;
+  }
 }
 
 function renderPicked() {
@@ -111,6 +166,7 @@ async function init() {
     showError(err);
   }
   await loadLastPicked();
+  await loadHere();
 }
 
 chrome.runtime.onMessage.addListener((msg) => {

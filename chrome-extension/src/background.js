@@ -4,7 +4,9 @@
 // chat site (src/web-chat.js), so the user does not copy and paste them.
 import {
   BRIDGE_PROTOCOL,
+  CHAT_SITES,
   CLOSE_BUSY,
+  COLORS,
   CLOSE_PROTOCOL_MISMATCH,
   DEFAULT_PORT,
   EXTENSION_HEADER,
@@ -42,7 +44,7 @@ function newLink(port) {
     state: 'disconnected', // 'disconnected' | 'connecting' | 'connected'
     detail: '',
     problem: false, // a refusal worth showing, unlike "nothing listens on this port"
-    server: null, // { name, version, provider, folder, session } from the terminal's welcome message
+    server: null, // { name, version, provider, folder, session, color } from the terminal's welcome message
     keepAlive: null,
     retryTimer: null,
     retryDelay: 1000,
@@ -196,18 +198,23 @@ function onSocketMessage(link, socket, raw) {
       provider: msg.chat_provider ?? 'gemini',
       folder: String(msg.folder ?? ''),
       session: String(msg.session ?? ''),
+      color: COLORS[msg.color] ? msg.color : '',
     };
     link.retryDelay = 1000;
     setLinkState(link, 'connected', `Connected to ${msg.server} ${msg.version} on port ${link.port}.`);
     flushHeldReplies(link);
   } else if (msg?.type === 'info' && link.server) {
     // The terminal changed folder ([c]), or the chat picked in its web UI; its session tag stays.
-    const provider = msg.chat_provider ?? link.server.provider;
-    if (provider !== link.server.provider) {
-      link.chat = null; // its next message starts a chat on the new site
+    const before = link.server;
+    const provider = msg.chat_provider ?? before.provider;
+    const color = COLORS[msg.color] ? msg.color : before.color;
+    link.server = { ...before, folder: String(msg.folder ?? before.folder), provider, color };
+    if (provider !== before.provider) {
       link.pendingChat = null;
+      // Its next message starts a chat on the new site, unless the chat it just linked is on that site already.
+      if (link.chat && Boolean(link.chat.web) !== (provider === 'web')) setLinkChat(link, null);
     }
-    link.server = { ...link.server, folder: String(msg.folder ?? link.server.folder), provider };
+    if (link.chat && (color !== before.color || link.server.folder !== before.folder)) paintTab(link.chat.tabId);
     refreshStatus();
   } else if (msg?.type === 'request') {
     handleRequest(link, msg);
@@ -240,9 +247,11 @@ function onSocketClose(link, socket, event) {
 }
 
 function forgetSocket(link) {
+  const chatTab = link.chat?.tabId;
   link.socket = null;
   link.server = null;
   link.chat = null;
+  if (chatTab !== undefined) paintTab(chatTab); // the terminal has gone: its chat is nobody's now
   link.pendingChat = null;
   link.held = [];
   clearInterval(link.keepAlive);
@@ -304,7 +313,9 @@ function statusSnapshot() {
         server: link.server ? `${link.server.name} ${link.server.version}` : '',
         folder: link.server?.folder || '',
         session: link.server?.session || '',
+        color: link.server?.color || '',
         chat: link.chat?.title || '',
+        chat_tab: link.chat?.tabId ?? null,
       })),
     picking: Boolean(pick),
     version: EXT_VERSION,
@@ -358,6 +369,8 @@ const METHODS = {
   'neon.send': (params, link) => neonSend(params, link),
   'chat.send': (params, link) => webChatSend(params, link),
   'chat.finish': (params, link) => webChatFinish(params, link),
+  'chat.tabs': (params, link) => listChatTabs(params, link),
+  'chat.link': (params, link) => linkChat(params, link),
   'neon.status': (params, link) => neonStatus(link),
 };
 
@@ -587,7 +600,7 @@ async function webChatSend(params, link) {
     if (!injection?.result || injection.result.error) throw new Error(injection?.result?.error || `${site} returned no result. Try again.`);
     delivery.documentId = injection.documentId;
     const current = await chrome.tabs.get(tab.id);
-    link.chat = { tabId: tab.id, path: injection.result.chat_path, title: current.title || site, web: true };
+    setLinkChat(link, { tabId: tab.id, path: injection.result.chat_path, title: current.title || site, web: true });
     refreshStatus();
     return { ...injection.result, tab: tabSummary(current) };
   } catch (error) {
@@ -784,7 +797,7 @@ async function neonSend(params, link) {
   let path = String(result?.chat_path || chatPath(current.url));
   if (isNewChatPath(path) && sameChat(path, chatPath(current.url))) path = chatPath(current.url);
   // This chat is now the terminal's: other terminals' messages go elsewhere, and the popup names it.
-  link.chat = { tabId: tab.id, path, title: current.title || '' };
+  setLinkChat(link, { tabId: tab.id, path, title: current.title || '' });
   refreshStatus();
   return { tab: tabSummary(current), ...result, chat_path: path };
 }
@@ -823,6 +836,10 @@ function forwardReply(tab, reply) {
     if (link.chat?.tabId === tab.id && data.chat_path && sameChat(link.chat.path, data.chat_path)) {
       link.chat.path = data.chat_path;
     }
+  }
+  // The terminal whose chat this is: the others leave its replies alone.
+  data.owner_session = chatOwner(tab, null)?.server?.session || '';
+  for (const link of links.values()) {
     if (link.state === 'connected') {
       if (link.server?.provider === 'gemini') send(link, { type: 'event', event: 'neon_reply', data });
     } else if (link.socket || link.opening) {
@@ -846,6 +863,180 @@ async function injectNeonIntoOpenTabs() {
   for (const tab of await geminiTabs()) {
     chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [NEON_FILE] }).catch(() => {});
   }
+}
+
+// ---------------------------------------------------------------------------- linked chats, in the terminal's color
+
+// Each terminal has a color (src/win_gemini_cli/sessions.py). Its chat tab joins a tab group of that color, named
+// after the terminal's folder, and the chat page gets a stripe of that color across its top, so the user can see
+// which chat works for which terminal. A chat no terminal uses has neither.
+const GROUP_PREFIX = 'chatcode \u00b7 ';
+const MARK_ID = 'chatcode-link-mark';
+
+function folderName(folder) {
+  return String(folder || '').split(/[\\/]/).filter(Boolean).at(-1) || 'chatcode';
+}
+
+// The connected terminal whose chat `tabId` shows, if any.
+function tabOwner(tabId) {
+  return [...links.values()].find((link) => link.state === 'connected' && link.server && link.chat?.tabId === tabId) || null;
+}
+
+// Make `chat` the terminal's chat, in its color. A terminal whose chat that tab was hears that it no longer is.
+function setLinkChat(link, chat) {
+  const before = link.chat?.tabId;
+  if (chat) {
+    for (const other of links.values()) {
+      if (other === link || other.chat?.tabId !== chat.tabId) continue;
+      other.chat = null;
+      send(other, { type: 'event', event: 'chat_unlinked', data: { tab: { id: chat.tabId }, reason: 'taken',
+        by: { session: link.server?.session || '', folder: link.server?.folder || '', color: link.server?.color || '' } } });
+    }
+  }
+  link.chat = chat;
+  if (before !== undefined && before !== chat?.tabId) paintTab(before);
+  if (chat) paintTab(chat.tabId);
+  refreshStatus();
+}
+
+// Runs in the chat page (isolated world): a stripe in the terminal's color across the top, naming it, or none.
+// It takes no clicks, and the page's own styles cannot reach it.
+function markChatPage(id, mark) {
+  document.getElementById(id)?.remove();
+  if (!mark) return true;
+  const host = document.createElement('div');
+  host.id = id;
+  host.style.cssText = 'all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 2147483647; pointer-events: none';
+  const root = host.attachShadow({ mode: 'closed' });
+  const bar = document.createElement('div');
+  bar.style.cssText = `position: fixed; top: 0; left: 0; right: 0; height: 3px; background: ${mark.color}; pointer-events: none`;
+  const name = document.createElement('div');
+  name.style.cssText = `position: fixed; top: 3px; left: 50%; transform: translateX(-50%); background: ${mark.color}; ` +
+    'color: #fff; font: 600 11px/1.7 system-ui, sans-serif; padding: 0 10px 1px; border-radius: 0 0 7px 7px; ' +
+    'white-space: nowrap; pointer-events: none; box-shadow: 0 1px 3px rgba(0,0,0,.25); opacity: .95';
+  name.textContent = `\u25cf ${mark.label}`;
+  root.append(bar, name);
+  document.documentElement.append(host);
+  return true;
+}
+
+// Show `tabId` in the color of the terminal whose chat it is, or take the colors away if it is nobody's.
+async function paintTab(tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return; // closed
+  }
+  const owner = tabOwner(tabId);
+  const color = owner && COLORS[owner.server.color] ? owner.server.color : '';
+  const name = owner ? folderName(owner.server.folder) : '';
+  try {
+    const group = tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId) : null;
+    const ours = Boolean(group?.title?.startsWith(GROUP_PREFIX));
+    if (color && !group) {
+      const groupId = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId: tab.windowId } });
+      await chrome.tabGroups.update(groupId, { color, title: GROUP_PREFIX + name });
+    } else if (color && ours) {
+      await chrome.tabGroups.update(group.id, { color, title: GROUP_PREFIX + name });
+    } else if (!color && ours) {
+      await chrome.tabs.ungroup(tabId);
+    }
+    // A group the user made is left as it is: the stripe on the page still shows the color.
+  } catch (err) {
+    console.warn('chatcode bridge: cannot color the chat tab', errorMessage(err));
+  }
+  if (!isScriptableUrl(tab.url || '') || tab.discarded) return;
+  const mark = color ? { color: COLORS[color], label: `chatcode \u00b7 ${name}` } : null;
+  await chrome.scripting.executeScript({ target: { tabId }, func: markChatPage, args: [MARK_ID, mark] }).catch(() => {});
+}
+
+// After the extension was reloaded or Chrome restarted, no terminal has a chat yet: take away the colors left on
+// tabs. Each terminal claims its chat again once it connects.
+async function clearStaleMarks() {
+  try {
+    for (const group of await chrome.tabGroups.query({})) {
+      if (!group.title?.startsWith(GROUP_PREFIX)) continue;
+      for (const tab of await chrome.tabs.query({ groupId: group.id })) {
+        if (!tabOwner(tab.id)) paintTab(tab.id);
+      }
+    }
+  } catch (err) {
+    console.warn('chatcode bridge: cannot clear old chat colors', errorMessage(err));
+  }
+}
+
+// The chat sites the extension knows, and the other websites terminals picked (`extra`), as origins.
+function chatOrigins(extra) {
+  return new Set([...Object.values(CHAT_SITES), ...(Array.isArray(extra) ? extra : []).map(originOf)].filter(Boolean));
+}
+
+// Runs in a chat page: the session tag chatcode's messages there carry last, or null. It says which terminal (or
+// which folder, in an earlier run) the conversation was set up for.
+function readSessionTag() {
+  const text = document.body?.innerText || '';
+  let last = null;
+  for (const match of text.matchAll(/"session"\s*:\s*"([A-Za-z0-9][\w.-]{0,63})"|\|\s*session:\s*([A-Za-z0-9][\w.-]{0,63})/g)) {
+    last = match[1] || match[2];
+  }
+  return last;
+}
+
+// chat.tabs: the tabs open on a chat site, whose terminal each one is, and the session tag its page shows.
+async function listChatTabs(params) {
+  const origins = chatOrigins(params.origins);
+  const found = (await chrome.tabs.query({})).filter((tab) => origins.has(originOf(tab.url || '')) &&
+    (!Number.isInteger(params.tab_id) || tab.id === params.tab_id));
+  return {
+    tabs: await Promise.all(found.map(async (tab) => {
+      const owner = tabOwner(tab.id);
+      let tag = null;
+      if (!tab.discarded && tab.status !== 'unloaded') {
+        try {
+          const [injection] = await withTimeout(
+            chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readSessionTag }), 3000, 'no answer');
+          tag = typeof injection?.result === 'string' ? injection.result : null;
+        } catch {
+          tag = null; // a frozen or unloaded page: its tag is unknown
+        }
+      }
+      return {
+        ...tabSummary(tab), active: tab.active,
+        owner: owner ? { session: owner.server.session, folder: owner.server.folder, color: owner.server.color, port: owner.port } : null,
+        session_tag: tag,
+      };
+    })),
+  };
+}
+
+// chat.link: make the conversation in a tab the terminal's chat, as if the terminal had opened it. With chat_path,
+// only while the tab still shows that conversation (a terminal claiming its chat again after reconnecting).
+async function linkChat(params, link) {
+  const tab = await chrome.tabs.get(Number(params.tab_id)).catch(() => null);
+  if (!tab) throw new Error('That chat tab has been closed.');
+  const url = tab.url || '';
+  if (!chatOrigins(params.origins).has(originOf(url))) {
+    throw new Error(`chatcode cannot type into ${originOf(url) || 'that page'}.`);
+  }
+  const web = !isGeminiUrl(url);
+  // The conversation's address: its path on Gemini, its whole address elsewhere (see webChatTab).
+  const path = web ? url : chatPath(url);
+  if (params.chat_path && !(web ? withoutHash(path) === withoutHash(params.chat_path) : sameChat(params.chat_path, path))) {
+    throw new Error('That tab shows another conversation now.');
+  }
+  if (tab.autoDiscardable !== false) await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});
+  if (web) await keepPageGoing(originOf(url), tab.id);
+  setLinkChat(link, { tabId: tab.id, path, title: tab.title || '', ...(web ? { web: true } : {}) });
+  return { tab: tabSummary(tab), chat_path: path };
+}
+
+// The tab the user looks at, when it shows a chat site the extension knows.
+async function activeChatTab() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const origin = originOf(tab?.url || '');
+  const site = Object.keys(CHAT_SITES).find((key) => CHAT_SITES[key] === origin);
+  if (!tab || !site) return null;
+  return { ...tabSummary(tab), site, owner_port: tabOwner(tab.id)?.port ?? null };
 }
 
 // ---------------------------------------------------------------------------- element picker
@@ -981,6 +1172,8 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (pick && pick.tabId === tabId && info.status === 'complete') armPicker(tab);
+  // A page that loaded again has lost its stripe: a terminal's chat gets it back.
+  if (info.status === 'complete' && tabOwner(tabId)) paintTab(tabId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -1021,6 +1214,18 @@ const POPUP_HANDLERS = {
   },
   [MSG.setPort]: async (msg) => {
     await setPort(msg.port);
+    return {};
+  },
+  // The chat site tab the popup was opened on, and the terminal whose chat it is.
+  [MSG.activeChat]: async () => ({ chat: await activeChatTab() }),
+  [MSG.linkTab]: async (msg) => {
+    const link = links.get(Number(msg.port));
+    if (!link || link.state !== 'connected') throw new Error('That terminal is no longer connected.');
+    if (!link.server?.color) throw new Error('Update chatcode in that terminal to link chats from here.');
+    const tab = await activeChatTab();
+    if (!tab) throw new Error('This tab does not show a chat site chatcode knows.');
+    const result = await linkChat({ tab_id: tab.id }, link);
+    send(link, { type: 'event', event: 'chat_linked', data: result });
     return {};
   },
 };
@@ -1112,8 +1317,12 @@ async function ensureReconnectAlarm() {
 chrome.runtime.onInstalled.addListener(() => {
   ensureReconnectAlarm();
   injectNeonIntoOpenTabs();
+  clearStaleMarks();
 });
-chrome.runtime.onStartup.addListener(ensureReconnectAlarm);
+chrome.runtime.onStartup.addListener(() => {
+  ensureReconnectAlarm();
+  clearStaleMarks();
+});
 
 // Handy from the service worker console, and used by the end-to-end test.
 globalThis.winGeminiBridge = { connect: connectAll, status: statusSnapshot, pick: beginUserPick };

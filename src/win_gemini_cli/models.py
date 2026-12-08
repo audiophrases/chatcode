@@ -40,6 +40,8 @@ class ExecutionContext:
     bridge: BrowserBridge | None = None  # Chrome extension link; None when --no-bridge
     # Names this terminal in the chat's tool-call JSON, so other terminals on the same computer skip it.
     session_tag: str | None = None
+    # This terminal's color (sessions.COLORS), on its web UI and its chat's tab in Chrome.
+    session_color: str | None = None
 
 
 @dataclass(slots=True)

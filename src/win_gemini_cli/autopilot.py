@@ -155,9 +155,13 @@ class ChatAutopilot:
         if self.provider == "web":
             return self.accepts_reply(data)  # it answered this terminal's own delivery
         tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
-        if self.tab_id is None or tab.get("id") != self.tab_id:
+        path = str(data.get("chat_path") or "")
+        if self.tab_id is None:
             return False
-        return same_chat(self.chat_path, str(data.get("chat_path") or ""))
+        if tab.get("id") != self.tab_id:
+            # The same conversation, opened in another tab. A blank new chat (/app) names no conversation.
+            return bool(self.chat_path) and path == self.chat_path and not _NEW_CHAT_PATH.match(path)
+        return same_chat(self.chat_path, path)
 
     def send(
         self,
@@ -233,6 +237,24 @@ class ChatAutopilot:
                 self.pending_delivery = params["delivery_id"]
                 self.sent_at = time.monotonic()
         return receipt
+
+    @property
+    def linked(self) -> bool:
+        """Whether this terminal has a chat tab: one it typed into, or one the user linked to it."""
+        return self.tab_id is not None
+
+    def link(self, tab: dict[str, Any], chat_path: str | None) -> None:
+        """Type into the conversation in ``tab`` from now on: an open chat the user linked to this terminal."""
+        self.pending_delivery = None
+        self.auto_turns = 0
+        self.tab_id = tab.get("id") if isinstance(tab.get("id"), int) else None
+        self.tab_title = str(tab.get("title") or "")
+        self.chat_path = chat_path or None
+
+    def unlink(self) -> None:
+        """Forget the chat tab, closed or linked to another terminal: the next message needs a new chat."""
+        self.pending_delivery = None
+        self.tab_id, self.tab_title, self.chat_path = None, "", None
 
     def note_progress(self, data: dict[str, Any]) -> None:
         """Keep what the chat page reports while it waits for the answer to this terminal's message.

@@ -188,6 +188,7 @@ def test_chat_approval_and_mode_endpoints(repo: Path):
                                        headers={**headers, **extra})
 
                 assert answer(1, "yes").status_code == 409  # no relay session
+                assert client.get("/api/chat/tabs").status_code == 409
                 server.chat = log = ChatLog()
                 assert client.post("/api/chat/mode", json={"mode": "auto"}, headers=headers).status_code == 400
                 modes = []
@@ -224,6 +225,24 @@ def test_chat_approval_and_mode_endpoints(repo: Path):
                 assert act("del").status_code == 400 and act(3).status_code == 400
                 assert act("copy", Origin="https://other.test").status_code == 403
                 assert log.take_actions() == ["resend", "copy"] and log.take_actions() == []
+
+                # Linking a chat open in Chrome: listed by the relay, picked here, linked by the relay.
+                link = lambda tab_id, **extra: client.post("/api/chat/link", json={"tab_id": tab_id},
+                                                           headers={**headers, **extra})
+                assert client.get("/api/chat/tabs").status_code == 400  # this log cannot list chats
+                assert link(90).status_code == 400
+                listed = [{"id": 90, "title": "Old project chat"}]
+                log.list_chats = lambda: listed
+                assert client.get("/api/chat/tabs").json() == {"tabs": listed}
+                assert link("90").status_code == 400 and link(True).status_code == 400
+                assert link(90, Origin="https://other.test").status_code == 403
+                assert link(90).json() == {"ok": True} and log.take_link() == 90 and log.take_link() is None
+
+                def unreachable():
+                    raise ValueError("The chatcode bridge extension is not connected.")
+
+                log.list_chats = unreachable
+                assert client.get("/api/chat/tabs").json()["error"] == "The chatcode bridge extension is not connected."
 
                 card = log.ask(options=["yes", "no", "always"], web=True, tool="fs_write")
                 terminal_only = log.ask(options=["yes", "no"], web=False, tool="fs_write")

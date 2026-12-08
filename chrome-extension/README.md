@@ -14,7 +14,7 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 4. Reload any Gemini tab that was already open, so it gets the extension's Gemini scripts.
 5. Optional: to inspect `file://` pages, open the extension's **Details** and enable **Allow access to file URLs**.
 
-**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later, and 0.8 shows how their answers are coming along.
+**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later, and 0.8 shows how their answers are coming along. 0.9 colors each terminal's chat tab and links open chats to a terminal; it asks for one new permission, **tab groups**, which Chrome may ask you to allow when you reload it.
 
 ## Choose the destination
 
@@ -107,6 +107,14 @@ Each `chatcode` terminal listens on the first free port from 17337 to 17346, and
 - Replies from ChatGPT, Claude and other chat sites go only to the terminal whose message they answer.
 - `browser_pick` answers the terminal that asked. A pick from the popup or **Alt+Shift+P** goes to every terminal; press **[e]** in the one you want.
 
+### Colors and linked chats (0.9)
+
+- Each terminal's chat tab joins a tab group in that terminal's color, named `chatcode · <folder>`, and gets a thin stripe of the same color at the top of the page. The stripe sits in a closed shadow root, so it doesn't change the chat page. The popup lists the terminals with the same colors. A tab group you made yourself is left alone, and the stripe still shows the color.
+- When a terminal's chat moves to another tab, or the terminal exits, the old tab leaves the group and loses its stripe. Colors left over from an earlier run are cleared when Chrome starts or the extension is reloaded.
+- **This chat**, in the popup, shows whether the chat tab you're looking at belongs to a terminal. It has a button for each terminal: **Link to** or **Move it to**, followed by the terminal's folder. That terminal's web UI also lists every open chat under **Link a chat…**. The [CLI guide](../README.md#colors-and-linked-chats) covers both.
+- A tab is linked to one terminal at a time. Linking it to another terminal tells the first one, which says so in red.
+- Each Gemini reply names the terminal whose chat tab it came from (`owner_session`), so no other terminal runs its calls.
+
 ## Limitations
 
 - The autopilot drives Gemini's web page the way you would, so a redesign of gemini.google.com can break it until the selectors in `src/neon.js` are updated. When that happens, messages fall back to the clipboard, and **[s]** lists the Gemini tabs with what the extension could find in each.
@@ -123,12 +131,12 @@ Before each connection attempt, the extension sends a plain `GET /probe`, which 
 
 The protocol uses one JSON object per text frame. `src/win_gemini_cli/bridge.py` has the full description; in short:
 
-- **CLI → extension:** `welcome` (with the terminal's `folder`, `session` tag and `chat_provider`), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, (feature `neon`) `neon.send` and `neon.status`, (feature `web_chat`) `chat.send`, and (feature `chat_progress`) `chat.finish {delivery_id}`, which has the chat page send the answer it shows now, finished or not. `info {folder, session, chat_provider}` reports a folder change or a chat picked in the web UI. An older extension ignores these fields and `info`.
-- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, `event chat_reply {tab, chat_path, delivery_id, text, code_blocks}` (or `{…, error}` when the site dropped the message or its tab closed), (feature `chat_progress`) `event chat_progress {tab, chat_path, delivery_id, chars, busy, guessed}` at least every 2 s while an answer is awaited, with the answer so far as `text` and `code_blocks` whenever it changed, and a `ping` every 20 s, which keeps the MV3 service worker alive.
+- **CLI → extension:** `welcome` (with the terminal's `folder`, `session` tag and `chat_provider`), then `request {id, method, params}` with methods `tabs.list`, `dom.query`, `dom.inspect`, `dom.pick`, (feature `neon`) `neon.send` and `neon.status`, (feature `web_chat`) `chat.send`, and (feature `chat_progress`) `chat.finish {delivery_id}`, which has the chat page send the answer it shows now, finished or not, and (feature `chat_link`) `chat.tabs {origins}`, which lists the chat tabs open in Chrome with the terminal using each one and the last session tag its page shows, and `chat.link {tab_id, chat_path?, origins}`, which makes a tab this terminal's chat. `info {folder, session, color, chat_provider}` reports a folder change or a chat picked in the web UI. An older extension ignores these fields and `info`.
+- **Extension → CLI:** `hello` (with `features`), then `response {id, ok, result|error}`, `event element_picked {tab, element}`, `event neon_reply {tab, chat_path, text, code_blocks, …}`, `event chat_reply {tab, chat_path, delivery_id, text, code_blocks}` (or `{…, error}` when the site dropped the message or its tab closed), (feature `chat_progress`) `event chat_progress {tab, chat_path, delivery_id, chars, busy, guessed}` at least every 2 s while an answer is awaited, with the answer so far as `text` and `code_blocks` whenever it changed, (feature `chat_link`) `event chat_linked {tab, chat_path}` when you link a chat to the terminal in the popup and `event chat_unlinked {tab, by}` when its chat is linked to another terminal, and a `ping` every 20 s, which keeps the MV3 service worker alive. `neon_reply` carries `owner_session`, the session tag of the terminal whose chat the tab is.
 
 New abilities are announced in `hello.features` rather than by bumping the protocol: an older extension answers unknown methods with an error (so `chatcode` falls back to the clipboard), and an older `chatcode` ignores events it doesn't know.
 
-The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission. With `chat_targets` (0.7), the extension follows the `chat_provider` of `info` messages; `chatcode` asks you to reload an extension without it before typing into another chat site. With `chat_progress` (0.8), the chat view shows what the chat page sees while it waits, and offers **Use the answer so far**.
+The `neon_images` feature lets `neon.send` carry JPEG previews separately from its text. On success the tab returns the number of images in the submission. With `chat_targets` (0.7), the extension follows the `chat_provider` of `info` messages; `chatcode` asks you to reload an extension without it before typing into another chat site. With `chat_progress` (0.8), the chat view shows what the chat page sees while it waits, and offers **Use the answer so far**. With `chat_link` (0.9), each terminal's chat tab has its color, and open chats can be linked to a terminal; `chatcode` claims its chat again with `chat.link` when a reloaded extension connects.
 
 The tests in `tests/test_browser_tools.py` check that the shared constants in `src/shared.js` (and those repeated in `src/neon.js`) match the Python side and that the manifest key still derives the trusted ID.
 
@@ -137,10 +145,10 @@ The tests in `tests/test_browser_tools.py` check that the shared constants in `s
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | MV3 manifest, including the pinned `key`, the Gemini content scripts and the Alt+Shift+P command. |
-| `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions and the chat relay (which tab, new chats, forwarding replies). |
+| `src/background.js` | Service worker: the WebSocket client with reconnect alarm, request dispatch, pick sessions, the chat relay (which tab, new chats, forwarding replies) and the colors of linked chat tabs. |
 | `src/neon.js` | Content script on gemini.google.com: types messages into the chat and reports finished relay replies. |
 | `src/web-chat.js` | Injected into ChatGPT, Claude or another picked chat site: types a message, reports what it sees while the answer comes, then the answer, or why none came. |
 | `src/neon-page.js` | Runs in the chat page's own world (Gemini, and any other site picked): keeps animation-frame and idle callbacks and due timers running while the tab is hidden. |
 | `src/inspector.js` | Injected on demand: queries, element descriptions, redaction and the picker overlay. |
-| `src/popup.*` | Toolbar popup: status, connected terminals, Pick button, last picked element and first-port setting. |
+| `src/popup.*` | Toolbar popup: status, connected terminals in their colors, linking the chat you look at, Pick button, last picked element and first-port setting. |
 | `src/shared.js` | Constants shared by the service worker and the popup. |

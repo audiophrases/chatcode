@@ -16,11 +16,11 @@ from websockets.sync.client import connect
 
 from win_gemini_cli import chat_targets, cli, clipboard
 from win_gemini_cli.autopilot import ChatAutopilot, GeminiAutopilot, reply_to_relay_text, same_chat
-from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BrowserBridge
+from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BridgeEvent, BrowserBridge
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
-from win_gemini_cli.protocol import BOOTSTRAP_HEADER, parse_relay_message
+from win_gemini_cli.protocol import BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER, parse_relay_message
 from win_gemini_cli.runner import RelayRunner
-from win_gemini_cli.sessions import SessionInfo
+from win_gemini_cli.sessions import COLOR_HEX, SessionInfo
 
 CALL_JSON = '{\n  "protocol": "chatcode-relay/v1",\n  "thought": "Read it",\n  "tool_calls": [{"id": "c1", "tool": "fs_read", "args": {"path": "hello.txt"}}]\n}'
 GEMINI_TAB = {"id": 41, "window_id": 1, "title": "Neon chat - Gemini", "url": "https://gemini.google.com/app/abc123"}
@@ -997,26 +997,60 @@ def test_same_chat_follows_a_new_chat_to_its_own_path():
 def test_copied_tool_calls_run_only_in_the_terminal_they_are_for(tmp_path, clipboard_spy, capsys):
     session = _session(tmp_path, None, enabled=False)
     session.runner.ctx.session_tag = "mine-0000"
-    # Alone, untagged calls and calls with a tag no running terminal has (an old chat) run as before.
+    # Alone, untagged calls run as before.
     cli._handle_inbound_text(CALL_JSON, session, source="clipboard")
+    assert session.runner.total_calls == 1
+    # Calls tagged for a session no running terminal has were set up for another folder or an earlier run: they wait.
     cli._handle_inbound_text(_tagged("old-9999"), session, source="clipboard")
-    assert session.runner.total_calls == 2
+    assert session.runner.total_calls == 1 and session.held_reply.reason == "tag"
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["actions"] == ["run_held", "retag"]
+    assert notice["text"] == ("The chat sent 1 tool call for session `old-9999`, not this terminal's `mine-0000`: it "
+                              "was set up for another folder or an earlier run. They did not run.")
+    assert "copy the calls and press [p] to run them here" in _flat(capsys.readouterr().out)
 
     session.registry = FakeRegistry(OTHER)
-    capsys.readouterr()
-    cli._handle_inbound_text(_tagged("old-9999", "x.txt"), session, source="clipboard")
-    assert session.runner.total_calls == 2
+    cli._handle_inbound_text(CALL_JSON.replace("hello", "x"), session, source="clipboard")
+    assert session.runner.total_calls == 1
     assert "other chatcode terminals are running (D:/other), so it did not run here. Press [p]" in _flat(capsys.readouterr().out)
 
     cli._handle_inbound_text(_tagged(OTHER.tag), session, source="clipboard")
-    assert session.runner.total_calls == 2
+    assert session.runner.total_calls == 1
     assert "its session tag other-1a2b belongs to the terminal in D:/other" in _flat(capsys.readouterr().out)
 
     cli._handle_inbound_text(_tagged("mine-0000"), session, source="clipboard")
-    assert session.runner.total_calls == 3
+    assert session.runner.total_calls == 2
     # [p] and [m] run whatever the tag says.
     cli._handle_inbound_text(_tagged(OTHER.tag), session, source="manual")
-    assert session.runner.total_calls == 4
+    assert session.runner.total_calls == 3
+
+    # The user runs the held calls here after all: that chat's tag counts as this terminal's from now on.
+    session.chat_log.request_action("run_held")
+    cli._deliver_web_messages(session)
+    assert session.runner.total_calls == 4 and session.held_reply is None and session.accepted_tags == {"old-9999"}
+    cli._handle_inbound_text(_tagged("old-9999", "y.txt"), session, source="clipboard")
+    assert session.runner.total_calls == 5
+
+
+def test_a_chat_tagged_for_another_session_can_be_asked_to_use_this_ones(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    ap = session.autopilot
+    ap.send("bootstrap", new_chat=True)
+    cli._handle_chat_reply(session, _reply("", _tagged("old-9999")))  # its own chat, set up for another folder
+    assert session.runner.total_calls == 0 and session.held_reply is not None and ap.chat_path == "/app/abc123"
+    status = session.chat_log.snapshot()["status"]
+    assert status["pair"]["state"] == "held" and status["pair"]["held"] == {"reason": "tag", "tag": "old-9999", "calls": 1}
+    assert [action for action, _ in status["actions"]][-2:] == ["run_held", "retag"]
+
+    session.chat_log.request_action("retag")
+    cli._deliver_web_messages(session)
+    assert session.held_reply is None and session.runner.total_calls == 0
+    sent = bridge.sent[-1]
+    assert sent["text"].startswith("[SESSION CHANGE | chatcode-relay/v1]") and sent["tab_id"] == 41
+    assert '`"session": "mine-0000"`' in sent["text"]
+    assert session.chat_log.snapshot()["status"]["pair"]["state"] == "linked"
 
 
 def test_replies_from_the_extension_reach_only_the_terminal_whose_chat_they_are_from(tmp_path, clipboard_spy, capsys):
@@ -1042,9 +1076,22 @@ def test_replies_from_the_extension_reach_only_the_terminal_whose_chat_they_are_
     # Its own chat (now at /app/abc123): untagged calls run and the results go back there.
     cli._handle_chat_reply(session, _reply("", CALL_JSON))
     assert session.runner.total_calls == 1 and bridge.sent[-1]["tab_id"] == 41
-    # Calls tagged for it run from any chat, and the relay follows them there.
+    # Calls tagged for it from another Gemini chat, such as an old one for this folder, wait: that chat is not linked.
+    capsys.readouterr()
     cli._handle_chat_reply(session, _reply("", _tagged("mine-0000", "y.txt"), tab=OTHER_TAB, chat_path="/app/zzz"))
+    assert session.runner.total_calls == 1 and ap.tab_id == 41 and session.held_reply.reason == "unlinked"
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["actions"] == ["link_held"] and notice["text"] == (
+        "The Gemini chat “Other chat - Gemini” is not linked to this terminal, but it sent 1 tool call. "
+        "They did not run.")
+    # The user links it: the calls run, and the relay follows them there.
+    session.chat_log.request_action("link_held")
+    cli._deliver_web_messages(session)
     assert session.runner.total_calls == 2 and ap.tab_id == 77 and bridge.sent[-1]["tab_id"] == 77
+    assert "Linked the Gemini chat “Other chat - Gemini” to this terminal" in _flat(capsys.readouterr().out)
+    # A plain answer in the chat it left is none of its business now.
+    cli._handle_chat_reply(session, _reply("An old answer.", chat_path="/app/abc123"))
+    assert "An old answer" not in capsys.readouterr().out and session.held_reply is None
 
     # Clicking Copy on those replies as well runs nothing twice, and nothing from the other terminal's chat.
     capsys.readouterr()
@@ -1053,6 +1100,195 @@ def test_replies_from_the_extension_reach_only_the_terminal_whose_chat_they_are_
     cli._handle_inbound_text(f"```json\n{_tagged(OTHER.tag)}\n```", session, source="clipboard")
     assert "it comes from another terminal's chat" in _flat(capsys.readouterr().out)
     assert session.runner.total_calls == 2
+
+
+def test_a_reply_the_extension_says_is_another_terminals_is_left_alone(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    ap = session.autopilot
+    ap.send("bootstrap", new_chat=True)
+    # The user linked this terminal's tab to another terminal meanwhile: the extension says whose chat it is now.
+    cli._handle_chat_reply(session, _reply("", CALL_JSON, owner_session=OTHER.tag))
+    assert session.runner.total_calls == 0 and session.held_reply is None
+    # The extension names this terminal as the owner of a chat it never typed into: the user linked it from the popup.
+    cli._handle_chat_reply(session, _reply("", CALL_JSON, tab=OTHER_TAB, chat_path="/app/zzz", owner_session="mine-0000"))
+    assert session.runner.total_calls == 1 and ap.tab_id == 77
+
+
+# ---------------------------------------------------------------------------- linking open chats
+
+
+LINK_FEATURES = ("neon", "web_chat", "chat_targets", "chat_progress", "chat_link")
+OLD_CHAT = {"id": 90, "title": "Old project chat", "url": "https://chatgpt.com/c/old"}
+
+
+class FakeLinkBridge(FakeNeonBridge):
+    """An extension 0.9+: it lists the chats open in Chrome and links one to this terminal."""
+
+    def __init__(self, tabs: list[dict] | None = None) -> None:
+        super().__init__(features=LINK_FEATURES)
+        self.tabs = tabs or []
+        self.fail_link: str | None = None
+        self.events: list[BridgeEvent] = []
+
+    def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
+        if method not in ("chat.tabs", "chat.link"):
+            return super().request(method, params, timeout)
+        params = dict(params or {})
+        self.sent.append(params)
+        self.methods.append(method)
+        if self.fail_link:
+            raise BridgeError(self.fail_link)
+        if method == "chat.tabs":
+            return {"tabs": self.tabs}
+        tab = next(tab for tab in self.tabs if tab["id"] == params["tab_id"])
+        return {"tab": {key: tab[key] for key in ("id", "title", "url")}, "chat_path": tab["url"]}
+
+    def poll_events(self) -> list:
+        events, self.events = self.events, []
+        return events
+
+
+def test_the_web_ui_lists_the_open_chats_by_whose_they_are(tmp_path, clipboard_spy):
+    blue = SessionInfo(tag=OTHER.tag, folder="D:/other", pid=1, color="blue")
+    bridge = FakeLinkBridge([
+        {"id": 77, **{k: OTHER_TAB[k] for k in ("title", "url")},
+         "owner": {"session": OTHER.tag, "folder": "D:/other", "color": "blue"}, "session_tag": OTHER.tag},
+        {**OLD_CHAT, "owner": None, "session_tag": "mine-0000"},  # set up for this folder in an earlier run
+        {"id": 91, "title": "Their old chat", "url": "https://claude.ai/chat/x", "owner": None, "session_tag": OTHER.tag},
+        {"id": 92, "title": "Blank", "url": "https://chatgpt.com/", "owner": None, "session_tag": None},
+        {"id": 41, **{k: GEMINI_TAB[k] for k in ("title", "url")},
+         "owner": {"session": "mine-0000", "folder": str(tmp_path), "color": "green"}, "session_tag": "mine-0000"},
+        {"id": 93, "title": "Not a chat", "url": "https://example.com/", "owner": None, "session_tag": None},
+        {"id": "94", "title": "Malformed", "url": "https://chatgpt.com/c/y"},
+    ])
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    session.registry = FakeRegistry(blue)
+    session.autopilot.send("bootstrap", new_chat=True)
+
+    tabs = session.chat_log.chat_tabs()
+    assert bridge.methods[-1] == "chat.tabs" and bridge.sent[-1] == {"origins": []}
+    # This terminal's chat first, then the free ones, then the other terminals' chats; other sites are left out.
+    assert [tab["id"] for tab in tabs] == [41, 90, 91, 92, 77]
+    here, old, theirs, blank, other = tabs
+    assert here["here"] and here["owner"] is None and here["site"] == "Gemini"
+    assert old == {"id": 90, "title": "Old project chat", "url": "https://chatgpt.com/c/old", "site": "ChatGPT",
+                   "here": False, "owner": None, "tag": "mine-0000", "tag_state": "mine", "tag_owner": None}
+    assert theirs["site"] == "Claude" and theirs["tag_state"] == "running"
+    assert theirs["tag_owner"] == {"folder": "D:/other", "color": "blue"}
+    assert blank["tag"] is None and blank["tag_state"] is None
+    assert other["owner"] == {"session": OTHER.tag, "folder": "D:/other", "color": "blue"} and not other["here"]
+    session.accepted_tags.add("gone-1234")
+    bridge.tabs = [{**OLD_CHAT, "owner": None, "session_tag": "gone-1234"}]
+    assert session.chat_log.chat_tabs()[0]["tag_state"] == "mine"  # the user ran that tag's calls here
+    bridge.tabs[0]["session_tag"] = "older-5678"
+    assert session.chat_log.chat_tabs()[0]["tag_state"] == "old"
+
+    pair = session.chat_log.snapshot()["status"]["pair"]
+    assert pair["can_link"] and pair["palette"] == COLOR_HEX and pair["state"] == "linked"
+
+    # Why the list cannot be shown.
+    bridge.fail_link = "The extension timed out."
+    with pytest.raises(ValueError, match="Could not list the chats open in Chrome: The extension timed out."):
+        session.chat_log.chat_tabs()
+    bridge.features = ("neon",)
+    with pytest.raises(ValueError, match="Reload the chatcode bridge extension"):
+        session.chat_log.chat_tabs()
+    assert not session.chat_log.snapshot()["status"]["pair"]["can_link"]
+    bridge.is_connected = False
+    with pytest.raises(ValueError, match="not connected"):
+        session.chat_log.chat_tabs()
+    session.runner.ctx.bridge = None
+    with pytest.raises(ValueError, match="--no-bridge"):
+        session.chat_log.chat_tabs()
+
+
+def test_linking_an_open_chat_makes_it_this_terminals_and_tells_it_how_to_reach_this_pc(tmp_path, clipboard_spy):
+    bridge = FakeLinkBridge([dict(OLD_CHAT)])
+    session = _web_session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    ap = session.autopilot
+    ap.send("bootstrap", new_chat=True)  # a Gemini chat, tab 41
+    bridge.sent.clear()
+    with pytest.raises(ValueError, match="listed chats"):
+        session.chat_log.link_chat("90")
+
+    session.chat_log.link_chat(90)
+    cli._deliver_web_messages(session)
+    assert bridge.methods[-1] == "chat.link" and bridge.sent[-1] == {"tab_id": 90, "origins": []}
+    # The old ChatGPT conversation is this terminal's chat now: chatcode switched to ChatGPT, and remembers it.
+    assert (ap.provider, ap.name, ap.tab_id, ap.chat_path) == ("web", "ChatGPT", 90, "https://chatgpt.com/c/old")
+    assert bridge.providers == ["web"] and chat_targets.load(session.target_file).id == "chatgpt"
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["linked"] and notice["text"] == ("Linked the ChatGPT chat “Old project chat” to this terminal. "
+                                                   "Your next message also tells it how to reach this PC.")
+    pair = session.chat_log.snapshot()["status"]["pair"]
+    assert (pair["state"], pair["site"], pair["title"], pair["relink"]) == ("linked", "ChatGPT", "Old project chat", True)
+
+    # The next message goes into that conversation, with the startup prompt for a chat that is under way.
+    session.chat_log.submit("carry on with the refactor")
+    cli._deliver_web_messages(session)
+    sent = bridge.sent[-1]
+    assert bridge.methods[-1] == "chat.send" and "new_chat" not in sent
+    assert (sent["tab_id"], sent["chat_path"]) == (90, "https://chatgpt.com/c/old")
+    assert sent["text"].startswith(f"{RECONNECT_HEADER}\nThis conversation is now linked to chatcode")
+    assert '`"session": "mine-0000"`' in sent["text"] and sent["text"].endswith("## Task\ncarry on with the refactor")
+    assert not session.chat_log.snapshot()["status"]["pair"]["relink"]
+    # Only once.
+    session.chat_log.submit("and run the tests")
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1]["text"].startswith(USER_TASK_HEADER) and bridge.sent[-1]["tab_id"] == 90
+
+    # A chat the extension cannot link stays where it was.
+    bridge.fail_link = "That tab has been closed."
+    session.chat_log.link_chat(90)
+    cli._deliver_web_messages(session)
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["text"] == "Could not link that chat: That tab has been closed."
+    assert ap.tab_id == 90 and not session.relink
+
+
+def test_links_made_in_the_popup_or_for_another_terminal_reach_this_one(tmp_path, clipboard_spy):
+    bridge = FakeLinkBridge([dict(OTHER_TAB)])
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    ap = session.autopilot
+    ap.send("bootstrap", new_chat=True)  # tab 41
+    on_link = lambda kind, data: cli._on_link_event(session, kind, data)
+
+    # The popup linked another Gemini chat to this terminal.
+    bridge.events = [BridgeEvent("chat_linked", {"tab": OTHER_TAB, "chat_path": "/app/zzz"})]
+    cli._process_bridge_events(bridge, on_link=on_link)
+    assert (ap.tab_id, ap.chat_path, session.relink) == (77, "/app/zzz", True)
+    assert session.chat_log.snapshot()["entries"][-1]["text"].startswith(
+        "Linked the Gemini chat “Other chat - Gemini” to this terminal.")
+
+    # The extension reloaded: this terminal claims its chat again, so the tab gets its color back.
+    bridge.sent.clear()
+    bridge.events = [BridgeEvent("connected", {"extension_version": "0.9.0"})]
+    cli._process_bridge_events(bridge, on_link=on_link)
+    assert bridge.methods[-1] == "chat.link" and bridge.sent == [{"tab_id": 77, "chat_path": "/app/zzz", "origins": []}]
+    bridge.fail_link = "That tab shows another conversation now."
+    bridge.events = [BridgeEvent("connected", {"extension_version": "0.9.0"})]
+    cli._process_bridge_events(bridge, on_link=on_link)  # nothing to do: the next message finds the chat again
+    bridge.fail_link = None
+
+    # Another tab given to another terminal is none of this one's business.
+    cli._on_link_event(session, "chat_unlinked", {"tab": GEMINI_TAB, "by": {"folder": "D:/other"}})
+    assert ap.tab_id == 77
+    # This terminal's chat was linked to the terminal in D:/other: it says so, in red, with a way to link another.
+    bridge.events = [BridgeEvent("chat_unlinked", {"tab": OTHER_TAB, "by": {"folder": "D:/other"}})]
+    cli._process_bridge_events(bridge, on_link=on_link)
+    assert ap.tab_id is None and not ap.linked
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["actions"] == ["pick_chat"] and notice["text"] == (
+        "Your Gemini chat is now linked to the terminal in D:/other. Start a new chat, or link another one.")
+    assert session.chat_log.snapshot()["status"]["pair"]["state"] == "none"
+    bridge.sent.clear()
+    cli._on_link_event(session, "connected", {})
+    assert not bridge.sent  # no chat to claim
 
 
 # ---------------------------------------------------------------------------- bridge wire format

@@ -14,10 +14,13 @@ let onMessage = null; // the worker's runtime.onMessage listener
 const onTabRemoved = []; // the worker's tabs.onRemoved listeners
 const events = []; // events the worker sent the terminal
 const watching = new Map(); // tab id -> the delivery its page watches for an answer (src/web-chat.js)
+const groups = new Map(); // tab group id -> { id, title, color }
+let nextGroupId = 1;
+const pageTags = new Map(); // tab id -> the session tag its page shows (readSessionTag)
 
 function addTab(props) {
   const tab = { id: nextTabId++, windowId: nextWindowId++, status: 'complete', active: true, discarded: false,
-    autoDiscardable: true, lastAccessed: Date.now(), title: 'Google Gemini', ...props };
+    autoDiscardable: true, lastAccessed: Date.now(), title: 'Google Gemini', groupId: -1, ...props };
   tabs.set(tab.id, tab);
   return tab;
 }
@@ -55,7 +58,32 @@ globalThis.chrome = {
       calls.push(['tabs.reload', id]);
       Object.assign(tabs.get(id), { discarded: false, status: 'complete' });
     },
+    async group({ tabIds }) {
+      const id = nextGroupId++;
+      groups.set(id, { id, title: '', color: 'grey' });
+      tabs.get(tabIds).groupId = id;
+      calls.push(['group', tabIds, id]);
+      return id;
+    },
+    async ungroup(id) {
+      calls.push(['ungroup', id]);
+      tabs.get(id).groupId = -1;
+    },
     onActivated: listener(), onUpdated: listener(), onRemoved: { addListener(fn) { onTabRemoved.push(fn); } },
+  },
+  tabGroups: {
+    async get(id) {
+      if (!groups.has(id)) throw new Error(`No group with id: ${id}.`);
+      return { ...groups.get(id) };
+    },
+    async update(id, props) {
+      calls.push(['groupUpdate', id, props]);
+      Object.assign(groups.get(id), props);
+      return { ...groups.get(id) };
+    },
+    async query() {
+      return [...groups.values()];
+    },
   },
   windows: {
     async create(props) {
@@ -92,6 +120,14 @@ globalThis.chrome = {
         if (params.new_chat && params.submit) tab.url = `${CHATGPT}/c/assigned${tab.id}`;
         if (params.submit) watching.set(tab.id, params.delivery_id);
         return [{ documentId: `doc${tab.id}`, result: { submitted: params.submit, chat_path: tab.url } }];
+      }
+      if (func?.name === 'markChatPage') {
+        calls.push(['mark', target.tabId, args[1]]);
+        return [{ result: true }];
+      }
+      if (func?.name === 'readSessionTag') {
+        calls.push(['readTag', target.tabId]);
+        return [{ result: pageTags.get(target.tabId) ?? null }];
       }
       if (func?.name === 'finishWatch') {
         calls.push(['finish', target.tabId, ...args]);
@@ -349,6 +385,83 @@ redirects.clear();
 terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', chat_provider: 'gemini' }) });
 reply = await webSend({ new_chat: true });
 check(!reply.ok, 'chat.send after switching back to Gemini');
+
+// ---------------------------------------------------------------------------- linked chats, in the terminal's color
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+const groupOf = (id) => groups.get(tabs.get(id)?.groupId);
+const marks = (mark, id) => since(mark).filter(([api, tab]) => api === 'mark' && tab === id).map(([, , m]) => m);
+
+// The terminal's color arrives: its chat tab joins a tab group of that color, and its page gets a stripe.
+const gemini = (await neonSend({ new_chat: true })).result.tab.id;
+mark = calls.length;
+terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', color: 'green', chat_provider: 'gemini' }) });
+await settle();
+check(groupOf(gemini)?.color === 'green' && groupOf(gemini)?.title === 'chatcode \u00b7 demo', `colored chat: ${JSON.stringify(groupOf(gemini))}`);
+check(JSON.stringify(marks(mark, gemini)) === JSON.stringify([{ color: '#16a34a', label: 'chatcode \u00b7 demo' }]),
+  `stripe: ${JSON.stringify(marks(mark, gemini))}`);
+
+// Gemini replies name the terminal whose chat they come from.
+const stranger = addTab({ url: `${GEMINI}/app/stranger`, title: 'Someone else' });
+heard = events.length;
+onMessage({ type: 'wg:neon-reply', reply: { chat_path: tabs.get(gemini).url.replace(GEMINI, ''), text: 'hi' } },
+  { id: 'harness', tab: { ...tabs.get(gemini) } });
+onMessage({ type: 'wg:neon-reply', reply: { chat_path: '/app/stranger', text: 'hi' } }, { id: 'harness', tab: { ...stranger } });
+check(events[heard]?.data?.owner_session === 'demo-1' && events[heard + 1]?.data?.owner_session === '',
+  `reply owners: ${JSON.stringify(events.slice(heard).map((e) => e.data.owner_session))}`);
+
+// chat.tabs lists the chat sites' tabs: whose chat each one is, and the session tag its page shows.
+const oldChat = addTab({ url: `${CHATGPT}/c/old`, title: 'Old project chat' });
+pageTags.set(oldChat.id, 'demo-1');
+const sleeping = addTab({ url: `${CHATGPT}/c/asleep`, title: 'Unloaded', discarded: true });
+addTab({ url: 'https://example.com/', title: 'Not a chat' });
+reply = await request('chat.tabs', {});
+const listed = new Map((reply.result?.tabs || []).map((tab) => [tab.id, tab]));
+check(listed.get(oldChat.id)?.session_tag === 'demo-1' && listed.get(oldChat.id)?.owner === null, `old chat: ${JSON.stringify(listed.get(oldChat.id))}`);
+check(listed.get(gemini)?.owner?.session === 'demo-1' && listed.get(gemini).owner.color === 'green', `own chat: ${JSON.stringify(listed.get(gemini))}`);
+check(listed.has(sleeping.id) && listed.get(sleeping.id).session_tag === null &&
+  !calls.some(([api, id]) => api === 'readTag' && id === sleeping.id), 'an unloaded tab is listed without reading it');
+check(![...listed.values()].some((tab) => tab.url.startsWith('https://example.com')), 'other sites are not listed');
+
+// chat.link makes the old ChatGPT conversation the terminal's chat: it takes the color, the Gemini chat loses it.
+mark = calls.length;
+reply = await request('chat.link', { tab_id: oldChat.id });
+await settle();
+check(reply.ok && reply.result.chat_path === `${CHATGPT}/c/old` && reply.result.tab.id === oldChat.id, `link: ${JSON.stringify(reply)}`);
+check(groupOf(oldChat.id)?.color === 'green' && tabs.get(gemini).groupId === -1, 'the color moves to the linked chat');
+check(JSON.stringify(marks(mark, gemini)) === '[null]', `the Gemini stripe goes: ${JSON.stringify(marks(mark, gemini))}`);
+check(tabs.get(oldChat.id).autoDiscardable === false &&
+  since(mark).some(([api, id, file]) => api === 'inject' && id === oldChat.id && file === 'src/neon-page.js'), 'the linked chat is kept going');
+// Switching to ChatGPT keeps that chat, and the next message goes there, with no new window.
+terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', color: 'green', chat_provider: 'web' }) });
+mark = calls.length;
+reply = await webSend({ tab_id: oldChat.id, chat_path: `${CHATGPT}/c/old` });
+check(reply.ok && !created(mark).length && since(mark).some(([api, id]) => api === 'deliver' && id === oldChat.id),
+  `message to the linked chat: ${JSON.stringify(reply)}`);
+
+// What cannot be linked.
+reply = await request('chat.link', { tab_id: [...tabs.values()].find((tab) => tab.url === 'https://example.com/').id });
+check(!reply.ok && /cannot type into https:\/\/example\.com/.test(reply.error), `a page that is no chat: ${JSON.stringify(reply)}`);
+reply = await request('chat.link', { tab_id: oldChat.id, chat_path: `${CHATGPT}/c/another` });
+check(!reply.ok && /another conversation/.test(reply.error), `a tab that moved on: ${JSON.stringify(reply)}`);
+reply = await request('chat.link', { tab_id: 99999 });
+check(!reply.ok && /closed/.test(reply.error), `a closed tab: ${JSON.stringify(reply)}`);
+
+// From the popup: the chat tab the user looks at is linked to the terminal they pick, which hears about it.
+for (const tab of tabs.values()) tab.active = false;
+const popupChat = addTab({ url: `${GEMINI}/app/popup`, title: 'Chat from the popup' });
+const popup = (msg) => new Promise((resolve) => onMessage(msg, { id: 'harness' }, resolve));
+let answer = await popup({ type: 'wg:active-chat' });
+check(answer.ok && answer.chat?.id === popupChat.id && answer.chat.site === 'gemini' && answer.chat.owner_port === null,
+  `active chat: ${JSON.stringify(answer)}`);
+heard = events.length;
+answer = await popup({ type: 'wg:link-tab', port: 17337 });
+await settle();
+check(answer.ok && events[heard]?.event === 'chat_linked' && events[heard].data.tab.id === popupChat.id &&
+  events[heard].data.chat_path === '/app/popup', `popup link: ${JSON.stringify(answer)} ${JSON.stringify(events.slice(heard))}`);
+check(groupOf(popupChat.id)?.color === 'green' && tabs.get(oldChat.id).groupId === -1, 'the popup link moves the color');
+answer = await popup({ type: 'wg:active-chat' });
+check(answer.chat?.owner_port === 17337, `the popup shows whose chat it is: ${JSON.stringify(answer)}`);
 
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);
