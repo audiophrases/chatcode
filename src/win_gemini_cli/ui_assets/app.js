@@ -5,6 +5,16 @@ const svgNS = "http://www.w3.org/2000/svg";
 const state = { repo: null, view: "tree", sourceView: "tree", selected: null, busy: false, pendingFiles: [], push: null, discard: null };
 const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false, targetBusy: false };
 const pageTitle = document.title;
+const BRAND_COLOR = "#466ce4";  // .brand-icon in style.css
+
+// The tab's icon: chatcode's mark, >_ on a rounded square, in this terminal's color to find its web UI among several.
+function chatcodeIcon(color) {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="' +
+    color + '"/><path d="m4 6 6 6-6 6m8 0h8" transform="translate(3 3.5) scale(1.08)" fill="none" stroke="#fff" ' +
+    'stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+$("favicon").href = chatcodeIcon(BRAND_COLOR);
 let diffRequest = 0, refreshRequest = 0;
 let diffLayout = "unified", currentPatch = "";
 
@@ -694,9 +704,7 @@ function setSessionColor(color, pair) {
   chat.sessionColor = color;
   document.documentElement.style.setProperty("--session", color || "");
   if (!color) document.documentElement.style.removeProperty("--session");
-  // The tab's icon: a dot in this terminal's color, to find its web UI among several.
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="' + color + '"/></svg>';
-  if (color) $("favicon").href = "data:image/svg+xml," + encodeURIComponent(svg); else $("favicon").removeAttribute("href");
+  $("favicon").href = chatcodeIcon(color || BRAND_COLOR);
   const name = $("session-name");
   if (color) {
     const tag = node("code", "", pair.tag);

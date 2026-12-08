@@ -66,7 +66,7 @@ A terminal keeps its tag after **C** and after a restart in the same folder, so 
 Each terminal has a color: green, blue, purple, orange, cyan, pink or yellow. A folder keeps its color from run to run, and terminals running at the same time get different colors while there are enough. The color appears in:
 
 - the terminal's banner;
-- the web UI's top bar, its browser tab icon and the strip above the chat;
+- the web UI's top bar, the chatcode icon on its browser tab, and the strip above the chat;
 - the extension popup's list of terminals;
 - the terminal's chat tab in Chrome, which sits in a tab group of that color named `chatcode · <folder>` and has a thin stripe of the color at the top of the page;
 - the extension's badge on that tab, which shows **ON** in the terminal's color. On a chat that no terminal uses, it shows a grey **LINK**: click it to link that chat to a terminal.
