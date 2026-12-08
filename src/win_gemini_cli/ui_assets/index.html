@@ -59,7 +59,6 @@
       </div>
       <section id="chat-view" class="panel" aria-label="Chat" hidden>
         <div class="panel-title"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg></span><h2>Relay chat</h2>
-          <span id="chat-delivery" class="chat-delivery"></span>
           <label id="chat-target-pick" class="mode-pick target-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"></use></svg><select id="chat-target" aria-label="Chat to type into"></select></label>
           <label id="chat-mode-pick" class="mode-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield"></use></svg><select id="chat-mode" aria-label="Approval mode"></select></label>
           <label id="chat-recover-pick" class="mode-pick recover-pick" title="When the chat or the relay is stuck: show or reload the chat window, start over in a new chat, send or copy the last message again, run the tool calls on the clipboard, or turn the browser autopilot on or off" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg><select id="chat-recover" aria-label="Fix or restart"></select></label>
@@ -75,6 +74,7 @@
         <div id="chat-waiting" class="chat-waiting" role="status" hidden><span class="waiting-dot" aria-hidden="true"></span><span id="chat-waiting-text"></span>
           <button id="chat-finish" class="small-tool" title="Take the answer the chat shows now, without waiting for it to look finished.">Use the answer so far</button>
           <button id="chat-resume" class="small-tool" title="Type messages into the chat again, and send the one that is waiting.">Turn the autopilot on</button></div>
+        <div id="chat-delivery" class="chat-delivery" role="status" hidden></div>
         <form id="chat-form" class="chat-compose">
           <textarea id="chat-input" rows="2" maxlength="20000" placeholder="Ask the assistant to do something…" aria-label="Message"></textarea>
           <button type="submit" id="chat-send" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#send"></use></svg> Send</button>

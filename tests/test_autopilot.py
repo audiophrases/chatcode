@@ -790,7 +790,8 @@ def test_web_ui_chat_records_the_conversation_and_delivers_messages(tmp_path: Pa
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
     status = session.chat_log.snapshot()["status"]
-    assert (status["delivery"], status["label"], status["mode"]) == ("browser", "Messages are typed into Gemini.", "tiered")
+    # Typed into the chat: the strip pairing this terminal with it says which chat, so there is nothing to add.
+    assert (status["delivery"], status["label"], status["mode"]) == ("browser", "", "tiered")
     assert [mode for mode, _name, _note in status["modes"]] == ["tiered", "ask-all", "auto-safe", "auto"]
 
     task = session.chat_log.submit("read hello.txt")

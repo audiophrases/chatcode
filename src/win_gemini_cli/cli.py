@@ -904,14 +904,17 @@ def _announce_mode(session: RelaySession) -> None:
 
 
 def _chat_status(session: RelaySession) -> dict[str, Any]:
-    """How a message typed in the web UI reaches the chat, for the chat view's header."""
+    """How a message typed in the web UI reaches the chat, for the line above the chat view's message box.
+
+    ``label`` is empty when there is nothing to add to the strip that pairs this terminal with its chat: messages
+    are typed into that chat, or the strip already says they are copied for pasting.
+    """
     ap = session.autopilot
-    via, until = "clipboard", "Until then, messages are copied to the clipboard."
+    via, label, until = "clipboard", "", "Until then, messages are copied to the clipboard."
     if ap.provider == "clipboard" or ap.bridge is None:
-        label = "Messages are copied to the clipboard. Paste each one into your chat."
+        pass
     elif not session.auto_watch:
-        label = (f"Messages are copied to the clipboard: typing into {ap.name} needs chatcode's clipboard watch, "
-                 "which --manual turns off.")
+        label = f"Messages are copied to the clipboard: typing into {ap.name} needs the clipboard watch, which --manual turns off."
     elif not ap.enabled:
         label = "The browser autopilot is paused, so messages are copied to the clipboard."
     elif ap.extension_too_old:
@@ -919,11 +922,11 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     elif not ap.available:
         label = f"Waiting for the chatcode bridge extension to connect. {until}"
     elif ap.provider == "web" and ap.tab_id is None:
-        label = f"No {ap.name} chat is open yet: start a new chat to open one. {until}"
+        label = f"Until a {ap.name} chat is open, messages are copied to the clipboard."
     else:
-        via, label = "browser", f"Messages are typed into {ap.tab_title or ap.name}."
+        via = "browser"
     if not session.auto_watch:
-        label += " They are sent after your next terminal command."
+        label = f"{label} {'They' if label else 'Messages'} are sent after your next terminal command.".lstrip()
     pending = session.chat_log.pending_target()
     target = ap.target
     waiting = ap.waiting()

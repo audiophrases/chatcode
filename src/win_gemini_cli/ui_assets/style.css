@@ -132,9 +132,14 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .branch-list button .icon { width: 14px; height: 14px }
 .branch-list .spacer { width: 14px; flex: none }
 #chat-view { height: clamp(460px, calc(100vh - 230px), 980px) }
-.chat-delivery { margin-left: auto; font-size: .78rem; color: var(--muted); text-align: right; min-width: 0 }
-.chat-delivery::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e2a73a; margin-right: 7px; vertical-align: 1px }
-.chat-delivery.browser::before { background: #3bb383 }
+/* The title on the left, its controls together on the right; on a narrow window they wrap onto a second row. */
+#chat-view .panel-title { flex-wrap: wrap; row-gap: 7px; padding-block: 7px }
+#chat-view .panel-title h2 { margin-right: auto; white-space: nowrap }
+/* Just above the message box, only when messages do not go straight into the chat: where they go instead. */
+.chat-delivery { border-top: 1px solid var(--line); padding: 7px 14px; background: #fffaf0; font-size: .8rem; color: #7a5200; overflow-wrap: anywhere }
+.chat-delivery::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e2a73a; margin-right: 8px; vertical-align: 1px }
+.chat-delivery.offline { background: #fff0ef; color: #913e3c }
+.chat-delivery.offline::before { background: #d23f3f }
 #chat-new { margin-left: 4px }
 .mode-pick { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: 10px; padding: 0 3px 0 8px; border: 1px solid var(--line); border-radius: 7px; background: white; color: #3d4b63; font-size: .8rem }
 .mode-pick .icon { width: 15px; height: 15px; color: #6a7d9c }
@@ -269,4 +274,4 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 @media (min-width: 1650px) { .page { padding-top: 42px }.panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
 @media (max-width: 1060px) { body { grid-template-columns: 166px 1fr }.rail { padding: 0 9px }.page { padding: 23px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px } }
 @media (max-width: 800px) { body { display: block }.rail { min-height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px }.brand { height: 52px;font-size: 1rem }.nav-group { margin: 0 }.rail-label,.rail-bottom,.nav-count { display: none }nav { display: flex }.rail button { min-height: 32px;font-size: .8rem }.rail .active { box-shadow: none }.topbar { height: 44px }.panes { height: max(450px,calc(100vh - 340px)) }.nav-count.attention { display: inline-block } }
-@media (max-width: 620px) { .actions { flex-shrink: 1; justify-content: flex-start }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page-heading { flex-wrap: wrap;gap: 12px }.page { padding: 17px 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }#chat-view { height: calc(100vh - 230px); min-height: 420px }.chat-delivery { display: none }.mode-pick { margin-left: auto }.mode-pick select { max-width: 150px }.target-pick + .mode-pick { margin-left: 6px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
+@media (max-width: 620px) { .actions { flex-shrink: 1; justify-content: flex-start }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page-heading { flex-wrap: wrap;gap: 12px }.page { padding: 17px 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }#chat-view { height: calc(100vh - 230px); min-height: 420px }.mode-pick select { max-width: 150px }.target-pick + .mode-pick { margin-left: 6px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }

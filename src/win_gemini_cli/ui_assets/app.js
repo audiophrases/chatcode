@@ -540,14 +540,15 @@ function renderChat(changed = []) {
   if (nearBottom) log.scrollTop = log.scrollHeight;
 
   const status = chat.status || {};
-  $("chat-delivery").textContent = status.label || "";
-  $("chat-delivery").title = status.label || "";
-  $("chat-delivery").className = "chat-delivery " + (status.delivery || "");
-  $("chat-delivery").hidden = !chat.available || !status.label;
   // While the chat site's answer is awaited: what its page shows so far, and a way to stop waiting. Or, with the
   // browser autopilot off, a way to turn it back on.
   const waiting = chat.available && status.waiting;
   const paused = chat.available && !waiting && status.paused;
+  // Above the message box, when messages do not go straight into the chat the strip above names: where they go
+  // instead, and why. The paused bar already says so, with a button.
+  $("chat-delivery").textContent = status.label || "";
+  $("chat-delivery").className = "chat-delivery " + (status.delivery || "");
+  $("chat-delivery").hidden = !chat.available || !status.label || Boolean(paused);
   $("chat-waiting").hidden = !waiting && !paused;
   $("chat-waiting-text").textContent = waiting ? waiting.text : paused ? "The browser autopilot is off: messages are copied to the clipboard for you to paste." : "";
   $("chat-waiting").querySelector(".waiting-dot").classList.toggle("paused", Boolean(paused));
@@ -927,6 +928,8 @@ $("branch-form").onsubmit = e => {
 };
 $("discard-submit").onclick = () => mutate(() => postAction("discard", state.discard), () => $("dialog").close());
 $("chat-input").oninput = () => { fitChatInput(); controls(); };
+// A narrower or wider window rewraps the message; a hidden box measures 0, so only while it shows.
+addEventListener("resize", () => { if (state.view === "chat") fitChatInput(); });
 $("chat-input").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
 };
