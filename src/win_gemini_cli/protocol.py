@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .overview import folder_overview
 from .models import (
     ExecutionContext,
     ParsedRelayMessage,
@@ -516,12 +517,13 @@ def build_bootstrap_prompt(
     tool_lines = "\n".join(
         f"- {name}({args}): {what}" for name, args, what in PROMPT_TOOLS if TOOL_ALIASES.get(name, name) in available
     )
+    overview = folder_overview(ctx.cwd)
     session_rule = (
         f'- Keep `"session": "{ctx.session_tag}"` in every block: it tells this PC\'s terminal that the calls are for it.\n'
         if ctx.session_tag else ""
     )
     return f"""{BOOTSTRAP_HEADER}
-This chat can use a Windows PC through chatcode, in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell}).
+This chat can use a Windows PC through chatcode, in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell}).{overview and chr(10) + overview}
 
 To use it, reply with a JSON block like this one, then stop. The results come back in the next message.
 {_tool_call_example(ctx.session_tag)}

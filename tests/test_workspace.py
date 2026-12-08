@@ -215,6 +215,16 @@ def test_chat_approval_and_mode_endpoints(repo: Path):
                                    headers={**headers, "Origin": "https://other.test"}).status_code == 403
                 assert log.take_finish() and not log.take_finish()
 
+                # The recovery menu: only what the session offers, queued for the relay in order.
+                act = lambda action, **extra: client.post("/api/chat/action", json={"action": action},
+                                                          headers={**headers, **extra})
+                assert act("resend").status_code == 400  # this log was not given any actions
+                log.known_actions = frozenset({"resend", "copy"})
+                assert act("resend").json() == {"ok": True} and act("copy").json() == {"ok": True}
+                assert act("del").status_code == 400 and act(3).status_code == 400
+                assert act("copy", Origin="https://other.test").status_code == 403
+                assert log.take_actions() == ["resend", "copy"] and log.take_actions() == []
+
                 card = log.ask(options=["yes", "no", "always"], web=True, tool="fs_write")
                 terminal_only = log.ask(options=["yes", "no"], web=False, tool="fs_write")
                 danger = log.ask(options=["no"], web=True, tool="win_powershell", high_danger=True)

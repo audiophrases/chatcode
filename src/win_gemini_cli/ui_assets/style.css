@@ -206,6 +206,10 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .waiting-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: #3bb383; animation: waiting-pulse 1.4s ease-in-out infinite }
 @keyframes waiting-pulse { 50% { opacity: .25 } }
 @media (prefers-reduced-motion: reduce) { .waiting-dot { animation: none } }
+.waiting-dot.paused { background: #e2a73a; animation: none }
+.recover-pick select { max-width: 120px }
+.notice-actions { display: flex; gap: 8px; justify-content: center; margin-top: 7px }
+.notice-actions[hidden], .notice-actions button[hidden] { display: none }
 .chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 12px 14px; background: white }
 .chat-compose textarea { min-height: 44px; max-height: 200px }
 .chat-compose button { min-height: 44px }

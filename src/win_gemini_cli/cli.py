@@ -36,6 +36,7 @@ from .chat_log import ChatLog
 from .chat_targets import ChatTarget
 from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolCallOutcome, ToolSpec
 from .protocol import (
+    BOOTSTRAP_HEADER,
     PROTOCOL_VERSION,
     USER_TASK_HEADER,
     build_bootstrap_prompt,
@@ -394,6 +395,7 @@ class RelaySession:
         self.chat_log.describe = lambda: _chat_status(self)
         self.chat_log.set_mode = lambda value: _set_mode(self, value)
         self.chat_log.check_target = chat_targets.parse_target
+        self.chat_log.known_actions = frozenset(WEB_ACTIONS)
         self.mode_shown = self.runner.mode
 
     def close_workspace(self) -> None:
@@ -456,7 +458,8 @@ def _deliver(
         session.chat_log.add(
             "notice",
             f"Paused the browser autopilot after {ap.max_auto_turns} automatic turns in a row. "
-            "Press G in the terminal to send the waiting message and carry on.",
+            "Turn it back on to send the waiting message and carry on.",
+            actions=["resume"],
         )
     elif ap.active:
         try:
@@ -500,7 +503,7 @@ def _deliver(
         # The web UI's user may not be watching the terminal.
         fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
                     if via == "clipboard" else " Copy the message from the terminal.")
-        session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}")
+        session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}", actions=["resend"])
     return via
 
 
@@ -585,7 +588,7 @@ def _chat_did_not_answer(session: RelaySession, error: str) -> None:
             )
     tail = (" The message was copied to the clipboard: paste it into the chat yourself, or start a new chat or pick "
             "another one." if copied else " Start a new chat, or pick another one.")
-    session.chat_log.add("notice", error + tail)
+    session.chat_log.add("notice", error + tail, actions=["resend"])
 
 
 def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard") -> None:
@@ -779,7 +782,7 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
         label = (f"Messages are copied to the clipboard: typing into {ap.name} needs chatcode's clipboard watch, "
                  "which --manual turns off.")
     elif not ap.enabled:
-        label = "The browser autopilot is paused, so messages are copied to the clipboard. Press G in the terminal to resume."
+        label = "The browser autopilot is paused, so messages are copied to the clipboard."
     elif ap.extension_too_old:
         label = f"Reload the chatcode bridge extension in chrome://extensions to type into {ap.name}. {until}"
     elif not ap.available:
@@ -795,6 +798,8 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     waiting = ap.waiting()
     return {"delivery": via, "label": label, "mode": session.runner.mode.value,
             "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"]} if waiting else None,
+            "actions": _web_actions(session),
+            "paused": not ap.enabled and _can_switch_autopilot(session) is None,
             "modes": [[mode.value, name, note] for mode, (name, note) in _MODES.items()],
             "target": target.id, "target_name": target.name,
             "target_pending": pending.id if pending is not None else None,
@@ -833,6 +838,8 @@ def _deliver_web_messages(session: RelaySession) -> None:
     _announce_mode(session)
     if session.chat_log.take_finish():
         _use_answer_so_far(session)
+    for action in session.chat_log.take_actions():
+        _web_action(session, action)
     ctx = session.runner.ctx
     while True:
         target = session.chat_log.take_switch()
@@ -850,6 +857,108 @@ def _deliver_web_messages(session: RelaySession) -> None:
             else:
                 via = _deliver(session, _format_followup_task(text, ctx), "your task")
             session.chat_log.update(entry_id, state=via)
+
+
+def _can_switch_autopilot(session: RelaySession) -> str | None:
+    """Why the browser autopilot cannot be turned on here, or None if it can."""
+    if not session.auto_watch:
+        return "The browser autopilot needs the clipboard watch: run chatcode in a terminal without --manual."
+    if session.autopilot.bridge is None:
+        return "The Chrome bridge is off (--no-bridge), so messages go through the clipboard."
+    if session.autopilot.provider == "clipboard":
+        return "Messages go through the clipboard. To have them typed in, pick a chat in the web UI's chat view."
+    return None
+
+
+def _switch_autopilot(session: RelaySession, enable: bool) -> str:
+    """Turn the browser autopilot on or off, as [g] does, and send the message held while it was paused.
+
+    Returns what happened, for the web UI's chat view.
+    """
+    ap = session.autopilot
+    why_not = _can_switch_autopilot(session)
+    if why_not is not None:
+        console.print(f"[yellow]{escape(why_not)}[/yellow]")
+        return why_not
+    ap.enabled = enable
+    ap.auto_turns = 0
+    held, session.held_outbound = session.held_outbound, None
+    if not enable:
+        console.print("[yellow]browser autopilot off: messages go through the clipboard again.[/yellow]")
+        return "Browser autopilot off: messages are copied to the clipboard."
+    console.print("[green]Browser autopilot on.[/green]")
+    message = f"Browser autopilot on: messages are typed into {ap.name} again."
+    if not ap.available:
+        console.print("[dim]Connect or reload the Chrome extension to use the selected adapter.[/dim]")
+        message += " Connect or reload the Chrome extension to use it."
+    if held is not None:
+        text, what, images = held
+        _deliver(session, text, what, images=images)
+    return message
+
+
+# What the web UI's chat view can ask for when something went wrong, as the terminal's keys do.
+WEB_ACTIONS = {
+    "resend": "Send the last message again",
+    "copy": "Copy the last message to the clipboard",
+    "clipboard": "Run the tool calls on the clipboard",
+    "resume": "Turn the browser autopilot on",
+    "pause": "Turn the browser autopilot off",
+}
+
+
+def _web_actions(session: RelaySession) -> list[list[str]]:
+    """The actions that make sense now, as [action, label], for the chat view's recovery menu."""
+    ap, last = session.autopilot, session.relay_state.last_outbound_text
+    available = {
+        "resend": bool(last) and ap.waiting() is None,
+        "copy": bool(last),
+        "clipboard": True,
+        "resume": not ap.enabled and _can_switch_autopilot(session) is None,
+        "pause": ap.enabled and _can_switch_autopilot(session) is None,
+    }
+    return [[action, label] for action, label in WEB_ACTIONS.items() if available[action]]
+
+
+def _web_action(session: RelaySession, action: str) -> None:
+    """Do what the chat view's recovery menu asked: [r], [p] and [g] from the web UI, or send the last message again."""
+    ap, relay_state, chat_log = session.autopilot, session.relay_state, session.chat_log
+    console.print(Text.assemble(("Web UI: ", "bold cyan"), WEB_ACTIONS.get(action, action)))
+    last = relay_state.last_outbound_text
+    if action in ("resend", "copy") and not last:
+        chat_log.add("notice", "Nothing has been sent to the chat yet.")
+    elif action == "resend":
+        # A startup prompt starts a new chat again; anything else goes to the chat it was meant for.
+        typing = ap.active
+        via = _deliver(session, last, "the last message again", new_chat=last.lstrip().startswith(BOOTSTRAP_HEADER))
+        if via == "browser":
+            chat_log.add("notice", f"Sent the last message to {ap.name} again.")
+        elif typing:
+            pass  # typing it in failed, and _deliver has said why
+        elif via == "clipboard":
+            chat_log.add("notice", "Copied the last message to the clipboard: paste it into the chat.")
+        else:
+            chat_log.add("notice", "Could not copy the last message to the clipboard: copy it from the terminal.")
+    elif action == "copy":
+        try:
+            relay_state.publish_outbound(last)
+        except clipboard.ClipboardError as exc:
+            chat_log.add("notice", f"Could not copy the last message: {exc}")
+        else:
+            console.print("[green]✓ Re-copied last outbound message to clipboard.[/green]")
+            chat_log.add("notice", f"Copied the last message ({len(last):,} characters) to the clipboard.")
+    elif action == "clipboard":
+        try:
+            text = clipboard.get_text()
+        except clipboard.ClipboardError as exc:
+            chat_log.add("notice", f"Could not read the clipboard: {exc}")
+            return
+        if not text or parse_relay_message(text).kind == "ignored":
+            chat_log.add("notice", "The clipboard has no tool calls. Copy the chat's answer, then try again.")
+            return
+        _handle_inbound_text(text, session, source="manual")
+    elif action in ("resume", "pause"):
+        chat_log.add("notice", _switch_autopilot(session, action == "resume"))
 
 
 def _use_answer_so_far(session: RelaySession) -> None:
@@ -1097,27 +1206,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         return True
 
     if key == "g":
-        if not session.auto_watch:
-            console.print("The browser autopilot needs the clipboard watch: run chatcode in a terminal without --manual.")
-            return True
-        if ap.bridge is None:
-            console.print("[yellow]The Chrome bridge is off (--no-bridge), so messages go through the clipboard.[/yellow]")
-            return True
-        if ap.provider == "clipboard":
-            console.print("Messages go through the clipboard. To have them typed in, pick a chat in the web UI's chat view ([bold]w[/bold] opens it).")
-            return True
-        ap.enabled = not ap.enabled
-        ap.auto_turns = 0
-        held, session.held_outbound = session.held_outbound, None
-        if not ap.enabled:
-            console.print("[yellow]browser autopilot off: messages go through the clipboard again.[/yellow]")
-            return True
-        console.print("[green]Browser autopilot on.[/green]")
-        if not ap.available:
-            console.print("[dim]Connect or reload the Chrome extension to use the selected adapter.[/dim]")
-        if held is not None:
-            text, what, images = held
-            _deliver(session, text, what, images=images)
+        _switch_autopilot(session, not ap.enabled)
         return True
 
     if key == "a":

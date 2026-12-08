@@ -21,7 +21,9 @@ To use another chat, pick it in the web UI: the globe menu in the chat view's he
 
 Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension, and 0.8 for the chat view to show how an answer is coming along; the chat view asks you to reload an older one.
 
-The startup prompt is short. It says how to send a tool call, and lists the few tools a shell can't replace: editing files so you can review the change, screenshots and images, and pages open in Chrome. For everything else, the chat uses the PowerShell commands it already knows. chatcode reads tool calls the way chatbots tend to write them:
+The startup prompt is short. It says how to send a tool call, and lists the few tools a shell can't replace: editing files so you can review the change, screenshots and images, and pages open in Chrome. For everything else, the chat uses the PowerShell commands it already knows. The prompt also lists the folder's top-level folders and files, so the chat knows where it is. In a Git checkout it adds the branch and the number of files in each folder, and leaves out the files Git ignores. Outside Git it leaves out hidden entries and folders such as `node_modules`. After 40 entries it gives only the number of the rest.
+
+chatcode reads tool calls the way chatbots tend to write them:
 
 - tool and argument names such as `shell`, `read_file`, `file_path` or `old_string`;
 - OpenAI-style calls whose arguments are a JSON string;
@@ -47,7 +49,7 @@ On sites other than Gemini:
 
 To try a chatbot that isn't in the menu, sign in to it in Chrome, choose **Other website…**, and give the address of its new-chat page. chatcode sends it the startup prompt; whether the model then follows the tool-call format is up to the model.
 
-`chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal turns the autopilot on or off at any time.
+`chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal, or the chat view's **Recover…** menu, turns the autopilot on or off at any time.
 
 ## Several terminals
 
@@ -86,6 +88,17 @@ Drop files onto the workspace or use **Upload files** to add them to the reposit
 
 **Chat** shows the relay conversation: your tasks, the assistant's replies, and each batch of tool calls as it runs. A message sent there goes to the chat the same way as **T** in the terminal: typed in by the browser adapter, or copied to the clipboard for you to paste. **New chat** starts a fresh relay chat, like **B**, and uses any text in the box as its first task. The globe menu next to it picks the chat to type into (see [Choose a chat](#choose-a-chat)). `chatcode --ui` has no relay session, so its chat view only explains how to start one.
 
+When the relay gets stuck, the **Recover…** menu in the chat header does what the terminal's keys do. It lists only the options that apply at the time:
+
+| Option | Terminal key | What it does |
+| --- | --- | --- |
+| Send the last message again | | Types the last message into the chat again. If it was the startup prompt, it starts a new chat. |
+| Copy the last message to the clipboard | **R** | Copies it for you to paste into the chat yourself. |
+| Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |
+| Turn the browser autopilot on / off | **G** | Turning it on sends any message that was waiting for it. |
+
+When a message cannot be typed in, or the chat drops it, the notice in the chat has a **Send again** button. When the autopilot pauses after too many automatic turns in a row, the bar above the message box has **Turn the autopilot on**, which sends the waiting message.
+
 ### Approvals
 
 A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the sidebar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
@@ -101,6 +114,6 @@ The menu in the chat header sets the approval mode, as **A** does in the termina
 
 Read-only commands are PowerShell commands that only look, such as `dir`, `Get-Content`, `Select-String`, `Get-Process`, and `git status`, `diff` or `log`. chatcode checks every part of a command, and any command it is not sure of asks, including anything with a script block, redirection or a call to a program it doesn't know. Commands for `cmd.exe` always ask.
 
-Calls with a safety warning ask in every mode. Warnings cover recursive or forced deletes, registry, permission and account changes, Windows system folders, permanent deletes, forced process kills, pushes to `main` or `master`, and force pushes. Auto mode runs every other command and file change as soon as the chat sends it. Use it with a chat you trust, in work you can restore, such as a Git checkout with everything committed. The browser autopilot still pauses after `--max-auto-turns` automatic turns in a row.
+Calls with a safety warning ask in every mode. Warnings cover recursive or forced deletes, registry, permission and account changes, Windows system folders, permanent deletes, forced process kills, pushes to `main` or `master`, and force pushes. Auto mode runs every other command and file change as soon as the chat sends it. Use it with a chat you trust, in work you can restore, such as a Git checkout with everything committed. The browser autopilot still pauses after `--max-auto-turns` automatic turns in a row. Turn it back on in the chat view, or with **G** in the terminal.
 
 For browser-assisted chat relay setup, see the [Chrome extension guide](chrome-extension/README.md).

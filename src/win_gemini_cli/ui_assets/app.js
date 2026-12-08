@@ -447,7 +447,19 @@ function chatEntry(e) {
   if (e.role === "approval") return approvalEntry(e);
   if (e.role === "notice" || (e.role === "user" && e.new_chat && !e.text)) {
     const text = e.role === "notice" ? e.text : "Started a new relay chat. " + (userStates[e.state] || "");
-    return node("div", "msg notice", text);
+    const box = node("div", "msg notice", text);
+    if (e.role === "notice" && e.actions?.length) {
+      // A way out of what went wrong, while it is the latest news (renderChat hides it after).
+      const actions = node("div", "notice-actions");
+      for (const action of e.actions) {
+        const button = node("button", "small-tool", noticeActions[action] || action);
+        button.dataset.action = action;
+        button.onclick = () => runAction(action);
+        actions.append(button);
+      }
+      box.append(actions);
+    }
+    return box;
   }
   const wrap = node("div", "msg " + e.role);
   const body = node("div", "msg-body");
@@ -520,11 +532,25 @@ function renderChat(changed = []) {
   $("chat-delivery").title = status.label || "";
   $("chat-delivery").className = "chat-delivery " + (status.delivery || "");
   $("chat-delivery").hidden = !chat.available || !status.label;
-  // While the chat site's answer is awaited: what its page shows so far, and a way to stop waiting.
+  // While the chat site's answer is awaited: what its page shows so far, and a way to stop waiting. Or, with the
+  // browser autopilot off, a way to turn it back on.
   const waiting = chat.available && status.waiting;
-  $("chat-waiting").hidden = !waiting;
-  $("chat-waiting-text").textContent = waiting ? waiting.text : "";
+  const paused = chat.available && !waiting && status.paused;
+  $("chat-waiting").hidden = !waiting && !paused;
+  $("chat-waiting-text").textContent = waiting ? waiting.text : paused ? "The browser autopilot is off: messages are copied to the clipboard for you to paste." : "";
+  $("chat-waiting").querySelector(".waiting-dot").classList.toggle("paused", Boolean(paused));
   $("chat-finish").hidden = !waiting || !waiting.can_finish;
+  $("chat-resume").hidden = !paused;
+  $("chat-resume").disabled = Boolean(chat.acting);
+  renderRecover(status);
+  const offered = new Set((status.actions || []).map(([action]) => action));
+  for (const actions of log.querySelectorAll(".notice-actions")) {
+    actions.hidden = actions.parentElement !== log.lastElementChild;
+    for (const button of actions.children) {
+      button.hidden = !offered.has(button.dataset.action);
+      button.disabled = Boolean(chat.acting);
+    }
+  }
   if (!waiting) chat.finishing = false;
   $("chat-finish").disabled = Boolean(chat.finishing);
   const last = Math.max(0, ...chat.entries.keys());
@@ -610,6 +636,37 @@ async function answerApproval(id, decision, actions) {
     for (const button of buttons) button.disabled = false;
     await pollChat();
   }
+}
+
+const noticeActions = {resend: "Send again", resume: "Turn the autopilot on"};
+
+// The recovery menu: what the terminal's R, P and G keys do, and sending the last message again.
+function renderRecover(status) {
+  const pick = $("chat-recover-pick"), select = $("chat-recover"), actions = status.actions || [];
+  const key = JSON.stringify(actions);
+  if (select.dataset.options !== key) {
+    select.dataset.options = key;
+    const placeholder = node("option", "", "Recover…");
+    placeholder.value = "";
+    select.replaceChildren(placeholder, ...actions.map(([value, label]) => {
+      const option = node("option", "", label);
+      option.value = value;
+      return option;
+    }));
+  }
+  select.value = "";
+  select.disabled = !chat.available || Boolean(chat.acting);
+  pick.hidden = !chat.available || !actions.length;
+}
+
+async function runAction(action) {
+  if (!action || chat.acting) return;
+  chat.acting = true; renderChat(); notice();
+  try {
+    await post("/api/chat/action", {action});
+    setTimeout(pollChat, 500);  // the terminal acts on it within a moment
+  } catch (e) { notice(e.message, true); }
+  finally { chat.acting = false; renderChat(); }
 }
 
 async function finishAnswer() {
@@ -718,6 +775,8 @@ $("chat-input").onkeydown = e => {
 $("chat-form").onsubmit = e => { e.preventDefault(); sendChat(); };
 $("chat-new").onclick = () => sendChat(true);
 $("chat-finish").onclick = finishAnswer;
+$("chat-resume").onclick = () => runAction("resume");
+$("chat-recover").onchange = e => runAction(e.target.value);
 $("chat-mode").onchange = setMode;
 $("chat-target").onchange = () => {
   const value = $("chat-target").value;

@@ -655,6 +655,105 @@ def test_autopilot_pauses_after_max_turns_and_g_resumes(tmp_path: Path, clipboar
     assert len(bridge.sent) == 3 and session.held_outbound is None
 
 
+def test_the_web_ui_can_turn_a_paused_autopilot_back_on(tmp_path: Path, clipboard_spy: list[str]):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge, max_auto_turns=1)
+    for n in range(2):
+        cli._handle_chat_reply(session, _reply("", CALL_JSON.replace("hello.txt", f"hello.txt?{n}")))
+    snapshot = session.chat_log.snapshot()
+    notice = snapshot["entries"][-1]
+    assert notice["role"] == "notice" and notice["actions"] == ["resume"]
+    assert notice["text"].endswith("Turn it back on to send the waiting message and carry on.")
+    assert snapshot["status"]["paused"] is True
+    assert snapshot["status"]["label"] == "The browser autopilot is paused, so messages are copied to the clipboard."
+
+    session.chat_log.request_action("resume")
+    cli._deliver_web_messages(session)
+    assert session.autopilot.enabled and len(bridge.sent) == 2 and session.held_outbound is None
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Browser autopilot on: messages are typed into Gemini again."
+    assert session.chat_log.snapshot()["status"]["paused"] is False
+
+
+def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path, clipboard_spy: list[str], monkeypatch):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    log = session.chat_log
+    offered = lambda: [action for action, _label in log.snapshot()["status"]["actions"]]
+    last_notice = lambda: log.snapshot()["entries"][-1]["text"]
+
+    assert offered() == ["clipboard", "pause"]
+    for wrong in ("format", None, ["resend"]):
+        with pytest.raises(ValueError, match="cannot do that"):
+            log.request_action(wrong)
+    log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert last_notice() == "Nothing has been sent to the chat yet." and bridge.sent == []
+
+    log.submit("list the scripts")
+    cli._deliver_web_messages(session)
+    assert offered() == ["resend", "copy", "clipboard", "pause"]
+    log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == 2 and bridge.sent[1]["text"] == bridge.sent[0]["text"]
+    assert not bridge.sent[1].get("new_chat") and last_notice() == "Sent the last message to Gemini again."
+
+    log.request_action("copy")
+    cli._deliver_web_messages(session)
+    assert clipboard_spy == [bridge.sent[0]["text"]]
+    assert last_notice().startswith("Copied the last message (")
+
+    # A startup prompt sent again starts a new chat again.
+    log.submit("", new_chat=True)
+    cli._deliver_web_messages(session)
+    log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1]["new_chat"] is True and bridge.sent[-1]["text"].startswith("# CHATCODE RELAY BOOTSTRAP")
+
+    # Typing it in fails: the notice says why, once, and offers to try again.
+    bridge.fail = "the Gemini tab is gone"
+    entries = len(log.snapshot()["entries"])
+    log.request_action("resend")
+    cli._deliver_web_messages(session)
+    added = log.snapshot()["entries"][entries:]
+    assert [entry["text"].split(":")[0] for entry in added] == ["Could not type into Gemini"]
+    assert added[0]["actions"] == ["resend"]
+    bridge.fail = None
+
+    log.request_action("pause")
+    cli._deliver_web_messages(session)
+    assert not session.autopilot.enabled and log.snapshot()["status"]["paused"] is True
+    assert offered() == ["resend", "copy", "clipboard", "resume"]
+    sent = len(bridge.sent)
+    log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == sent and last_notice() == "Copied the last message to the clipboard: paste it into the chat."
+    log.request_action("resume")
+    cli._deliver_web_messages(session)
+    assert session.autopilot.enabled
+
+    # [p] from the web UI: the tool calls the user copied from the chat run here.
+    monkeypatch.setattr(clipboard, "get_text", lambda: "Sure, here you go.")
+    log.request_action("clipboard")
+    cli._deliver_web_messages(session)
+    assert last_notice() == "The clipboard has no tool calls. Copy the chat's answer, then try again."
+    monkeypatch.setattr(clipboard, "get_text", lambda: "```json\n" + CALL_JSON + "\n```")
+    log.request_action("clipboard")
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1]["text"].startswith("[WINDOWS TOOL RESULT") and "win-gemini-ok" in bridge.sent[-1]["text"]
+
+
+def test_a_session_without_the_browser_offers_only_the_clipboard_actions(tmp_path: Path, clipboard_spy: list[str]):
+    session = _session(tmp_path, None)
+    session.relay_state.remember_outbound("hello")
+    assert [action for action, _label in session.chat_log.snapshot()["status"]["actions"]] == [
+        "resend", "copy", "clipboard"]
+    assert session.chat_log.snapshot()["status"]["paused"] is False
+    session.chat_log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert clipboard_spy == ["hello"]
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Copied the last message to the clipboard: paste it into the chat."
+
+
 def test_user_commands_go_through_gemini(tmp_path: Path, clipboard_spy: list[str], monkeypatch):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)

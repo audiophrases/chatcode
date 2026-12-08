@@ -37,6 +37,9 @@ class ChatLog:
         self._queued: deque[tuple[int, str, bool, Any]] = deque()
         self._answers: dict[int, str] = {}
         self._finish = False  # "Use the answer so far", until the relay acts on it
+        self._actions: deque[str] = deque()  # the recovery menu's requests, until the relay acts on them
+        # Set by the relay session: the actions it knows (send the last message again, resume the autopilot...).
+        self.known_actions: frozenset[str] = frozenset()
         self._next_id = 1
         self._rev = 0
 
@@ -156,6 +159,22 @@ class ChatLog:
         """Ask the relay to take the chat's answer as it stands, without waiting for it to look finished."""
         with self._lock:
             self._finish = True
+
+    def request_action(self, action: Any) -> None:
+        """Queue one of the recovery menu's actions for the relay, as a key pressed in the terminal would be."""
+        if not isinstance(action, str) or action not in self.known_actions:
+            raise ValueError("This session cannot do that.")
+        with self._lock:
+            if len(self._actions) >= MAX_QUEUED:
+                raise ValueError("Earlier requests are still waiting for the terminal. Try again in a moment.")
+            self._actions.append(action)
+
+    def take_actions(self) -> list[str]:
+        """The recovery menu's requests since the last call, oldest first."""
+        with self._lock:
+            taken = list(self._actions)
+            self._actions.clear()
+            return taken
 
     def take_finish(self) -> bool:
         """Whether "Use the answer so far" was pressed since the last call."""
