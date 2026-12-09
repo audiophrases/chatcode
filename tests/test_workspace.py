@@ -161,7 +161,7 @@ def test_chat_endpoints(repo: Path):
                 assert client.post("/api/chat", json={"text": "  "}, headers=headers).status_code == 400
                 entry_id = client.post("/api/chat", json={"text": " list files "}, headers=headers).json()["id"]
                 client.post("/api/chat", json={"text": "", "new_chat": True}, headers=headers)
-                assert server.chat.take() == [(entry_id, "list files", False), (entry_id + 1, "", True)]
+                assert server.chat.take() == [(entry_id, "list files", False, ()), (entry_id + 1, "", True, ())]
                 server.chat.update(entry_id, state="clipboard")
                 first = client.get("/api/chat").json()
                 assert first["status"]["label"] == "Copied."
@@ -170,6 +170,75 @@ def test_chat_endpoints(repo: Path):
                 server.chat.add("assistant", "Done.")
                 later = client.get("/api/chat", params={"since": first["rev"]}).json()
                 assert [e["text"] for e in later["entries"]] == ["Done."]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _png(width: int, height: int) -> bytes:
+    """A screenshot as the clipboard has it: a PNG, here with a transparent half."""
+    import io
+
+    from PIL import Image
+
+    picture = Image.new("RGBA", (width, height), (40, 90, 200, 255))
+    picture.paste((0, 0, 0, 0), (0, 0, width // 2, height))
+    data = io.BytesIO()
+    picture.save(data, "PNG")
+    return data.getvalue()
+
+
+def test_a_pasted_screenshot_becomes_a_preview_like_image_views(tmp_path: Path):
+    import io
+
+    from PIL import Image
+
+    from win_gemini_cli.tools.documents import PREVIEW_EDGE, pasted_image
+
+    path, small = pasted_image(_png(3000, 1000), tmp_path / "caps")
+    with Image.open(path) as preview:
+        assert preview.format == "JPEG" and preview.size == (PREVIEW_EDGE, 683)
+        assert preview.getpixel((10, 10)) == (255, 255, 255)  # transparency on white
+    with Image.open(io.BytesIO(small)) as thumbnail:
+        assert thumbnail.format == "JPEG" and max(thumbnail.size) == 480
+    with pytest.raises(ValueError, match="not an image"):
+        pasted_image(b"not an image", tmp_path / "caps")
+
+
+def test_screenshots_pasted_in_the_chat_box_go_with_the_message(repo: Path, tmp_path: Path):
+    import base64
+
+    from win_gemini_cli.tools.documents import pasted_image
+
+    url = "data:image/png;base64," + base64.b64encode(_png(300, 200)).decode()
+    with WorkspaceServer(repo) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with httpx.Client(base_url=server.url, trust_env=False) as client:
+                headers = {"Origin": server.url, "X-Workspace-Request": "1"}
+
+                def send(**message):
+                    return client.post("/api/chat", json=message, headers=headers)
+
+                server.chat = log = ChatLog()
+                assert "cannot send images" in send(text="look", images=[url]).json()["error"]
+                log.attach_image = lambda data: pasted_image(data, tmp_path / "caps")
+                first = send(text="what is wrong here?", images=[url]).json()["id"]
+                second = send(text="", images=[url, url]).json()["id"]  # an image needs no words
+                [(id1, text, new_chat, images), (id2, _, _, two)] = log.take()
+                assert (id1, text, new_chat, id2, len(two)) == (first, "what is wrong here?", False, second, 2)
+                assert images[0].suffix == ".jpg" and images[0].parent == tmp_path / "caps" and images[0].exists()
+                # The chat shows a small copy of each.
+                entries = client.get("/api/chat").json()["entries"]
+                assert [len(e["images"]) for e in entries] == [1, 2]
+                assert entries[0]["images"][0].startswith("data:image/jpeg;base64,")
+                # Anything else is refused, and nothing is queued.
+                assert "data: URLs" in send(text="x", images=["data:text/plain;base64,aGk="]).json()["error"]
+                assert "not an image" in send(text="x", images=["data:image/png;base64,bm90IGFuIGltYWdl"]).json()["error"]
+                assert "at most 4" in send(text="x", images=[url] * 5).json()["error"]
+                assert send(text="x", images="nope").status_code == 400
+                assert log.take() == []
         finally:
             server.shutdown()
             thread.join()

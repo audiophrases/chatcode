@@ -280,9 +280,19 @@ dialog.wide { width: min(640px,94vw) }
 .link-empty { color: var(--muted); font-size: .88rem; padding: 12px 0 }
 .link-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: .78rem; color: var(--muted) }
 .notice-actions[hidden], .notice-actions button[hidden] { display: none }
-.chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 10px 12px; background: white }
+.chat-compose { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 10px 12px; background: white }
+.chat-compose.dragging { background: #eef3ff; outline: 2px dashed #9cafda; outline-offset: -5px }
+/* Images pasted into the message box, above it, each with a button that takes it out again. */
+.chat-attachments { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px }
+.attachment { position: relative; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #f6f8fc }
+.attachment img { display: block; height: 64px; max-width: 180px; object-fit: cover }
+.chat-compose .attachment-remove { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: #20283acc; color: white }
+.attachment-remove:hover:not(:disabled) { background: #20283a; border-color: transparent }
+.attachment-remove .icon { width: 12px; height: 12px }
+.msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px }
+.msg-images img { display: block; max-width: 100%; max-height: 220px; border-radius: 7px; background: white }
 /* It grows with the message (fitChatInput), up to half the window, then scrolls. */
-.chat-compose textarea { min-height: 44px; max-height: 50vh; resize: none; overflow-y: auto }
+.chat-compose textarea { flex: 1 1 0; width: auto; min-width: 0; min-height: 44px; max-height: 50vh; resize: none; overflow-y: auto }
 .chat-compose button { min-height: 44px }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85rem }dd { margin: 0 }kbd { background: #f4f6fb; border: 1px solid #d5dce6; border-radius: 4px; padding: 2px 4px }
 @media (min-width: 1650px) { .panes { grid-template-columns: minmax(330px, .75fr) 2fr } }

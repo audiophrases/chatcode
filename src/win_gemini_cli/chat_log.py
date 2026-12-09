@@ -13,15 +13,18 @@ still goes to the chat it was typed for, and one typed after it goes to the new 
 
 from __future__ import annotations
 
+import base64
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 MAX_ENTRIES = 200
 MAX_TEXT = 20_000
 MAX_QUEUED = 10
+MAX_IMAGES = 4  # pasted into one message
 
 
 class ChatLog:
@@ -31,10 +34,13 @@ class ChatLog:
         self.set_mode: Callable[[str], None] | None = None
         # Set by the relay session: checks the web UI's choice of chat and returns it, raising ValueError if invalid.
         self.check_target: Callable[[Any], Any] | None = None
+        # Set by the relay session: turns an image pasted in the web UI into (preview to attach to the message, small
+        # JPEG for the chat to show), raising ValueError for one it cannot read.
+        self.attach_image: Callable[[bytes], tuple[Path, bytes]] | None = None
         self._lock = threading.Lock()
         self._entries: list[dict[str, Any]] = []
-        # Messages as (entry id, text, new chat, None), and chat switches as (0, "", False, target).
-        self._queued: deque[tuple[int, str, bool, Any]] = deque()
+        # Messages as (entry id, text, new chat, None, images to attach), and chat switches as (0, "", False, target, ()).
+        self._queued: deque[tuple[int, str, bool, Any, tuple[Path, ...]]] = deque()
         self._answers: dict[int, str] = {}
         self._finish = False  # "Use the answer so far", until the relay acts on it
         self._actions: deque[str] = deque()  # the recovery menu's requests, until the relay acts on them
@@ -116,18 +122,28 @@ class ChatLog:
             raise ValueError("Choose an approval mode.")
         self.set_mode(mode)
 
-    def submit(self, text: str, *, new_chat: bool = False) -> int:
-        """Queue a message typed in the web UI for the relay to deliver."""
+    def submit(self, text: str, *, new_chat: bool = False, images: Sequence[bytes] = ()) -> int:
+        """Queue a message typed in the web UI, and the images pasted with it, for the relay to deliver."""
         text = text.strip()
-        if not text and not new_chat:
+        if not text and not new_chat and not images:
             raise ValueError("Type a message first.")
         if len(text) > MAX_TEXT:
             raise ValueError(f"Messages are limited to {MAX_TEXT:,} characters.")
+        if len(images) > MAX_IMAGES:
+            raise ValueError(f"Attach at most {MAX_IMAGES} images to one message.")
+        if images and self.attach_image is None:
+            raise ValueError("This session cannot send images.")
         with self._lock:
             if len(self._queued) >= MAX_QUEUED:
                 raise ValueError("Earlier messages are still waiting for the terminal. Try again once they are sent.")
-            entry_id = self._add("user", text, {"state": "queued", "new_chat": new_chat})
-            self._queued.append((entry_id, text, new_chat, None))
+        # Outside the lock: reading and scaling a screenshot takes a moment, and the relay polls the transcript.
+        attached = [self.attach_image(data) for data in images] if self.attach_image else []
+        fields: dict[str, Any] = {"state": "queued", "new_chat": new_chat}
+        if attached:
+            fields["images"] = ["data:image/jpeg;base64," + base64.b64encode(small).decode("ascii") for _, small in attached]
+        with self._lock:
+            entry_id = self._add("user", text, fields)
+            self._queued.append((entry_id, text, new_chat, None, tuple(path for path, _ in attached)))
             return entry_id
 
     def change_target(self, data: Any) -> None:
@@ -138,18 +154,19 @@ class ChatLog:
         with self._lock:
             if len(self._queued) >= MAX_QUEUED:
                 raise ValueError("Earlier messages are still waiting for the terminal. Try again once they are sent.")
-            self._queued.append((0, "", False, target))
+            self._queued.append((0, "", False, target, ()))
 
-    def take(self, limit: int | None = None) -> list[tuple[int, str, bool]]:
-        """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat).
+    def take(self, limit: int | None = None) -> list[tuple[int, str, bool, tuple[Path, ...]]]:
+        """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat,
+        images to attach).
 
         Stops at a queued chat switch: take_switch() returns that.
         """
         taken = []
         with self._lock:
             while self._queued and self._queued[0][3] is None and (limit is None or len(taken) < limit):
-                entry_id, text, new_chat, _ = self._queued.popleft()
-                taken.append((entry_id, text, new_chat))
+                entry_id, text, new_chat, _, images = self._queued.popleft()
+                taken.append((entry_id, text, new_chat, images))
         return taken
 
     def take_switch(self) -> Any | None:

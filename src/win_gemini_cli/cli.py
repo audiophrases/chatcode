@@ -54,6 +54,7 @@ from .safety import SafetyAssessment
 from .sessions import COLOR_HEX, SessionInfo, SessionRegistry, session_color, session_tag
 from .tools import get_all_tools
 from .tools.browser import format_picked_element_message
+from .tools.documents import pasted_image
 from .web_ui import WorkspaceServer, folder_root, run_workspace
 
 if sys.platform == "win32":
@@ -447,6 +448,7 @@ class RelaySession:
         self.chat_log.check_target = chat_targets.parse_target
         self.chat_log.known_actions = frozenset(WEB_ACTIONS)
         self.chat_log.list_chats = lambda: _chat_tabs(self)
+        self.chat_log.attach_image = lambda data: pasted_image(data, self.runner.ctx.captures_dir)
         self.mode_shown = self.runner.mode
 
     def close_workspace(self) -> None:
@@ -1384,15 +1386,25 @@ def _deliver_web_messages(session: RelaySession) -> None:
         queued = session.chat_log.take()
         if not queued:
             return
-        for entry_id, text, new_chat in queued:
-            console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
+        for entry_id, text, new_chat, images in queued:
+            pasted = f" (+{len(images)} image{'s' if len(images) > 1 else ''})" if images else ""
+            console.print(Text.assemble(("Web UI: ", "bold cyan"), (text or "start a new chat") + pasted))
+            if images:
+                # [i] copies them, should they have to be pasted into the chat by hand.
+                session.runner.last_artifacts = [str(path) for path in images]
+                text = text or ("Look at the attached image." if len(images) == 1 else "Look at the attached images.")
             if new_chat:
                 prompt = build_bootstrap_prompt(get_all_tools(), ctx, task=text or None)
                 session.relink = False
-                via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True)
+                via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True, images=images)
             else:
-                via = _deliver(session, _task_message(session, text), "your task")
+                via = _deliver(session, _task_message(session, text), "your task", images=images)
             session.chat_log.update(entry_id, state=via)
+            if images and via == "clipboard":
+                which = "image" if len(images) == 1 else "images"
+                session.chat_log.add("notice", f"The {which} did not go with the message. Paste the message into the "
+                                               f"chat, then add the {which}: press I in the terminal to copy "
+                                               f"{'it' if len(images) == 1 else 'each one'}, or paste your screenshot again.")
 
 
 def _can_switch_autopilot(session: RelaySession) -> str | None:
@@ -2154,7 +2166,10 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
             sys.stdout.flush()
             continue
         if queued := session.chat_log.take(limit=1):
-            entry_id, text, _ = queued[0]
+            entry_id, text, _, images = queued[0]
+            if images:
+                session.runner.last_artifacts = [str(path) for path in images]
+                console.print(r"[cyan]The message came with images: press \[i] to copy each one into the chat.[/cyan]")
             console.print()
             console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
             return text or None, entry_id

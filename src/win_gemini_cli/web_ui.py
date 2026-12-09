@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import subprocess
@@ -18,6 +19,8 @@ from .workspace import UPLOAD_BYTES, Workspace
 ASSETS = Path(__file__).with_name("ui_assets")
 STATIC_FILES = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icons.svg": "icons.svg"}
 ACTION_BYTES = 64 * 1024
+IMAGE_BYTES = 10 * 1024 * 1024  # one image pasted into the chat box
+MESSAGE_BYTES = 64 * 1024 * 1024  # a chat message with its images, as base64 in JSON
 CHAT_ROUTES = ("/api/chat", "/api/chat/approval", "/api/chat/mode", "/api/chat/target", "/api/chat/finish",
                "/api/chat/action", "/api/chat/tabs", "/api/chat/link")
 GIT_ERRORS = (ValueError, OSError, subprocess.SubprocessError)
@@ -53,6 +56,16 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.url = "http://" + self.authority
 
 
+def _image_bytes(url: object) -> bytes:
+    """An image pasted into the chat box, sent as a data: URL."""
+    head, _, encoded = url.partition(",") if isinstance(url, str) else ("", "", "")
+    if not head.startswith("data:image/") or not head.endswith(";base64"):
+        raise ValueError("Expected images as data: URLs.")
+    if len(encoded) > IMAGE_BYTES * 4 // 3 + 4:
+        raise ValueError(f"Images are limited to {IMAGE_BYTES // (1024 * 1024)} MiB each.")
+    return base64.b64decode(encoded, validate=True)
+
+
 class WorkspaceRequest(BaseHTTPRequestHandler):
     server: WorkspaceServer
 
@@ -83,8 +96,8 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
             raise ValueError("Incomplete request.")
         return body
 
-    def read_object(self) -> dict | None:
-        body = self.read_body(ACTION_BYTES)
+    def read_object(self, limit: int = ACTION_BYTES) -> dict | None:
+        body = self.read_body(limit)
         if body is None:
             return None
         data = json.loads(body)
@@ -96,7 +109,7 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
         chat = self.server.chat
         if write:
             # Read the body even to refuse it: Windows resets a connection closed with unread data.
-            data = self.read_object()
+            data = self.read_object(MESSAGE_BYTES if path == "/api/chat" else ACTION_BYTES)
             if data is None:
                 return None
             if chat is None:
@@ -122,10 +135,10 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
             if path == "/api/chat/link":
                 chat.link_chat(data.get("tab_id"))
                 return self.respond(200, {"ok": True})
-            text, new_chat = data.get("text", ""), data.get("new_chat", False)
-            if not isinstance(text, str) or not isinstance(new_chat, bool):
+            text, new_chat, images = data.get("text", ""), data.get("new_chat", False), data.get("images", [])
+            if not isinstance(text, str) or not isinstance(new_chat, bool) or not isinstance(images, list):
                 raise ValueError("Expected a chat message.")
-            return self.respond(200, {"id": chat.submit(text, new_chat=new_chat)})
+            return self.respond(200, {"id": chat.submit(text, new_chat=new_chat, images=[_image_bytes(i) for i in images])})
         if path == "/api/chat/tabs":
             # The chats open in Chrome, from the extension: this can take a few seconds.
             if chat is None:
@@ -141,11 +154,23 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
             since = 0
         return self.respond(200, {"available": True, **chat.snapshot(since)})
 
+    def refuse(self, error: str):
+        """Turn a request away. Its body, if small, is read first: Windows resets a connection closed with unread
+        data, and the client then sees the connection drop rather than this answer."""
+        try:
+            size = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            size = 0
+        if 0 < size <= ACTION_BYTES:
+            self.connection.settimeout(30)
+            self.rfile.read(size)
+        return self.respond(403, {"error": error})
+
     def serve(self, write: bool):
         if self.headers.get("Host") != self.server.authority:
-            return self.respond(403, {"error": "Use the local workspace URL."})
+            return self.refuse("Use the local workspace URL.")
         if write and (self.headers.get("Origin") != self.server.url or self.headers.get("X-Workspace-Request") != "1"):
-            return self.respond(403, {"error": "Open the local workspace to make changes."})
+            return self.refuse("Open the local workspace to make changes.")
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         workspace = self.server.workspace

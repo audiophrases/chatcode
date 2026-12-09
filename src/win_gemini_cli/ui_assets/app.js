@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 const state = { repo: null, view: "tree", sourceView: "tree", selected: null, busy: false, pendingFiles: [], push: null, discard: null };
-const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false, targetBusy: false };
+const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false, targetBusy: false, images: [] };
 const pageTitle = document.title;
 const BRAND_COLOR = "#466ce4";  // .brand-icon in style.css
 
@@ -122,7 +122,7 @@ function controls() {
   $("picker").disabled = busy;
   $("push-submit").disabled = busy;
   for (const btn of document.querySelectorAll(".stage-btn, .group-action, #branch-list button")) btn.disabled = busy;
-  $("chat-send").disabled = !chat.available || chat.sending || !$("chat-input").value.trim();
+  $("chat-send").disabled = !chat.available || chat.sending || (!$("chat-input").value.trim() && !chat.images.length);
   $("chat-new").disabled = !chat.available || chat.sending;
   $("chat-input").disabled = !chat.available;
   $("chat-mode").disabled = !chat.available || chat.modeBusy;
@@ -521,6 +521,21 @@ function chatEntry(e) {
     if (e.delivery) meta.push(resultStates[e.delivery] || "");
   } else {
     body.textContent = e.text;
+    if (e.images?.length) {
+      // The images pasted with the message, as small copies: Gemini got the larger previews.
+      const pictures = node("div", "msg-images");
+      for (const url of e.images) {
+        const picture = node("img");
+        picture.src = url; picture.alt = "Pasted image";
+        // It loads after the log scrolled to its end: keep the end in view if it was.
+        picture.onload = () => {
+          const log = $("chat-log");
+          if (log.scrollHeight - log.scrollTop - log.clientHeight <= picture.offsetHeight + 40) log.scrollTop = log.scrollHeight;
+        };
+        pictures.append(picture);
+      }
+      body.prepend(pictures);
+    }
     if (e.role === "user") {
       if (e.new_chat) meta.push("New chat");
       meta.push(userStates[e.state] || "");
@@ -918,14 +933,61 @@ function fitChatInput() {
   else box.style.removeProperty("height");
 }
 
+// Screenshots pasted or dropped into the message box go with the message, to Gemini only: the extension attaches
+// images there alone. They travel as data: URLs, which the page's security policy allows for images (blob: it does not).
+const MAX_IMAGES = 4, MAX_IMAGE_MIB = 10;  // as chat_log.MAX_IMAGES and web_ui.IMAGE_BYTES
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function attachImages(files) {
+  const status = chat.status || {};
+  if (status.target && status.target !== "gemini") {
+    notice("Only Gemini takes screenshots from chatcode. Paste it into " + (status.target_name || "the chat") + " yourself.", true);
+    return;
+  }
+  notice();
+  for (const file of files) {
+    if (chat.images.length >= MAX_IMAGES) { notice("Attach at most " + MAX_IMAGES + " images to one message.", true); break; }
+    if (file.size > MAX_IMAGE_MIB * 1024 * 1024) { notice("Images are limited to " + MAX_IMAGE_MIB + " MiB each.", true); continue; }
+    try { chat.images.push(await readImage(file)); }
+    catch { notice("Could not read the pasted image.", true); }
+  }
+  renderAttachments();
+}
+
+function renderAttachments() {
+  const strip = $("chat-attachments");
+  strip.replaceChildren(...chat.images.map((url, index) => {
+    const item = node("span", "attachment"), picture = node("img"), remove = node("button", "attachment-remove");
+    picture.src = url; picture.alt = "Image " + (index + 1) + " to send";
+    remove.type = "button"; remove.title = "Remove this image"; remove.setAttribute("aria-label", "Remove image " + (index + 1));
+    remove.append(icon("x"));
+    remove.onclick = () => { chat.images.splice(index, 1); renderAttachments(); $("chat-input").focus(); };
+    item.append(picture, remove);
+    return item;
+  }));
+  strip.hidden = !chat.images.length;
+  controls();
+}
+
+const imageFiles = list => [...(list || [])].filter(file => file.type.startsWith("image/"));
+
 async function sendChat(newChat = false) {
-  const text = $("chat-input").value.trim();
-  if (chat.sending || !chat.available || (!text && !newChat)) return;
+  const text = $("chat-input").value.trim(), images = chat.images;
+  if (chat.sending || !chat.available || (!text && !newChat && !images.length)) return;
   chat.sending = true; controls(); notice();
   try {
-    await post("/api/chat", {text, new_chat:newChat});
+    await post("/api/chat", {text, new_chat:newChat, images});
     $("chat-input").value = "";
     fitChatInput();
+    chat.images = []; renderAttachments();
   } catch (e) { notice(e.message, true); }
   finally {
     chat.sending = false; controls();
@@ -972,6 +1034,28 @@ $("chat-input").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
 };
 $("chat-form").onsubmit = e => { e.preventDefault(); sendChat(); };
+$("chat-input").addEventListener("paste", e => {
+  // Text copied together with a picture of it (cells from Excel, a page from Word) pastes as the text.
+  const files = imageFiles(e.clipboardData?.files);
+  if (!files.length || e.clipboardData.getData("text/plain")) return;
+  e.preventDefault();
+  attachImages(files);
+});
+$("chat-form").addEventListener("dragover", e => {
+  if (![...(e.dataTransfer?.items || [])].some(item => item.kind === "file")) return;
+  e.preventDefault();
+  $("chat-form").classList.add("dragging");
+});
+$("chat-form").addEventListener("dragleave", e => {
+  if (!$("chat-form").contains(e.relatedTarget)) $("chat-form").classList.remove("dragging");
+});
+$("chat-form").addEventListener("drop", e => {
+  $("chat-form").classList.remove("dragging");
+  const files = imageFiles(e.dataTransfer?.files);
+  if (!files.length) return;
+  e.preventDefault();
+  attachImages(files);
+});
 $("chat-new").onclick = () => sendChat(true);
 $("chat-finish").onclick = finishAnswer;
 $("chat-resume").onclick = () => runAction("resume");

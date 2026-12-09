@@ -85,6 +85,44 @@ def handle_document_read(args: dict[str, Any], ctx: ExecutionContext) -> ToolExe
         return fail(str(exc))
 
 
+def _flatten(original: Image.Image) -> Image.Image:
+    """An image as a preview: at most PREVIEW_EDGE pixels a side, upright, transparency on white, in RGB."""
+    if original.width * original.height > 64_000_000:
+        raise ValueError("Image exceeds the 64 megapixel preview limit.")
+    original.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
+    rgba = ImageOps.exif_transpose(original).convert("RGBA")
+    preview = Image.new("RGB", rgba.size, "white")
+    preview.paste(rgba, mask=rgba.getchannel("A"))
+    return preview
+
+
+def _save_preview(preview: Image.Image, captures_dir: Path) -> Path:
+    captures_dir.mkdir(parents=True, exist_ok=True)
+    output = captures_dir / f"preview-{uuid4().hex}.jpg"
+    try:
+        preview.save(output, "JPEG", quality=88)
+    except OSError:
+        output.unlink(missing_ok=True)
+        raise
+    return output
+
+
+def pasted_image(data: bytes, captures_dir: Path, thumbnail_edge: int = 480) -> tuple[Path, bytes]:
+    """An image pasted into the web UI's chat box, as a preview to attach to the message the way image_view makes
+    them, and a small JPEG of it for the chat to show. Raises ValueError for anything that is not a readable image."""
+    try:
+        with Image.open(io.BytesIO(data), formats=_IMAGE_FORMATS) as original:
+            preview = _flatten(original)
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"This is not an image chatcode can read ({exc}).") from None
+    output = _save_preview(preview, captures_dir)
+    small = preview.copy()
+    small.thumbnail((thumbnail_edge, thumbnail_edge), Image.Resampling.LANCZOS)
+    thumbnail = io.BytesIO()
+    small.save(thumbnail, "JPEG", quality=80)
+    return output, thumbnail.getvalue()
+
+
 def handle_image_view(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
     try:
         path = resolve_windows_path(get_str(args, "path", required=True), ctx.cwd)
@@ -108,19 +146,8 @@ def handle_image_view(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecut
                 return fail("The page argument selects a PDF page. Images use the first frame.")
             source = io.BytesIO(read_zip_member(path, member)) if member else path
             with Image.open(source, formats=_IMAGE_FORMATS) as original:
-                if original.width * original.height > 64_000_000:
-                    return fail("Image exceeds the 64 megapixel preview limit.")
-                original.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.Resampling.LANCZOS)
-                rgba = ImageOps.exif_transpose(original).convert("RGBA")
-                preview = Image.new("RGB", rgba.size, "white")
-                preview.paste(rgba, mask=rgba.getchannel("A"))
-        ctx.captures_dir.mkdir(parents=True, exist_ok=True)
-        output = ctx.captures_dir / f"preview-{uuid4().hex}.jpg"
-        try:
-            preview.save(output, "JPEG", quality=88)
-        except OSError:
-            output.unlink(missing_ok=True)
-            raise
+                preview = _flatten(original)
+        output = _save_preview(preview, ctx.captures_dir)
         return ToolExecutionOutput(
             ok=True,
             output=f"{name}: {preview.width}×{preview.height} preview {output.name}, to be attached to this message as an image.",

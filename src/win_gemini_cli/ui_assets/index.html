@@ -81,7 +81,8 @@
           <button id="chat-resume" class="small-tool" title="Type messages into the chat again, and send the one that is waiting.">Turn the autopilot on</button></div>
         <div id="chat-delivery" class="chat-delivery" role="status" hidden></div>
         <form id="chat-form" class="chat-compose">
-          <textarea id="chat-input" rows="2" maxlength="20000" placeholder="Ask the assistant to do something…" aria-label="Message"></textarea>
+          <div id="chat-attachments" class="chat-attachments" aria-label="Images to send with the message" hidden></div>
+          <textarea id="chat-input" rows="2" maxlength="20000" placeholder="Ask the assistant to do something… Paste screenshots with Ctrl+V." aria-label="Message"></textarea>
           <button type="submit" id="chat-send" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#send"></use></svg> Send</button>
         </form>
       </section>
@@ -111,7 +112,7 @@
         <button type="submit" id="site-submit" class="primary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"></use></svg> Use this chat</button>
       </form></section>
     <section id="help-panel" hidden><span class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg></span><h2>Keyboard shortcuts</h2>
-      <dl><dt>Refresh workspace</dt><dd><kbd>R</kbd></dd><dt>Filter files or history</dt><dd><kbd>/</kbd></dd><dt>Switch or create a branch</dt><dd><kbd>B</kbd></dd><dt>Commit staged changes</dt><dd><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd></dd><dt>Send a chat message</dt><dd><kbd>Enter</kbd></dd><dt>New line in a chat message</dt><dd><kbd>Shift</kbd> + <kbd>Enter</kbd></dd><dt>Smaller / larger text (<kbd>0</kbd> resets)</dt><dd><kbd>−</kbd> <kbd>+</kbd></dd><dt>Close dialog</dt><dd><kbd>Esc</kbd></dd></dl></section>
+      <dl><dt>Refresh workspace</dt><dd><kbd>R</kbd></dd><dt>Filter files or history</dt><dd><kbd>/</kbd></dd><dt>Switch or create a branch</dt><dd><kbd>B</kbd></dd><dt>Commit staged changes</dt><dd><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd></dd><dt>Send a chat message</dt><dd><kbd>Enter</kbd></dd><dt>New line in a chat message</dt><dd><kbd>Shift</kbd> + <kbd>Enter</kbd></dd><dt>Add a screenshot to a chat message (Gemini)</dt><dd><kbd>Ctrl</kbd> + <kbd>V</kbd></dd><dt>Smaller / larger text (<kbd>0</kbd> resets)</dt><dd><kbd>−</kbd> <kbd>+</kbd></dd><dt>Close dialog</dt><dd><kbd>Esc</kbd></dd></dl></section>
     <section id="link-panel" hidden><span class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link"></use></svg></span><h2>Link a chat</h2>
       <p>Pick a conversation open in Chrome. It carries on with this terminal, and its tab takes this terminal's color <span class="link-swatch" id="link-color"></span> so you can tell which chat works for which terminal.</p>
       <div id="link-list" class="link-list" aria-live="polite"></div>

@@ -201,7 +201,7 @@ def test_first_task_can_come_from_the_web_ui(tmp_path, monkeypatch):
     first = session.chat_log.submit("list my files")
     session.chat_log.submit("then read the README")
     assert cli._read_first_task(session) == ("list my files", first)
-    assert [text for _, text, _ in session.chat_log.take()] == ["then read the README"]
+    assert [text for _, text, _, _ in session.chat_log.take()] == ["then read the README"]
 
 
 def test_typing_in_the_terminal_first_holds_web_ui_messages_back(tmp_path, monkeypatch):
@@ -211,7 +211,7 @@ def test_typing_in_the_terminal_first_holds_web_ui_messages_back(tmp_path, monke
     monkeypatch.setattr("builtins.input", lambda prompt="": "  check git status ")
     session.chat_log.submit("later")
     assert cli._read_first_task(session) == ("check git status", None)
-    assert [text for _, text, _ in session.chat_log.take()] == ["later"]
+    assert [text for _, text, _, _ in session.chat_log.take()] == ["later"]
 
 
 def test_web_ui_starts_before_the_first_task_and_can_send_it(tmp_path, clipboard_spy, monkeypatch):
@@ -511,6 +511,38 @@ def test_unconfirmed_submission_keeps_a_clipboard_copy(tmp_path, clipboard_spy, 
     monkeypatch.setattr(bridge, "request", lambda *args, **kwargs: {"submitted": False})
     assert cli._deliver(session, "tool result", "test result") == "clipboard"
     assert clipboard_spy == ["tool result"] and session.autopilot.auto_turns == 0
+
+
+def _screenshot() -> bytes:
+    data = io.BytesIO()
+    Image.new("RGB", (320, 200), "navy").save(data, "PNG")
+    return data.getvalue()
+
+
+def test_a_screenshot_pasted_in_the_web_ui_is_attached_to_the_message(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "neon_images"))
+    session = _session(tmp_path, bridge)
+    session.chat_log.submit("why does the menu show ΓÇª?", images=[_screenshot()])
+    session.chat_log.submit("", images=[_screenshot()])  # just the picture
+    cli._deliver_web_messages(session)
+    question, picture = bridge.sent
+    assert "why does the menu show ΓÇª?" in question["text"] and len(question["images"]) == 1
+    assert question["images"][0]["name"].endswith(".jpg") and base64.b64decode(question["images"][0]["data"])[:2] == b"\xff\xd8"
+    assert picture["text"].endswith("Look at the attached image.") and len(picture["images"]) == 1
+    assert [e["state"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "user"] == ["browser", "browser"]
+    assert clipboard_spy == []
+
+
+def test_a_screenshot_that_cannot_go_with_the_message_is_left_for_the_user_to_paste(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon",))  # an extension too old to attach images
+    session = _session(tmp_path, bridge)
+    session.chat_log.submit("what is this?", images=[_screenshot()])
+    cli._deliver_web_messages(session)
+    assert "what is this?" in clipboard_spy[-1]
+    notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert notices[-1].startswith("The image did not go with the message.")
+    # [i] copies the screenshot.
+    assert [Path(p).suffix for p in session.runner.last_artifacts] == [".jpg"]
 
 
 def test_image_batch_size_and_receipt_are_checked(tmp_path, monkeypatch):
