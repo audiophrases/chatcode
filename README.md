@@ -169,14 +169,14 @@ When a message cannot be typed in, or the chat drops it, the notice in the chat 
 
 A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the sidebar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
 
-The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --mode auto`.
+The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --mode tiered` to review changes before they run.
 
 | Mode | Runs without asking |
 | --- | --- |
-| Ask for changes (`tiered`, the default) | Read-only tools and commands |
+| Auto (`auto`, the default) | Every call without a safety warning |
+| Ask for changes (`tiered`) | Read-only tools and commands |
 | Ask every time (`ask-all`) | Nothing |
 | Ask for changes, allow screenshots (`auto-safe`) | Read-only tools and commands, and screenshots |
-| Auto (`auto`) | Every call without a safety warning |
 
 Read-only commands are PowerShell commands that only look, such as `dir`, `Get-Content`, `Select-String`, `Get-Process`, and `git status`, `diff` or `log`. chatcode checks every part of a command, and any command it is not sure of asks, including anything with a script block, redirection or a call to a program it doesn't know. Commands for `cmd.exe` always ask.
 

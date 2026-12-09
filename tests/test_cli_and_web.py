@@ -9,6 +9,11 @@ from win_gemini_cli.models import ExecutionContext
 from win_gemini_cli.tools.web import handle_web_fetch
 
 
+def test_tool_calls_run_without_asking_by_default():
+    assert cli.build_arg_parser().parse_args([]).mode == "auto"
+    assert cli.build_arg_parser().parse_args(["--mode", "tiered"]).mode == "tiered"
+
+
 def test_clipboard_sequence_number_is_nonnegative():
     seq = clipboard.get_sequence_number()
     assert isinstance(seq, int)

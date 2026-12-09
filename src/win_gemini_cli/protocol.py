@@ -541,7 +541,7 @@ def build_bootstrap_prompt(
 To use it, reply with a JSON block like this one, then stop. The results come back in the next message.
 {_tool_call_example(ctx.session_tag)}
 {session_rule}- Calls that don't depend on each other can share one block.
-- Use the PowerShell commands you know. Commands that change something wait for the user's approval.
+- Use the PowerShell commands you know. Commands that change something may wait for the user's approval.
 - Change files with fs_edit or fs_write rather than commands, so the user can review the change. Write paths with /.
 - Don't delete or overwrite anything the user didn't ask you to.
 - Say only what the results show about the PC. If an image you asked for is not attached, say so.

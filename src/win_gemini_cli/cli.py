@@ -2242,9 +2242,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         choices=[m.value for m in ApprovalMode],
-        default=ApprovalMode.TIERED.value,
-        help="Tool approval policy: tiered (default), ask-all, auto-safe, or auto "
-             "(run every call without asking, except calls with a safety warning).",
+        default=ApprovalMode.AUTO.value,
+        help="Tool approval policy: auto (default: run every call without asking, except calls with a safety "
+             "warning), tiered (ask before changes), ask-all, or auto-safe.",
     )
     parser.add_argument("--manual", action="store_true", help="Disable clipboard auto-watch and prompt manually.")
     parser.add_argument(

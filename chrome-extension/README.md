@@ -25,7 +25,7 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 1. Make sure Chrome is signed in to Gemini and the mode picker shows the model you want (for example Neon).
 2. Start `chatcode` in a terminal and type your first task. If the extension is still connecting, switch to your Gemini tab or click the extension icon. Press any key to use the clipboard instead.
 3. `chatcode` opens a new Gemini chat in a minimized Chrome window of its own and sends the bootstrap prompt with your task. Messages are typed there in the background, so the tab you are on, such as the chatcode web UI, stays in front. To watch the chat, open that window from the taskbar. If you close it, the next message opens the chat again in a new one. An empty Gemini chat that already has a window to itself is reused.
-4. From then on it runs by itself. Neon's tool calls run in the terminal; `[write]`, `[exec]` and `[desktop]` calls still wait for your approval, in the terminal or in the web UI's chat (`--mode auto` asks only for calls with a safety warning). The results are typed back into the same chat. When Neon answers without a tool call, the terminal shows the answer.
+4. From then on it runs by itself. Neon's tool calls run in the terminal, without asking except for calls with a safety warning, which wait for your approval in the terminal or in the web UI's chat. With `--mode tiered`, `[write]`, `[exec]` and `[desktop]` calls wait for it too. The results are typed back into the same chat. When Neon answers without a tool call, the terminal shows the answer.
 5. Press **[t]** in the terminal for a follow-up task, or just type in the Gemini chat yourself: when Neon answers with a tool call, it's picked up either way.
 
 | Key | What it does |
@@ -70,7 +70,7 @@ While the picker is open, clicks on the page are swallowed, so picking a button 
 | `browser_inspect` | One element in depth: every attribute, computed styles, ancestors, children, XPath and sanitized outer HTML. |
 | `browser_pick` | Whatever element the user clicks, with the same detail as `browser_inspect`. |
 
-The default target is usually the Gemini chat itself, so Neon should call `browser_tabs` first and pass a `tab_id`. These are `[read]` tools, so they auto-run in the default `tiered` approval mode, just like `fs_read`.
+The default target is usually the Gemini chat itself, so Neon should call `browser_tabs` first and pass a `tab_id`. These are `[read]` tools, so they run without asking in every approval mode but `ask-all`, just like `fs_read`.
 
 ## Settings
 
