@@ -93,6 +93,7 @@ class ChatAutopilot:
                       else ChatTarget("custom", "the chat tab", provider, chat_url, dict(selectors or {})))
         self.target = target
         self.pending_delivery: str | None = None
+        self.recover_text: str | None = None  # submitted or possibly submitted message whose answer is not consumed
         self.sent_at = 0.0  # time.monotonic() of the delivery awaiting its answer
         # What the chat page last reported about the answer it awaits, and when (time.monotonic()).
         self.progress: dict[str, Any] | None = None
@@ -129,6 +130,7 @@ class ChatAutopilot:
         self.enabled = enabled and target.provider != "clipboard"
         self.auto_turns = 0
         self.pending_delivery = None
+        self.recover_text = None
         self.tab_id, self.tab_title, self.chat_path = None, "", None
 
     @property
@@ -188,8 +190,9 @@ class ChatAutopilot:
         if self.provider == "web":
             if new_chat or submit:
                 self.pending_delivery = None
+                self.recover_text = None
             if new_chat:
-                if self.tab_id is not None:
+                if self.tab_id is not None and self.tab_id >= 0:
                     params["reuse_tab_id"] = self.tab_id  # its window can show the new chat
                 self.tab_id = None
                 self.chat_path = None
@@ -223,6 +226,8 @@ class ChatAutopilot:
                 params["chat_path"] = self.chat_path
         # The extension waits for Gemini to finish any answer in progress before typing, within `timeout`.
         method = "chat.send" if self.provider == "web" else "neon.send"
+        if self.provider == "web" and submit:
+            self.recover_text = text
         try:
             result = self.bridge.request(method, params, timeout=timeout + 45)
         except BridgeError as exc:
@@ -260,6 +265,7 @@ class ChatAutopilot:
     def link(self, tab: dict[str, Any], chat_path: str | None) -> None:
         """Type into the conversation in ``tab`` from now on: an open chat the user linked to this terminal."""
         self.pending_delivery = None
+        self.recover_text = None
         self.auto_turns = 0
         self.tab_id = tab.get("id") if isinstance(tab.get("id"), int) else None
         self.tab_title = str(tab.get("title") or "")
@@ -273,6 +279,7 @@ class ChatAutopilot:
     def unlink(self) -> None:
         """Forget the chat tab, closed or linked to another terminal: the next message needs a new chat."""
         self.pending_delivery = None
+        self.recover_text = None
         self.tab_id, self.tab_title, self.chat_path = None, "", None
 
     def note_progress(self, data: dict[str, Any]) -> None:
@@ -310,9 +317,27 @@ class ChatAutopilot:
             raise BridgeError("Reload the chatcode bridge extension in chrome://extensions to use the answer so far.")
         self.bridge.request("chat.finish", {"delivery_id": self.pending_delivery}, timeout=20)
 
+    @property
+    def can_retrieve(self) -> bool:
+        return bool(self.provider == "web" and self.active and self.linked and not self.closed
+                    and self.bridge is not None and self.bridge.supports("chat_retrieve")
+                    and self.chat_path and self.recover_text)
+
+    def retrieve_answer(self) -> dict[str, Any]:
+        """Recover the last unconsumed answer without sending another message."""
+        if not self.can_retrieve or self.bridge is None:
+            raise BridgeError("There is no unanswered relay message to retrieve in this chat.")
+        result = self.bridge.request("chat.retrieve", {"tab_id": self.tab_id, "text": self.recover_text,
+                                     "selectors": self.selectors}, timeout=25)
+        if not isinstance(result, dict) or not isinstance(result.get("text"), str) or not result["text"].strip():
+            raise BridgeError("The page did not return an answer.")
+        self.pending_delivery = uuid4().hex  # ignore a late reply from the original watch
+        return {**result, "provider": "web", "delivery_id": self.pending_delivery}
+
     def note_reply(self, data: dict[str, Any]) -> None:
         """Follow the chat a reply came from, so the answer to it goes back to the same conversation."""
         self.pending_delivery = None
+        self.recover_text = None
         tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
         if isinstance(tab.get("id"), int):
             self.tab_id = tab["id"]

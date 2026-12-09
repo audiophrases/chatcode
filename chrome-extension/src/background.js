@@ -455,6 +455,7 @@ const METHODS = {
   'neon.send': (params, link) => neonSend(params, link),
   'chat.send': (params, link) => webChatSend(params, link),
   'chat.finish': (params, link) => webChatFinish(params, link),
+  'chat.retrieve': (params, link) => webChatRetrieve(params, link),
   'chat.tabs': (params, link) => listChatTabs(params, link),
   'chat.link': (params, link) => linkChat(params, link),
   'chat.show': (params, link) => showChat(params, link),
@@ -624,7 +625,7 @@ async function openChatSite(url, origin, site) {
 async function webChatTab(params, link, url, site) {
   if (params.new_chat) {
     await keepPageGoing(url.origin);
-    const reuse = Number.isInteger(params.reuse_tab_id) ? await chrome.tabs.get(params.reuse_tab_id).catch(() => null) : null;
+    const reuse = Number.isInteger(params.reuse_tab_id) && params.reuse_tab_id >= 0 ? await chrome.tabs.get(params.reuse_tab_id).catch(() => null) : null;
     if (reuse && originOf(reuse.url) === url.origin && !webChatOwner(reuse, link) && await aloneInWindow(reuse)) {
       // Load the new-chat address afresh, even where the tab shows it already: some sites keep it for a conversation.
       const reloading = withoutHash(reuse.url) === withoutHash(url.href);
@@ -637,7 +638,9 @@ async function webChatTab(params, link, url, site) {
   if (!Number.isInteger(params.tab_id) || originOf(path) !== url.origin) {
     throw new Error(`No ${site} chat is open yet: start a new chat to open one.`);
   }
-  const named = await chrome.tabs.get(params.tab_id).catch(() => null);
+  // The relay uses -1 to represent a saved conversation whose tab is closed.
+  // Chrome rejects negative IDs synchronously, before Promise.catch can handle them.
+  const named = params.tab_id >= 0 ? await chrome.tabs.get(params.tab_id).catch(() => null) : null;
   if (named && withoutHash(named.url) === withoutHash(path)) return named;
   // A new chat moves to an address of its own once its first message is in, perhaps after the terminal last heard.
   const sentFromNewChat = withoutHash(path) === withoutHash(url.href);
@@ -704,6 +707,59 @@ async function webChatSend(params, link) {
       Object.assign(error, { tab: tabSummary(current), chat_path: current.url });
     }
     throw error;
+  }
+}
+
+// Recover a completed answer without submitting the prompt again. Only the linked conversation is eligible.
+async function webChatRetrieve(params, link) {
+  const chat = link.chat;
+  if (link.server?.provider !== 'web' || !chat?.web || chat.tabId !== params.tab_id) {
+    throw new Error('This terminal has no matching linked chat.');
+  }
+  const tab = await chrome.tabs.get(chat.tabId);
+  if (webChatOwner(tab, link) || !chat.path || withoutHash(tab.url) !== withoutHash(chat.path)) {
+    throw new Error('The linked tab changed conversation. Open the correct conversation first.');
+  }
+  const pending = link.pendingChat;
+  const [injection] = await withTimeout(chrome.scripting.executeScript({
+    target: { tabId: tab.id }, func: retrieveChatAnswer,
+    args: [{ text: params.text, selectors: params.selectors || {}, url: tab.url }],
+  }), 15000, 'The chat page did not respond. Open its window and try again.');
+  const answer = injection?.result;
+  if (!answer || answer.error) throw new Error(answer?.error || 'No answer could be retrieved.');
+  if (link.pendingChat === pending) link.pendingChat = null;
+  return { ...answer, tab: tabSummary(tab), chat_path: tab.url, finished_at: Date.now() };
+}
+
+// Executed in the linked page. Never retrieve a reply to an earlier or different user message.
+function retrieveChatAnswer({ text, selectors, url }) {
+  const fail = error => ({ error });
+  if (location.href !== url) return fail('The chat changed address. Try again in the correct conversation.');
+  const canonical = value => String(value || '').normalize('NFC').replace(/[\s\p{Cf}]+/gu, '');
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const all = selector => [...document.querySelectorAll(selector)].filter(visible);
+  const outermost = elements => elements.filter(el => !elements.some(other => other !== el && other.contains(el)));
+  try {
+    const users = outermost(all(selectors.user || '[data-message-author-role="user"], [data-message-role="user"], [data-role="user"], [data-testid="user-message"]'));
+    const last = users.at(-1);
+    if (!last || !canonical(text) || canonical(last.innerText) !== canonical(text)) {
+      return fail('The latest user message does not exactly match the last relay message. Nothing was run.');
+    }
+    if (all(selectors.busy || 'button[aria-label^="stop" i], [data-testid^="stop" i], [aria-busy="true"]').length) {
+      return fail('The chat is still answering. Try again when it has finished.');
+    }
+    const replies = outermost(all(selectors.reply || '[data-message-author-role="assistant"], [data-message-role="assistant"], [data-role="assistant"], [data-testid="assistant-message"]'));
+    const parts = replies.filter(el => !el.contains(last) && !last.contains(el) && (last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
+    if (!answer) return fail('There is no completed answer after the last relay message yet.');
+    const code_blocks = parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
+      const code = pre.querySelector('code');
+      return { lang: code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '', code: (code || pre).textContent };
+    });
+    globalThis.__webAIChatDelivery = null;
+    return { text: answer, code_blocks };
+  } catch (error) {
+    return fail(String(error.message || error));
   }
 }
 

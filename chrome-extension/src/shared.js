@@ -61,7 +61,7 @@ export const COLORS = {
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.
 // chat_targets: the extension follows the chat a terminal picks in its web UI (info messages carry chat_provider).
 // chat_link: chat tabs in their terminal's color, chat.tabs and chat.link.
-export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets', 'chat_progress', 'chat_link', 'chat_window'];
+export const FEATURES = ['neon', 'neon_images', 'web_chat', 'chat_targets', 'chat_progress', 'chat_link', 'chat_window', 'chat_retrieve'];
 
 export function errorMessage(err) {
   return (err && err.message) || String(err);

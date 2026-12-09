@@ -60,9 +60,10 @@ globalThis.chrome = {
         (!filter.url || tab.url.startsWith(filter.url.replace(/\*$/, ''))) &&
         (filter.active === undefined || tab.active === filter.active));
     },
-    async get(id) {
-      if (!tabs.has(id)) throw new Error(`No tab with id: ${id}.`);
-      return { ...tabs.get(id) };
+    get(id) {
+      if (!Number.isInteger(id) || id < 0) throw new Error('Value must be at least 0.');
+      if (!tabs.has(id)) return Promise.reject(new Error(`No tab with id: ${id}.`));
+      return Promise.resolve({ ...tabs.get(id) });
     },
     async update(id, props) {
       calls.push(['tabs.update', id, props]);
@@ -149,6 +150,10 @@ globalThis.chrome = {
       if (func?.name === 'readSessionTag') {
         calls.push(['readTag', target.tabId]);
         return [{ result: pageTags.get(target.tabId) ?? null }];
+      }
+      if (func?.name === 'retrieveChatAnswer') {
+        calls.push(['retrieve', target.tabId, args[0]]);
+        return [{ documentId: `doc${target.tabId}`, result: { text: 'Recovered answer', code_blocks: [] } }];
       }
       if (func?.name === 'finishWatch') {
         calls.push(['finish', target.tabId, ...args]);
@@ -300,9 +305,9 @@ check(!reply.ok && /not picked a chat site/.test(reply.error), `before the switc
 // The terminal switches to ChatGPT: the extension follows its info message.
 terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', chat_provider: 'web' }) });
 
-// A new ChatGPT chat opens in a minimized window of its own, with the page shim registered for the site first.
+// A new ChatGPT chat opens in a minimized window of its own, even when the previous tab ID is -1.
 mark = calls.length;
-reply = await webSend({ new_chat: true });
+reply = await webSend({ new_chat: true, reuse_tab_id: -1 });
 check(reply.ok && reply.result.submitted, `new ChatGPT chat: ${JSON.stringify(reply)}`);
 check(JSON.stringify(created(mark)) === JSON.stringify([{ url: `${CHATGPT}/`, focused: false, state: 'minimized' }]),
   `ChatGPT window: ${JSON.stringify(created(mark))}`);
@@ -340,7 +345,7 @@ check(reply.ok && reply.result.tab.id === chatTab && !created(mark).length &&
 const conversation = reply.result.chat_path;
 tabs.delete(chatTab);
 mark = calls.length;
-reply = await webSend({ tab_id: chatTab, chat_path: conversation });
+reply = await webSend({ tab_id: -1, chat_path: conversation });
 check(reply.ok && created(mark)[0]?.url === conversation && created(mark)[0]?.state === 'minimized',
   `closed ChatGPT chat: ${JSON.stringify(reply)} ${JSON.stringify(created(mark))}`);
 
@@ -395,6 +400,16 @@ check(!reply.ok && /no longer watching the ChatGPT page: it may have reloaded/.t
 heard = events.length;
 onMessage({ type: 'wg:chat-reply', delivery_id: 'reloaded', chat_path: tabs.get(reopened).url, text: 'late' }, page);
 check(events.length === heard, 'the terminal no longer waits for that answer');
+
+// Recover a completed reply after the original watch was lost, without another submission.
+mark = calls.length;
+reply = await request('chat.retrieve', { tab_id: reopened, text: 'last relay message', selectors: {} });
+check(reply.ok && reply.result.text === 'Recovered answer' && reply.result.tab.id === reopened,
+  `retrieve after reload: ${JSON.stringify(reply)}`);
+check(since(mark).some(([api, id]) => api === 'retrieve' && id === reopened) &&
+  !since(mark).some(([api]) => api === 'deliver'), 'retrieval must not submit another message');
+reply = await request('chat.retrieve', { tab_id: -1, text: 'last relay message' });
+check(!reply.ok, 'retrieval must reject a different tab');
 
 // The ChatGPT tab closes while it answers: the terminal stops waiting.
 reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'closing' });

@@ -559,7 +559,7 @@ def _deliver(
         fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
                     if via == "clipboard" else " Copy the message from the terminal.")
         session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}",
-                             actions=["resend", "show_chat"])
+                             actions=["retrieve", "resend", "show_chat"] if ap.can_retrieve else ["resend", "show_chat"] )
     return via
 
 
@@ -721,7 +721,7 @@ def _chat_did_not_answer(session: RelaySession, error: str) -> None:
             )
     tail = (" The message was copied to the clipboard: paste it into the chat yourself, or start a new chat or pick "
             "another one." if copied else " Start a new chat, or pick another one.")
-    session.chat_log.add("notice", error + tail, actions=["resend"])
+    session.chat_log.add("notice", error + tail, actions=["retrieve", "resend"] if session.autopilot.can_retrieve else ["resend"])
 
 
 def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard") -> None:
@@ -1452,6 +1452,7 @@ WEB_ACTIONS = {
     "reload_chat": ("Reload the chat page", "The chat"),
     "new_chat": ("Start over in a new chat", "The chat"),
     "resume_last": ("Carry on with this folder's last chat", "The chat"),
+    "retrieve": ("Retry retrieving chat answer", "Messages"),
     "resend": ("Send the last message again", "Messages"),
     "copy": ("Copy the last message to the clipboard", "Messages"),
     "clipboard": ("Run the tool calls on the clipboard", "Messages"),
@@ -1478,6 +1479,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "show_chat": window,
         "reload_chat": window and not ap.closed,
         "new_chat": True,
+        "retrieve": ap.can_retrieve,
         "resend": bool(last) and ap.waiting() is None,
         "copy": bool(last),
         "clipboard": True,
@@ -1499,6 +1501,13 @@ def _web_action(session: RelaySession, action: str) -> None:
     last = relay_state.last_outbound_text
     if action in ("resend", "copy") and not last:
         chat_log.add("notice", "Nothing has been sent to the chat yet.")
+    elif action == "retrieve":
+        try:
+            answer = ap.retrieve_answer()
+        except BridgeError as exc:
+            chat_log.add("notice", f"Could not retrieve the answer: {exc}", actions=["retrieve", "show_chat"])
+        else:
+            _handle_chat_reply(session, answer)
     elif action == "resend":
         # A startup prompt starts a new chat again; anything else goes to the chat it was meant for.
         typing = ap.active

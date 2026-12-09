@@ -71,7 +71,7 @@ class FakeNeonBridge:
         self.providers.append(provider)
 
     def request(self, method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
-        assert method in ("neon.send", "chat.send", "chat.finish"), method
+        assert method in ("neon.send", "chat.send", "chat.finish", "chat.retrieve"), method
         params = dict(params or {})
         self.sent.append(params)
         self.methods.append(method)
@@ -81,6 +81,10 @@ class FakeNeonBridge:
             return {"finishing": True}
         if self.fail:
             raise BridgeError(self.fail, self.fail_data)
+        if method == "chat.retrieve":
+            return {"tab": {"id": params["tab_id"], "title": "ChatGPT"},
+                    "chat_path": "https://chatgpt.com/c/1", "text": "Recovered answer.",
+                    "code_blocks": [], "finished_at": time.time() * 1000}
         if method == "chat.send":
             tab_id = params.get("tab_id", 77)
             return {"tab": {"id": tab_id, "title": "ChatGPT", "url": params["url"]},
@@ -432,6 +436,30 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     assert session.chat_log.snapshot()["entries"][-1]["text"] == (
         "chatcode is no longer watching the ChatGPT page: it may have reloaded. "
         "Copy the answer from the ChatGPT window yourself.")
+
+
+def test_retrieve_answer_after_interruption_without_resending(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    original = ap.pending_delivery
+    failure = {"provider": "web", "tab": {"id": ap.tab_id}, "delivery_id": original,
+               "finished_at": time.time() * 1000, "error": "Watch interrupted"}
+    cli._handle_chat_reply(session, failure)
+    assert ap.pending_delivery is None and ap.can_retrieve
+    assert "retrieve" in [a[0] for a in session.chat_log.snapshot()["status"]["actions"]]
+    bridge.fail = "Page not ready"
+    cli._web_action(session, "retrieve")
+    assert ap.can_retrieve and ap.pending_delivery is None
+    bridge.fail = None
+    cli._web_action(session, "retrieve")
+    assert bridge.methods == ["chat.send", "chat.retrieve", "chat.retrieve"]
+    assert ap.pending_delivery is None and not ap.can_retrieve
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+    cli._handle_chat_reply(session, {**failure, "error": None, "text": "Late duplicate"})
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
 
 
 def test_an_extension_without_progress_reports_shows_only_that_the_answer_is_awaited(tmp_path, clipboard_spy):

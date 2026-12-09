@@ -585,15 +585,18 @@ function renderChat(changed = []) {
   // browser autopilot off, a way to turn it back on.
   const waiting = chat.available && status.waiting;
   const paused = chat.available && !waiting && status.paused;
+  const retrieve = chat.available && (status.actions || []).some(([action]) => action === "retrieve");
   // Above the message box, when messages do not go straight into the chat the strip above names: where they go
   // instead, and why. The paused bar already says so, with a button.
   $("chat-delivery").textContent = status.label || "";
   $("chat-delivery").className = "chat-delivery " + (status.delivery || "");
   $("chat-delivery").hidden = !chat.available || !status.label || Boolean(paused);
-  $("chat-waiting").hidden = !waiting && !paused;
-  $("chat-waiting-text").textContent = waiting ? waiting.text : paused ? "The browser autopilot is off: messages are copied to the clipboard for you to paste." : "";
+  $("chat-waiting").hidden = !waiting && !paused && !retrieve;
+  $("chat-waiting-text").textContent = waiting ? waiting.text : paused ? "The browser autopilot is off: messages are copied to the clipboard for you to paste." : retrieve ? "The answer may still be available in the linked chat." : "";
   $("chat-waiting").querySelector(".waiting-dot").classList.toggle("paused", Boolean(paused));
   $("chat-finish").hidden = !waiting || !waiting.can_finish;
+  $("chat-retrieve").hidden = !retrieve;
+  $("chat-retrieve").disabled = Boolean(chat.acting);
   $("chat-resume").hidden = !paused;
   $("chat-resume").disabled = Boolean(chat.acting);
   renderRecover(status);
@@ -694,7 +697,7 @@ async function answerApproval(id, decision, actions) {
   }
 }
 
-const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
+const noticeActions = {retrieve: "Retry retrieving answer", resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
   resume_last: "Carry on there", show_chat: "Show the chat window", new_chat: "Start a new chat"};
 
@@ -1059,6 +1062,7 @@ $("chat-form").addEventListener("drop", e => {
 $("chat-new").onclick = () => sendChat(true);
 $("chat-finish").onclick = finishAnswer;
 $("chat-resume").onclick = () => runAction("resume");
+$("chat-retrieve").onclick = () => runAction("retrieve");
 $("pair-pick").onclick = openLinkDialog;
 $("pair-resume").onclick = () => runAction("resume_last");
 $("link-refresh").onclick = loadLinkList;
