@@ -280,6 +280,16 @@ def test_parser_repairs_json_as_chat_pages_and_models_mangle_it():
         "url": "http://localhost:3000/x"}
 
 
+def test_copied_text_with_non_ascii_words_outside_strings_does_not_crash():
+    # Braces in copied code or prose, with a non-ASCII letter outside any JSON string, once crashed the repair.
+    for text in ("{\n  'ﬁ': 'fi'\n}", "see {\n  été: 1 }", "$m = @{ Größe = 1 }",
+                 "```json\n{\n  имя: 1\n}\n```"):
+        assert parse_relay_message(text).kind in ("ignored", "parse_error")
+    # Python literals are still repaired next to a non-ASCII word.
+    reply = '{"tool_calls": [{"tool": "fs_write", "args": {"path": "é.txt", "content": "x", "overwrite": True}}]}'
+    assert _calls(reply) == [("call_1", "fs_write", {"path": "é.txt", "content": "x", "overwrite": True})]
+
+
 def test_a_reply_that_quotes_a_chatcode_header_still_runs_its_calls():
     reply = ('Thanks for the [WINDOWS TOOL RESULT | chatcode-relay/v1] message. Next:\n'
              '```json\n{"tool_calls": [{"tool": "shell", "args": {"command": "dir"}}]}\n```')

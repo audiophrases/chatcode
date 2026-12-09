@@ -212,6 +212,8 @@ def _extract_balanced_json_objects(text: str) -> list[str]:
 
 
 _PYTHON_LITERALS = {"True": "true", "False": "false", "None": "null"}
+# Unicode-aware like str.isalpha(), so a word starting with é, ß or ﬁ outside a string still matches.
+_WORD_RE = re.compile(r"\w+")
 
 
 def _clean_outside_strings(raw: str) -> str:
@@ -240,7 +242,7 @@ def _clean_outside_strings(raw: str) -> str:
             i = n if end < 0 else end + 2
             continue
         elif ch.isalpha() and (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] == "_")):
-            word = re.match(r"[A-Za-z_]\w*", raw[i:]).group(0)
+            word = _WORD_RE.match(raw, i).group(0)
             out.append(_PYTHON_LITERALS.get(word, word))
             i += len(word)
             continue
