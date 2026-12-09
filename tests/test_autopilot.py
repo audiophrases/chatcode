@@ -568,6 +568,34 @@ def test_reply_from_gemini_runs_tools_and_types_the_result_back(tmp_path: Path, 
     assert session.runner.total_calls == 2
 
 
+def test_a_bug_while_handling_a_message_is_reported_and_the_session_goes_on(tmp_path: Path, clipboard_spy: list[str],
+                                                                          capsys, monkeypatch):
+    monkeypatch.setenv("WIN_GEMINI_DATA_DIR", str(tmp_path / "data"))
+    real_parse = cli.parse_relay_message
+
+    def parse(text: str, *, from_chat: bool = False):
+        if "BOOM" in text:
+            raise AttributeError("'NoneType' object has no attribute 'group'")
+        return real_parse(text, from_chat=from_chat)
+
+    monkeypatch.setattr(cli, "parse_relay_message", parse)
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+
+    cli._handle_inbound_text("copied { BOOM }", session, source="clipboard")  # raises nothing
+    cli._handle_chat_reply(session, _reply("BOOM", CALL_JSON))
+    assert "AttributeError" in capsys.readouterr().out
+    notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert [n.split(" and skipped")[0] for n in notices] == ["chatcode hit a bug while handling the copied text",
+                                                             "chatcode hit a bug while handling the chat's reply"]
+    log = (tmp_path / "data" / "errors.log").read_text(encoding="utf-8")
+    assert log.count("Traceback (most recent call last)") == 2 and "has no attribute 'group'" in log
+
+    # The next message is handled as usual.
+    cli._handle_inbound_text(CALL_JSON, session, source="clipboard")
+    assert session.runner.total_calls == 1 and len(bridge.sent) == 1
+
+
 def test_final_answer_is_shown_and_nothing_is_sent(tmp_path: Path, clipboard_spy: list[str], capsys):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)

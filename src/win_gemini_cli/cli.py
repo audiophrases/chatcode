@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -632,8 +633,32 @@ def _hold_reply(session: RelaySession, text: str, parsed: Any, reason: str, data
     session.chat_log.add("notice", message, actions=actions, alert=True)
 
 
+def _report_handler_error(session: RelaySession, what: str, exc: Exception) -> None:
+    """Say that handling one message hit a bug, and keep its traceback, so the session can go on without it."""
+    summary = f"{type(exc).__name__}: {exc}"[:500]
+    log = get_app_data_dir() / "errors.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}  chatcode {__version__}, handling {what}\n")
+            fh.write("".join(traceback.format_exception(exc)))
+        where = f" Its traceback is in {log}."
+    except OSError:
+        where = ""
+    console.print(f"[bold red]✗ chatcode hit a bug while handling {what} and skipped it:[/bold red] {escape(summary)}")
+    console.print(f"[dim]The session is still running.{escape(where)}[/dim]")
+    session.chat_log.add("notice", f"chatcode hit a bug while handling {what} and skipped it: {summary}.{where}")
+
+
 def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     """A finished reply in a relay conversation, reported by the extension's Gemini content script."""
+    try:
+        _act_on_chat_reply(session, data)
+    except Exception as exc:  # a bug costs this reply, not the session
+        _report_handler_error(session, "the chat's reply", exc)
+
+
+def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     ap = session.autopilot
     if not ap.accepts_reply(data) or ap.is_stale(data):
         return
@@ -703,6 +728,14 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
     ``source`` is "clipboard" (the watcher), "browser" (the extension read it from the chat) or "manual"
     ([p] and [m], which always run even if the same JSON was handled moments ago).
     """
+    try:
+        _act_on_inbound_text(text, session, source)
+    except Exception as exc:  # copied text can be anything: a bug costs this message, not the session
+        what = {"clipboard": "the copied text", "browser": "the chat's reply"}.get(source, "the pasted text")
+        _report_handler_error(session, what, exc)
+
+
+def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
     runner, relay_state, chat_log = session.runner, session.relay_state, session.chat_log
     parsed = parse_relay_message(text, from_chat=source == "browser")
     if parsed.kind == "ignored":
