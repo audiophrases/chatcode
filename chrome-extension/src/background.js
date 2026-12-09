@@ -689,7 +689,7 @@ async function webChatSend(params, link) {
       target: { tabId: tab.id }, func: deliverToChat,
       args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site,
         new_chat: Boolean(params.new_chat), delivery_id: delivery.id }],
-    }), 60_000, stuck);
+    }), 90_000, stuck);
     if (!injection?.result || injection.result.error) throw new Error(injection?.result?.error || `${site} returned no result. Try again.`);
     delivery.documentId = injection.documentId;
     const current = await chrome.tabs.get(tab.id);

@@ -462,6 +462,38 @@ def test_retrieve_answer_after_interruption_without_resending(tmp_path, clipboar
     assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
 
 
+def test_auto_recovery_retries_without_resending(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    original = ap.pending_delivery
+    ap.sent_at -= 20
+    ap.recover_after = 0
+    bridge.fail = "Page not ready"
+    cli._try_auto_recovery(session)
+    assert bridge.methods == ["chat.send", "chat.retrieve"]
+    assert ap.pending_delivery == original
+    cli._try_auto_recovery(session)
+    assert len(bridge.methods) == 2
+    bridge.fail = None
+    ap.recover_after = 0
+    cli._try_auto_recovery(session)
+    assert bridge.methods == ["chat.send", "chat.retrieve", "chat.retrieve"]
+    assert not ap.can_retrieve and ap.pending_delivery is None
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+    cli._handle_chat_reply(session, {"provider": "web", "tab": {"id": ap.tab_id}, "delivery_id": original, "text": "Late duplicate"})
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+
+
+def test_web_duplicate_detection_preserves_spaces_inside_arguments():
+    ap = ChatAutopilot(FakeNeonBridge(), provider="web")
+    assert not ap.seen_from_other_source(CALL_JSON, "clipboard")
+    assert ap.seen_from_other_source(json.dumps(json.loads(CALL_JSON), sort_keys=True), "clipboard")
+    assert not ap.seen_from_other_source(CALL_JSON.replace("hello.txt", "hello .txt"), "clipboard")
+
+
 def test_an_extension_without_progress_reports_shows_only_that_the_answer_is_awaited(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets"))
     session = _web_session(tmp_path, bridge)
@@ -1191,7 +1223,7 @@ def test_replies_from_the_extension_reach_only_the_terminal_whose_chat_they_are_
     # Clicking Copy on those replies as well runs nothing twice, and nothing from the other terminal's chat.
     capsys.readouterr()
     cli._handle_inbound_text(f"```json\n{CALL_JSON}\n```", session, source="clipboard")
-    assert "Skipped a second copy" in _flat(capsys.readouterr().out)
+    assert "Skipped a duplicate copy" in _flat(capsys.readouterr().out)
     cli._handle_inbound_text(f"```json\n{_tagged(OTHER.tag)}\n```", session, source="clipboard")
     assert "it comes from another terminal's chat" in _flat(capsys.readouterr().out)
     assert session.runner.total_calls == 2

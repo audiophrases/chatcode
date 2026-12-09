@@ -92,6 +92,11 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       if (editors.length > 1) throw new Error(`More than one message box matched on ${site}. Set the message box selector.`);
       return editors[0];
     };
+    // A complete tool batch may have been recovered before the stop indicator disappeared.
+    // Wait for the composer to become available instead of immediately rejecting its next message.
+    if (submit && busy() && !await waitFor(() => !busy() || location.href !== start, 25000)) {
+      fail(`${site} is still answering [stage=before-typing]. No new message was sent.`);
+    }
     // A chat just opened in a minimized window can take a while to draw its page.
     const editor = await waitFor(getEditor, 20_000);
     if (!editor || location.href !== start) {
@@ -273,11 +278,18 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       }
       return replies.length ? replies : null;
     };
-    const accepted = await waitFor(() => showsConversation() && (userTurns().some(matchesPrompt) || busy() || newReplies()), 8000);
+    // A site may replace the composer or clear its draft before rendering the new user turn.
+    // Require corroborating evidence: a cleared draft alone does not prove that the message was sent.
+    const draftCleared = () => { const current = getEditor(); return Boolean(current && !textOf(current).trim()); };
+    const accepted = await waitFor(() => {
+      if (!showsConversation()) return null;
+      if (userTurns().some(matchesPrompt)) return 'user-turn';
+      if (draftCleared() && newReplies()) return 'new-reply';
+      if (draftCleared() && busy()) return 'cleared-draft-and-busy';
+      return null;
+    }, 30000);
     if (!accepted) {
-      fail(send === 'enter'
-        ? `${site} did not show the message as sent: no send button was found, and Enter did not send it. Set the send button selector, or check the chat.`
-        : `${site} did not show the message as sent. Check the chat before sending it again.`);
+      fail(`${site} did not confirm submission after 30 seconds [stage=acceptance, method=${send === 'enter' ? 'enter' : 'button'}, draftCleared=${draftCleared()}, busy=${busy()}, newUserTurns=${userTurns().length}, newReplies=${Boolean(newReplies())}]. Check the chat before sending it again.`);
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
@@ -311,6 +323,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     const watchUntilAnswered = async () => {
       const deadline = Date.now() + 10 * 60_000;
       let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
+      let completeBatch = '', completeSince = 0;
       let awaySince = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline) {
@@ -348,6 +361,24 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         if (globalThis.__webAIChatFinish === deliveryId && (here || !answer)) {
           await report(answer ? { text: answer, code_blocks: codeBlocks(parts) }
             : { error: `Found no answer from ${site} on its page.${noAnswerHint}${alerts()}${obstacle()}` });
+          return;
+        }
+        // A complete, stable relay code block can outlast a stuck streaming indicator.
+        // Never treat arbitrary JSON, guessed page content or a partial block as a tool batch.
+        const batches = !guessed && here && userTurns().some(matchesPrompt) ? codeBlocks(parts).filter(block => {
+          try {
+            const value = JSON.parse(block.code);
+            return ['chatcode-relay/v1', 'win-gemini-relay/v1'].includes(value?.protocol) &&
+              typeof value.session === 'string' && value.session.length > 0 &&
+              Array.isArray(value.tool_calls) && value.tool_calls.length > 0 &&
+              value.tool_calls.every(call => call && typeof call.tool === 'string' && call.tool.length > 0 &&
+                call.args && typeof call.args === 'object' && !Array.isArray(call.args));
+          } catch { return false; }
+        }) : [];
+        const batch = batches.length === 1 && codeBlocks(parts).length === 1 ? batches[0].code : '';
+        if (batch !== completeBatch || answer !== previous) { completeBatch = batch; completeSince = Date.now(); }
+        if (working && batch && Date.now() - completeSince >= 8000) {
+          await report({ text: answer, code_blocks: codeBlocks(parts) });
           return;
         }
         if (answer !== previous || working) { previous = answer; since = Date.now(); }

@@ -701,6 +701,19 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     _handle_inbound_text(text, session, source="browser")
 
 
+def _try_auto_recovery(session: RelaySession) -> None:
+    ap = session.autopilot
+    if not ap.auto_recovery_due():
+        return
+    try:
+        data = ap.retrieve_answer()
+    except BridgeError as exc:
+        console.print(f"[dim]Reply recovery {ap.recovery_attempts}/10: {escape(str(exc))}[/dim]")
+        return
+    console.print("[green]Recovered the missing reply without resending the message.[/green]")
+    _handle_chat_reply(session, data)
+
+
 def _chat_did_not_answer(session: RelaySession, error: str) -> None:
     """The extension saw the chat site drop the last message (or its tab close) instead of answering it."""
     session.autopilot.pending_delivery = None
@@ -764,7 +777,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
         if verdict == "skip":
             return
     if source != "manual" and session.autopilot.seen_from_other_source(parsed.raw_json, source):
-        console.print("[dim]Skipped a second copy of the last reply (it came from both the chat tab and the clipboard).[/dim]")
+        console.print("[dim]Skipped a duplicate copy of a recently handled reply.[/dim]")
         return
 
     if parsed.kind == "parse_error":
@@ -784,6 +797,8 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
         return
 
     session.parse_errors_in_row = 0
+    if source == "clipboard" and session.autopilot.provider == "web" and session.autopilot.recover_text:
+        session.autopilot.note_reply({})  # A valid copied reply has already reached the relay.
     if parsed.kind == "final_answer":
         _print_chat_answer(parsed.final_answer or "", title="Final answer")
         chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True)
@@ -2210,6 +2225,7 @@ def _relay_commands(session: RelaySession) -> int:
                 new_text = session.relay_state.poll_new_text()
                 if new_text is not None:
                     _handle_inbound_text(new_text, session, source="clipboard")
+                _try_auto_recovery(session)
                 if msvcrt is not None and msvcrt.kbhit():
                     ch = msvcrt.getwch()
                     if ch in ("\x00", "\xe0"):

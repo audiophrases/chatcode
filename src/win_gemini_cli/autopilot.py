@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 import time
 from uuid import uuid4
@@ -94,6 +95,9 @@ class ChatAutopilot:
         self.target = target
         self.pending_delivery: str | None = None
         self.recover_text: str | None = None  # submitted or possibly submitted message whose answer is not consumed
+        self.recover_after: float | None = None
+        self.recovery_attempts = 0
+        self.attempted_prompts: set[str] = set()
         self.sent_at = 0.0  # time.monotonic() of the delivery awaiting its answer
         # What the chat page last reported about the answer it awaits, and when (time.monotonic()).
         self.progress: dict[str, Any] | None = None
@@ -191,6 +195,8 @@ class ChatAutopilot:
             if new_chat or submit:
                 self.pending_delivery = None
                 self.recover_text = None
+                self.recover_after = None
+                self.recovery_attempts = 0
             if new_chat:
                 if self.tab_id is not None and self.tab_id >= 0:
                     params["reuse_tab_id"] = self.tab_id  # its window can show the new chat
@@ -226,8 +232,11 @@ class ChatAutopilot:
                 params["chat_path"] = self.chat_path
         # The extension waits for Gemini to finish any answer in progress before typing, within `timeout`.
         method = "chat.send" if self.provider == "web" else "neon.send"
+        prompt_key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        distinct_prompt = prompt_key not in self.attempted_prompts
         if self.provider == "web" and submit:
             self.recover_text = text
+            self.attempted_prompts.add(prompt_key)
         try:
             result = self.bridge.request(method, params, timeout=timeout + 45)
         except BridgeError as exc:
@@ -237,6 +246,8 @@ class ChatAutopilot:
             if isinstance(tab.get("id"), int):
                 self.tab_id, self.tab_title = tab["id"], str(tab.get("title") or "")
                 self.chat_path = str(exc.data.get("chat_path") or "") or None
+            if self.provider == "web" and submit and distinct_prompt and "stage=acceptance" in str(exc) and self.can_retrieve:
+                self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
             raise
         if not isinstance(result, dict) or result.get("submitted") is not submit:
             raise BridgeError("The chat tab did not confirm the requested draft or submission.")
@@ -255,6 +266,8 @@ class ChatAutopilot:
             if self.provider == "web":
                 self.pending_delivery = params["delivery_id"]
                 self.sent_at = time.monotonic()
+                if distinct_prompt or new_chat:
+                    self.recover_after = self.sent_at + PROGRESS_SILENCE_SEC
         return receipt
 
     @property
@@ -323,6 +336,19 @@ class ChatAutopilot:
                     and self.bridge is not None and self.bridge.supports("chat_retrieve")
                     and self.chat_path and self.recover_text)
 
+    def auto_recovery_due(self) -> bool:
+        """Poll a possibly submitted turn without resubmitting it."""
+        if not self.can_retrieve or self.recover_after is None or self.recovery_attempts >= 10:
+            return False
+        waiting = self.waiting()
+        if waiting is not None and waiting["silent"] < PROGRESS_SILENCE_SEC:
+            return False
+        if time.monotonic() < self.recover_after:
+            return False
+        self.recovery_attempts += 1
+        self.recover_after = time.monotonic() + 30
+        return True
+
     def retrieve_answer(self) -> dict[str, Any]:
         """Recover the last unconsumed answer without sending another message."""
         if not self.can_retrieve or self.bridge is None:
@@ -338,6 +364,7 @@ class ChatAutopilot:
         """Follow the chat a reply came from, so the answer to it goes back to the same conversation."""
         self.pending_delivery = None
         self.recover_text = None
+        self.recover_after = None
         tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
         if isinstance(tab.get("id"), int):
             self.tab_id = tab["id"]
@@ -361,7 +388,7 @@ class ChatAutopilot:
         key = _batch_key(raw_json)
         now = self._expire()
         previous = self._recent_batches.get(key)
-        if previous is not None and previous[0] != source:
+        if previous is not None and (previous[0] != source or (self.provider == "web" and source == "clipboard")):
             return True
         self._recent_batches[key] = (source, now)
         return False
@@ -388,7 +415,11 @@ class ChatAutopilot:
 
 
 def _batch_key(raw_json: str) -> str:
-    return hashlib.sha1(re.sub(r"\s+", "", raw_json).encode("utf-8")).hexdigest()
+    try:
+        canonical = json.dumps(json.loads(raw_json), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (ValueError, TypeError):
+        canonical = raw_json.strip()
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class GeminiAutopilot(ChatAutopilot):

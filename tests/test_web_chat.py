@@ -142,6 +142,12 @@ class ChatPage(BaseHTTPRequestHandler):
                 }
                 const reply = document.createElement('article'); reply.className = 'answer';
                 reply.textContent = 'Reply to ' + user.textContent;
+                if (opened.startsWith('/relay-stuck')) {
+                    const stop = document.createElement('button'); stop.setAttribute('aria-label', 'Stop');
+                    document.body.append(stop);
+                    reply.innerHTML = '<pre><code class="language-json"></code></pre>';
+                    reply.querySelector('code').textContent = JSON.stringify({protocol:'chatcode-relay/v1',session:'test-session',tool_calls:[{tool:'fs_read',args:{path:'hello.txt'}}]});
+                }
                 if (opened.startsWith('/twice')) {
                     // Like ChatGPT in a minimized window: the message shows twice for a while, and the answer is slow.
                     document.body.append(user.cloneNode(true));
@@ -414,6 +420,23 @@ def test_an_answer_that_never_looks_finished_can_be_taken_as_it_stands(tmp_path)
             ap.note_reply(reply)
             with pytest.raises(BridgeError, match="not answering"):
                 ap.finish_now()
+    finally:
+        bridge.stop()
+
+
+def test_complete_relay_batch_survives_stuck_streaming_indicator(tmp_path):
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, provider="web", chat_url=url + "/relay-stuck", selectors=SELECTORS)
+            _wait_until(lambda: ap.available, 15)
+            ap.send("test relay batch", new_chat=True)
+            replies = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 20)
+            (reply,) = replies
+            assert ap.accepts_reply(reply)
+            assert 'test-session' in reply['code_blocks'][0]['code']
     finally:
         bridge.stop()
 
