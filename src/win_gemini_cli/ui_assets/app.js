@@ -7,6 +7,31 @@ const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), st
 const pageTitle = document.title;
 const BRAND_COLOR = "#466ce4";  // .brand-icon in style.css
 
+// Text size, from the top bar's A− and A+ or the - and + keys: every size in style.css is in rem, so the root's
+// font size scales all the text and none of the rest. Kept in a cookie because the page's port changes from run to
+// run, and cookies, unlike localStorage, are shared by every port of 127.0.0.1.
+const TEXT_SIZES = [80, 90, 100, 110, 125, 140, 160];
+let textSize = 100;
+
+function setTextSize(size) {
+  textSize = TEXT_SIZES.includes(size) ? size : 100;
+  document.documentElement.style.fontSize = textSize === 100 ? "" : 16 * textSize / 100 + "px";
+  document.cookie = "chatcode_text=" + textSize + "; path=/; max-age=31536000; SameSite=Strict";
+  const at = TEXT_SIZES.indexOf(textSize);
+  $("text-smaller").disabled = at === 0;
+  $("text-larger").disabled = at === TEXT_SIZES.length - 1;
+  $("text-smaller").title = "Smaller text (-). Now " + textSize + "%";
+  $("text-larger").title = "Larger text (+). Now " + textSize + "%";
+  if (state.view === "chat") fitChatInput();
+}
+
+function stepTextSize(step) {
+  const at = TEXT_SIZES.indexOf(textSize) + step;
+  if (at >= 0 && at < TEXT_SIZES.length) setTextSize(TEXT_SIZES[at]);
+}
+
+setTextSize(Number(document.cookie.match(/(?:^|;\s*)chatcode_text=(\d+)/)?.[1]));
+
 // The tab's icon: chatcode's mark, >_ on a rounded square, in this terminal's color to find its web UI among several.
 function chatcodeIcon(color) {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="' +
@@ -1004,7 +1029,11 @@ window.addEventListener("keydown", e => {
   if (e.key === "/") { e.preventDefault(); (state.view === "chat" ? $("chat-input") : $("filter")).focus(); }
   if (e.key.toLowerCase() === "b") { e.preventDefault(); openBranches(); }
   if (e.key.toLowerCase() === "r" && !state.busy) refresh();
+  if (e.key === "-" || e.key === "+" || e.key === "=") { e.preventDefault(); stepTextSize(e.key === "-" ? -1 : 1); }
+  if (e.key === "0") { e.preventDefault(); setTextSize(100); }
 });
+$("text-smaller").onclick = () => stepTextSize(-1);
+$("text-larger").onclick = () => stepTextSize(1);
 window.addEventListener("focus", () => {
   if (!state.busy && !$("dialog").open) refresh();
   if (chat.available) pollChat();

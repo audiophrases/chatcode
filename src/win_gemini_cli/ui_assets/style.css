@@ -1,6 +1,6 @@
 * { box-sizing: border-box }
 :root { font: 16px/1.45 Inter, "Segoe UI", sans-serif; color: #20283a; background: #f5f7fb; --line: #dce1e9; --muted: #59677a; --blue: #345bce; --mono: "Cascadia Code", Consolas, monospace; --topbar: 56px }
-body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 202px minmax(0,1fr) }
+body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: max(202px, 12.6rem) minmax(0,1fr) }  /* the rail widens with larger text */
 button, input, textarea { font: inherit }
 button, .dropzone { cursor: pointer }
 button { min-height: 36px; border: 1px solid #cdd5e2; border-radius: 7px; background: white; color: #344052; display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 6px 13px; font-size: .875rem; font-weight: 600 }
@@ -38,6 +38,11 @@ main { min-width: 0 }
 .top-actions { flex: none; gap: 6px }
 .topbar .actions button { min-height: 34px; padding: 5px 11px }
 .icon-btn { padding: 0; width: 34px; min-height: 34px }
+/* A− and A+, side by side like the diff's layout switch. */
+.text-size { display: flex; gap: 1px; padding: 2px; background: #edf0f5; border-radius: 7px }
+.text-size button { min-height: 28px; width: 30px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-weight: 650; letter-spacing: -.02em }
+.text-size button:hover:not(:disabled) { background: white; color: #273855 }
+#text-smaller { font-size: .72rem }#text-larger { font-size: .9rem }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 .ghost, .small-tool { border-color: transparent; background: transparent; color: var(--muted) }
 .ghost .icon { width: 15px }
@@ -281,7 +286,7 @@ dialog.wide { width: min(640px,94vw) }
 .chat-compose button { min-height: 44px }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85rem }dd { margin: 0 }kbd { background: #f4f6fb; border: 1px solid #d5dce6; border-radius: 4px; padding: 2px 4px }
 @media (min-width: 1650px) { .panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
-@media (max-width: 1060px) { body { grid-template-columns: 166px 1fr }.rail { padding: 0 9px }.page { padding: 14px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px }#chat-view { height: max(420px, calc(100vh - var(--topbar) - 28px)) } }
+@media (max-width: 1060px) { body { grid-template-columns: max(166px, 10.4rem) 1fr }.rail { padding: 0 9px }.page { padding: 14px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px }#chat-view { height: max(420px, calc(100vh - var(--topbar) - 28px)) } }
 /* Narrower: the top bar's buttons and New chat show their icons only, with their names in tooltips. */
 @media (max-width: 940px) { .topbar .actions button > span, #chat-new > span { display: none }.topbar .actions button { padding: 0; width: 34px } }
 @media (max-width: 800px) { body { display: block }.rail { min-height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px }.brand { height: 52px;font-size: 1rem }.nav-group { margin: 0 }.rail-label,.rail-bottom,.nav-count { display: none }nav { display: flex }.rail button { min-height: 32px;font-size: .8rem }.rail .active { box-shadow: none }.topbar { --topbar: 48px }.panes { height: max(450px,calc(100vh - 230px)) }#chat-view { height: max(420px, calc(100vh - 52px - 48px - 28px)) }.nav-count.attention { display: inline-block } }
