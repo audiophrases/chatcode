@@ -176,7 +176,8 @@ function renderList() {
 function render() {
   const r = state.repo, view = state.view, history = state.sourceView === "history";
   $("repo-name").textContent = r.name; $("repo-name").title = r.root;
-  $("branch").textContent = r.branch; $("tracking").textContent = r.upstream ? "Tracking " + r.upstream : "No upstream";
+  $("branch").textContent = r.branch;
+  $("branch-open").title = r.branch + ": " + (r.upstream ? "tracking " + r.upstream : "no upstream") + ". Switch or create a branch (B)";
   $("working-count").textContent = r.files.filter(f => f.work !== ".").length;
   $("staged-count").textContent = r.files.filter(f => f.index !== ".").length;
   $("ahead-count").textContent = r.upstream ? r.ahead + " / " + r.behind : "—";
@@ -657,8 +658,18 @@ const noticeActions = {resend: "Send again", resume: "Turn the autopilot on", ru
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
   resume_last: "Carry on there", show_chat: "Show the chat window", new_chat: "Start a new chat"};
 
+// A chat site's page title without the site's own name on its end ("Review - Google Gemini" is "Review"), and ""
+// for a chat with no title of its own ("Google Gemini"): the strip names the site already.
+function chatTitle(title, site) {
+  const name = (site || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!title || !name) return title || "";
+  const short = title.replace(new RegExp("\\s+[-\u2013\u2014|\u00b7]\\s+[^-\u2013\u2014|\u00b7]*\\b" + name + "\\b[^-\u2013\u2014|\u00b7]*$", "i"), "").trim();
+  return new RegExp("^(?:\\S+\\s+)?" + name + "$", "i").test(short) ? "" : short;
+}
+
 // This terminal and its chat, side by side in the terminal's color. The same color marks the chat's tab in Chrome
-// (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup.
+// (a tab group, and a stripe across the page), the web UI's tab icon, and the extension's popup. Each end says the
+// least it can; its tooltip has the rest.
 function renderPair(status) {
   const pair = status.pair, strip = $("chat-pair");
   strip.hidden = !chat.available || !pair;
@@ -667,33 +678,35 @@ function renderPair(status) {
   chat.palette = palette;
   setSessionColor(color, pair);
   strip.className = "chat-pair " + pair.state;
-  $("pair-terminal-name").textContent = pair.folder;
   $("pair-tag").textContent = pair.tag;
+  $("pair-terminal").title = "This terminal, in " + pair.folder + " (session " + pair.tag + "). Its chat has the same color.";
+  const title = chatTitle(pair.title, pair.site);
   const name = {
-    linked: pair.site + (pair.title && pair.title !== pair.site ? " \u00b7 \u201c" + pair.title + "\u201d" : ""),
-    none: "No " + pair.site + " chat yet",
+    linked: pair.site + (title ? " \u00b7 \u201c" + title + "\u201d" : ""),
+    none: "No chat yet",
     clipboard: "Clipboard",
     held: pair.held?.reason === "unlinked" ? "Another chat sent tool calls" : "Chat set up for another session",
   }[pair.state];
   const sub = {
     linked: pair.closed ? (pair.relink ? "Your next message opens it again and tells it how to reach this PC" : "Your next message opens it again")
-      : pair.relink ? "Your next message tells it how to reach this PC" : (pair.path && pair.title === pair.site ? pair.path : ""),
+      : pair.relink ? "Your next message tells it how to reach this PC" : "",
     none: pair.resume ? "Carry on with your last chat here, or start a new one"
       : pair.can_link ? "New chat opens one, or link one that is open" : "New chat opens one",
     clipboard: "Paste each message into any chat",
     held: pair.held?.tag ? "session " + pair.held.tag : "decide below",
   }[pair.state];
   $("pair-chat-name").textContent = name || "";
-  $("pair-chat-sub").textContent = sub || "";
-  $("pair-chat").title = pair.state === "held"
+  const about = pair.state === "held"
     ? "The chat's tool calls did not run: they may be meant for another terminal. Decide in the red notice below."
     : pair.state === "linked" ? "This terminal's chat. Its tab in Chrome has this terminal's color." : "";
+  const page = pair.state === "linked" ? [pair.title, pair.path].filter(Boolean).join("\n") : "";
+  $("pair-chat").title = [page, sub, about].filter(Boolean).join("\n\n");
   $("pair-pick").hidden = !pair.can_link;
   const resume = pair.resume, button = $("pair-resume");
   button.hidden = !resume;
   button.disabled = Boolean(chat.acting);
   if (resume) {
-    const title = "\u201c" + (resume.title || resume.site) + "\u201d";
+    const title = "\u201c" + (chatTitle(resume.title, resume.site) || resume.site) + "\u201d";
     $("pair-resume-label").textContent = "Carry on: " + title;
     button.title = "Your last chat in this folder: " + resume.site + " " + title + (resume.ago ? ", " + resume.ago : "") +
       ". It takes this terminal's color, and your next message tells it how to reach this PC.";

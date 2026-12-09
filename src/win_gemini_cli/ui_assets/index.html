@@ -23,12 +23,12 @@
     <div class="rail-bottom"><button id="shortcuts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg> Shortcuts</button><div class="session" id="session"><span class="lamp"></span> <span id="session-name">Local workspace</span></div></div>
   </aside>
   <main>
-    <header class="topbar"><div class="crumb"><svg class="icon" aria-hidden="true"><use href="/icons.svg#folder"></use></svg> <span>Workspace</span> <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg> <strong id="repo-name">Repository</strong></div><button id="refresh" class="ghost" title="Refresh workspace (R)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg> <span>Refresh</span></button></header>
+    <!-- The folder and its branch on the left, Git's actions on the right; the page itself starts below. -->
+    <header class="topbar"><div class="crumb"><svg class="icon" aria-hidden="true"><use href="/icons.svg#folder"></use></svg> <strong id="repo-name">Repository</strong><button id="branch-open" class="branch-pill" title="Switch or create a branch (B)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#branch"></use></svg> <span id="branch">…</span> <svg class="icon caret" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg></button><span id="tracking"></span></div>
+      <div class="top-actions"><div class="actions"><button id="upload-open" title="Upload files into the repository"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload"></use></svg> <span>Upload</span></button><button id="fetch"><svg class="icon" aria-hidden="true"><use href="/icons.svg#fetch"></use></svg> <span>Fetch</span></button><button id="pull"><svg class="icon" aria-hidden="true"><use href="/icons.svg#pull"></use></svg> <span>Pull</span></button><button id="push-open" class="primary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cloud"></use></svg> <span>Push</span></button></div>
+        <button id="refresh" class="ghost icon-btn" title="Refresh workspace (R)" aria-label="Refresh workspace"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg></button></div></header>
     <div class="page">
-      <div class="page-heading">
-        <div><h1 id="page-title">Source control</h1><div class="branch-info"><button id="branch-open" class="branch-pill" title="Switch or create a branch (B)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#branch"></use></svg> <span id="branch">…</span> <svg class="icon caret" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg></button><span id="tracking"></span></div></div>
-        <div class="actions"><button id="upload-open"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload"></use></svg> Upload files</button><button id="fetch"><svg class="icon" aria-hidden="true"><use href="/icons.svg#fetch"></use></svg> Fetch</button><button id="pull"><svg class="icon" aria-hidden="true"><use href="/icons.svg#pull"></use></svg> Pull</button><button id="push-open" class="primary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cloud"></use></svg> Push</button></div>
-      </div>
+      <h1 id="page-title" class="sr-only">Source control</h1>
       <div id="notice" role="status" hidden></div>
       <div id="source-view">
       <section id="metrics" aria-label="Repository summary">
@@ -58,17 +58,21 @@
       </div>
       </div>
       <section id="chat-view" class="panel" aria-label="Chat" hidden>
-        <div class="panel-title"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg></span><h2>Relay chat</h2>
-          <label id="chat-target-pick" class="mode-pick target-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"></use></svg><select id="chat-target" aria-label="Chat to type into"></select></label>
-          <label id="chat-mode-pick" class="mode-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield"></use></svg><select id="chat-mode" aria-label="Approval mode"></select></label>
-          <label id="chat-recover-pick" class="mode-pick recover-pick" title="When the chat or the relay is stuck: show or reload the chat window, start over in a new chat, send or copy the last message again, run the tool calls on the clipboard, or turn the browser autopilot on or off" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg><select id="chat-recover" aria-label="Fix or restart"></select></label>
-          <button id="chat-new" class="small-tool" title="Start a new relay chat. Text in the box becomes its first task."><svg class="icon" aria-hidden="true"><use href="/icons.svg#compose"></use></svg> <span>New chat</span></button></div>
-        <div id="chat-pair" class="chat-pair" hidden>
-          <span class="pair-end pair-terminal" title="This terminal: its chat has the same color"><span class="pair-dot" aria-hidden="true"></span><span><strong id="pair-terminal-name"></strong><code id="pair-tag"></code></span></span>
-          <span class="pair-wire" aria-hidden="true"><span class="pair-break">&times;</span></span>
-          <span class="pair-end pair-chat" id="pair-chat"><span class="pair-dot" aria-hidden="true"></span><span><strong id="pair-chat-name"></strong><span id="pair-chat-sub" class="pair-sub"></span></span></span>
-          <button id="pair-resume" class="small-tool primary" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg> <span id="pair-resume-label">Carry on</span></button>
-          <button id="pair-pick" class="small-tool" title="Carry on a conversation that is open in Chrome: it gets this terminal's color"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link"></use></svg> <span>Link a chat…</span></button>
+        <!-- One bar: this terminal and its chat on the left (details in their tooltips), the chat's settings on the right. -->
+        <div class="chat-bar">
+          <div id="chat-pair" class="chat-pair" hidden>
+            <span class="pair-end pair-terminal" id="pair-terminal"><span class="pair-dot" aria-hidden="true"></span><code id="pair-tag"></code></span>
+            <span class="pair-wire" aria-hidden="true"><span class="pair-break">&times;</span></span>
+            <span class="pair-end pair-chat" id="pair-chat"><span class="pair-dot" aria-hidden="true"></span><strong id="pair-chat-name"></strong></span>
+            <button id="pair-resume" class="small-tool primary" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg> <span id="pair-resume-label">Carry on</span></button>
+            <button id="pair-pick" class="small-tool icon-btn" title="Link a chat: carry on a conversation that is open in Chrome. It gets this terminal's color." aria-label="Link a chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link"></use></svg></button>
+          </div>
+          <div class="chat-tools">
+            <label id="chat-target-pick" class="mode-pick target-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#globe"></use></svg><select id="chat-target" aria-label="Chat to type into"></select></label>
+            <label id="chat-mode-pick" class="mode-pick" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield"></use></svg><select id="chat-mode" aria-label="Approval mode"></select></label>
+            <label id="chat-recover-pick" class="mode-pick recover-pick" title="Fix or restart, when the chat or the relay is stuck: show or reload the chat window, start over in a new chat, send or copy the last message again, run the tool calls on the clipboard, or turn the browser autopilot on or off" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#tool"></use></svg><svg class="icon caret" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg><select id="chat-recover" aria-label="Fix or restart"></select></label>
+            <button id="chat-new" class="small-tool" title="Start a new relay chat. Text in the box becomes its first task."><svg class="icon" aria-hidden="true"><use href="/icons.svg#compose"></use></svg> <span>New chat</span></button>
+          </div>
         </div>
         <div id="chat-log" aria-live="polite"></div>
         <div id="chat-waiting" class="chat-waiting" role="status" hidden><span class="waiting-dot" aria-hidden="true"></span><span id="chat-waiting-text"></span>

@@ -1,5 +1,5 @@
 * { box-sizing: border-box }
-:root { font: 16px/1.45 Inter, "Segoe UI", sans-serif; color: #20283a; background: #f5f7fb; --line: #dce1e9; --muted: #59677a; --blue: #345bce; --mono: "Cascadia Code", Consolas, monospace }
+:root { font: 16px/1.45 Inter, "Segoe UI", sans-serif; color: #20283a; background: #f5f7fb; --line: #dce1e9; --muted: #59677a; --blue: #345bce; --mono: "Cascadia Code", Consolas, monospace; --topbar: 56px }
 body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 202px minmax(0,1fr) }
 button, input, textarea { font: inherit }
 button, .dropzone { cursor: pointer }
@@ -12,10 +12,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 [hidden] { display: none !important }
 .icon { width: 18px; height: 18px; flex: none; display: inline-block; vertical-align: middle }
 .rail { background: #161e30; color: #e5eaf5; display: flex; flex-direction: column; min-height: 100vh; padding: 0 14px; align-self: stretch }
-.brand { display: flex; align-items: center; gap: 10px; height: 67px; padding: 0 6px; font-size: 1.12rem; font-weight: 670; letter-spacing: -.025em }
+.brand { display: flex; align-items: center; gap: 10px; height: var(--topbar); padding: 0 6px; font-size: 1.12rem; font-weight: 670; letter-spacing: -.025em }
 .brand-icon,.dialog-icon { display: inline-grid; place-items: center; background: #466ce4; color: white; border-radius: 8px; width: 32px; height: 32px }
 .brand-icon .icon { width: 21px; height: 21px }
-.nav-group { margin-top: 40px }
+.nav-group { margin-top: 24px }
 .rail-label, .group-name { font: 650 .75rem/1.4 Inter, "Segoe UI", sans-serif; text-transform: uppercase; letter-spacing: .075em }
 .rail-label { color: #a4afc4; padding: 0 12px 12px }
 nav { display: grid; gap: 5px }
@@ -27,36 +27,40 @@ nav { display: grid; gap: 5px }
 .session { display: flex; align-items: center; gap: 9px; border-top: 1px solid #354057; margin: 12px 0 0; padding: 17px 11px 0; color: #b7c5d6; font-size: .83rem }
 .lamp { width: 7px; height: 7px; border-radius: 50%; background: #71d5ae }
 main { min-width: 0 }
-.topbar { height: 65px; padding: 0 clamp(16px,3vw,48px); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; background: white }
-.crumb,.branch-info,.actions,.file-title,.line-count { display: flex; align-items: center; gap: 9px; min-width: 0 }
+.topbar { height: var(--topbar); padding: 0 clamp(16px,3vw,48px); gap: 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; background: white }
+.crumb,.actions,.top-actions,.file-title,.line-count { display: flex; align-items: center; gap: 9px; min-width: 0 }
 .crumb { color: var(--muted); font-size: .875rem }
-.crumb > .icon:nth-of-type(2) { width: 12px }
-.crumb strong { color: #354158; overflow-wrap: anywhere }
+.crumb strong { color: #354158; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.crumb .branch-pill { flex: none; margin-left: 4px }
+/* Where the branch tracks is in the branch's tooltip; outside a repository, this says why source control is off. */
+#tracking { display: none }
+.no-git #tracking { display: inline; font-size: .82rem; overflow-wrap: anywhere }
+.top-actions { flex: none; gap: 6px }
+.topbar .actions button { min-height: 34px; padding: 5px 11px }
+.icon-btn { padding: 0; width: 34px; min-height: 34px }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 .ghost, .small-tool { border-color: transparent; background: transparent; color: var(--muted) }
 .ghost .icon { width: 15px }
-.page { max-width: 1690px; margin: auto; padding: 30px clamp(16px,3vw,48px) 25px }
-.page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 23px }
+.page { max-width: 1690px; margin: auto; padding: 16px clamp(16px,3vw,48px) }
 h1,h2,p { margin: 0 }
-h1 { font-size: clamp(1.7rem,2.4vw,2.3rem); font-weight: 650; letter-spacing: -.052em; line-height: 1.15; margin-bottom: 10px }
 h2 { font-size: .99rem; font-weight: 650; letter-spacing: -.025em }
-.branch-info { font-size: .82rem; color: var(--muted); flex-wrap: wrap }
 .branch-pill { display: inline-flex; align-items: center; gap: 5px; font: .79rem var(--mono); border: 1px solid #d5dce9; border-radius: 5px; padding: 3px 7px; background: white; color: #364861 }
 .branch-pill .icon { width: 13px; height: 13px }
 button.branch-pill { min-height: 0; font-weight: 400; gap: 5px }
 .branch-pill .caret { width: 11px; height: 11px; transform: rotate(90deg); color: #7a879b }
-.actions { flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end }
+.actions { gap: 6px }
 .no-git #nav-tree, .no-git #nav-history, .no-git .actions, .no-git #branch-open { display: none }
 button.danger { background: #b23a48; border-color: #b23a48; color: white }
 button.danger:hover:not(:disabled) { background: #962f3c; border-color: #962f3c }
 .dialog-icon.danger { background: #fdeaec; color: #a23744 }
-#metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 13px; margin-bottom: 21px }
+#metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 13px; margin-bottom: 16px }
 .metric,.panel { background: white; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 6px #27334e04 }
 .metric { display: flex; align-items: center; gap: 13px; padding: 15px 19px }
 .metric-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px }
 .blue { background: #eaf0ff; color: #4768c6 }.green { background: #e7f6ef; color: #277b57 }.purple { background: #f0ecfc; color: #7d58ba }
 .metric-label { color: var(--muted); font-size: .82rem }
 .metric strong { display: block; font-size: 1.4rem; line-height: 1.15; font-weight: 640; font-variant-numeric: tabular-nums }
-.panes { display: grid; grid-template-columns: minmax(245px, .82fr) minmax(0,1.8fr); gap: 16px; min-height: 435px; height: clamp(435px,calc(100vh - 319px),870px) }
+.panes { display: grid; grid-template-columns: minmax(245px, .82fr) minmax(0,1.8fr); gap: 16px; min-height: 435px; height: max(435px, calc(100vh - var(--topbar) - 126px)) }
 .panel { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column }
 .panel-title { min-height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 16px; border-bottom: 1px solid var(--line) }
 .panel-title > span, #commit-form label span { color: #63728b }
@@ -131,19 +135,20 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .branch-list button[aria-current=true] { background: #edf2ff; color: var(--blue) }
 .branch-list button .icon { width: 14px; height: 14px }
 .branch-list .spacer { width: 14px; flex: none }
-#chat-view { height: clamp(460px, calc(100vh - 230px), 980px) }
-/* The title on the left, its controls together on the right; on a narrow window they wrap onto a second row. */
-#chat-view .panel-title { flex-wrap: wrap; row-gap: 7px; padding-block: 7px }
-#chat-view .panel-title h2 { margin-right: auto; white-space: nowrap }
+/* The chat fills the window below the top bar. */
+#chat-view { height: max(420px, calc(100vh - var(--topbar) - 32px)) }
+/* This terminal and its chat on the left, the chat's settings on the right; on a narrow window they wrap onto two rows. */
+.chat-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #fafbfd }
+.chat-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none }
 /* Just above the message box, only when messages do not go straight into the chat: where they go instead. */
 .chat-delivery { border-top: 1px solid var(--line); padding: 7px 14px; background: #fffaf0; font-size: .8rem; color: #7a5200; overflow-wrap: anywhere }
 .chat-delivery::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e2a73a; margin-right: 8px; vertical-align: 1px }
 .chat-delivery.offline { background: #fff0ef; color: #913e3c }
 .chat-delivery.offline::before { background: #d23f3f }
-#chat-new { margin-left: 4px }
-.mode-pick { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: 10px; padding: 0 3px 0 8px; border: 1px solid var(--line); border-radius: 7px; background: white; color: #3d4b63; font-size: .8rem }
+.mode-pick { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 0 3px 0 8px; border: 1px solid var(--line); border-radius: 7px; background: white; color: #3d4b63; font-size: .8rem }
 .mode-pick .icon { width: 15px; height: 15px; color: #6a7d9c }
-.mode-pick select { border: 0; background: transparent; font: inherit; color: inherit; padding: 6px 2px; cursor: pointer; max-width: 230px }
+/* Each picker as wide as the choice it shows. */
+.mode-pick select { border: 0; background: transparent; font: inherit; color: inherit; padding: 6px 2px; cursor: pointer; max-width: 230px; field-sizing: content }
 .mode-pick select:focus-visible { outline: 2px solid #5b85ea; outline-offset: 2px }
 .mode-pick.auto { border-color: #e2b45c; background: #fff7e6; color: #7a5200 }
 .mode-pick.auto .icon { color: #b07a10 }
@@ -157,7 +162,7 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .site-selectors p { margin: 6px 0 8px; font-size: .82rem }
 .site-selectors label { display: grid; gap: 3px; margin-bottom: 7px; font-size: .8rem; color: #3d4b63 }
 .nav-count.attention { background: #e2a73a; color: #2b1d00; font-weight: 700 }
-#chat-log { flex: 1; overflow: auto; padding: 20px clamp(14px,2.5vw,32px); display: flex; flex-direction: column; gap: 14px; background: #fbfcfe }
+#chat-log { flex: 1; overflow: auto; padding: 14px clamp(12px,2vw,28px); display: flex; flex-direction: column; gap: 12px; background: #fbfcfe }
 .msg { max-width: min(780px, 88%); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; line-height: 1.5 }
 .msg-body { padding: 10px 14px; border-radius: 12px }
 .msg-meta { display: flex; gap: 6px; align-items: center; font-size: .72rem; color: var(--muted); margin-top: 4px; padding: 0 4px }
@@ -213,27 +218,31 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 @keyframes waiting-pulse { 50% { opacity: .25 } }
 @media (prefers-reduced-motion: reduce) { .waiting-dot { animation: none } }
 .waiting-dot.paused { background: #e2a73a; animation: none }
-.recover-pick select { max-width: 120px }
+/* The fix-or-restart menu shows as an icon: its select, invisible, covers it and opens the native list. */
+.recover-pick { position: relative; gap: 1px; padding: 0 5px; min-height: 31px }
+.recover-pick .caret { width: 10px; height: 10px; transform: rotate(90deg) }
+.recover-pick select { position: absolute; inset: 0; width: 100%; max-width: none; opacity: 0 }
+.recover-pick:focus-within { outline: 2px solid #5b85ea; outline-offset: 2px }
+.recover-pick:hover, .mode-pick:hover { border-color: #b4c3e3 }
 .notice-actions { display: flex; gap: 8px; justify-content: center; margin-top: 7px }
 /* This terminal's color (--session) and its chat: the same color on both ends when they are linked, red when the
    chat sent something meant for another terminal, grey when there is no chat. */
 .topbar { box-shadow: inset 0 3px var(--session, transparent) }
 .session .lamp { background: var(--session, #71d5ae) }
 .session code { font: .78rem var(--mono); color: #e5eaf5 }
-.chat-pair { display: flex; align-items: center; gap: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); background: #fafbfd; font-size: .8rem; min-width: 0 }
-.pair-end { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; border: 2px solid var(--session, #9aa6b8); background: white; min-width: 0; max-width: 42%; flex-shrink: 1 }
-.pair-end > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.pair-end code { font: .72rem var(--mono); color: var(--muted); margin-left: 6px }
+/* Rather than cut the chat's name short, the settings wrap onto a second row. */
+.chat-pair { display: flex; align-items: center; flex: 1 1 440px; min-width: 0; font-size: .8rem }
+.pair-end { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--session, #9aa6b8); background: white; min-width: 0; flex-shrink: 1; cursor: default }
+.pair-end strong, .pair-end code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pair-terminal { max-width: 34%; flex-shrink: 4 }.pair-chat { max-width: 60% }
+.pair-end code { font: .76rem var(--mono) }
 .pair-terminal { background: var(--session, #9aa6b8); border-color: var(--session, #9aa6b8); color: white }
-.pair-terminal code { color: #ffffffcc }
 .pair-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none }
 .pair-terminal .pair-dot { background: white }
 .pair-chat .pair-dot { background: var(--session, #9aa6b8) }
-.pair-sub { color: var(--muted); margin-left: 6px }
 .pair-wire { flex: 0 0 34px; height: 3px; background: var(--session, #9aa6b8); position: relative; display: grid; place-items: center }
 .pair-break { display: none; position: absolute; background: #d23f3f; color: white; border-radius: 50%; width: 17px; height: 17px; line-height: 16px; text-align: center; font-weight: 700; font-size: .8rem }
-.chat-pair button { margin-left: auto; flex-shrink: 0 }
-.chat-pair button + button { margin-left: 6px }
+.chat-pair button { margin-left: 6px; flex-shrink: 0 }
 #pair-resume { background: var(--session, var(--blue)); border-color: var(--session, var(--blue)); color: white; flex-shrink: 1; min-width: 0; max-width: 34% }
 #pair-resume:hover:not(:disabled) { filter: brightness(.92) }
 #pair-resume > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -266,12 +275,14 @@ dialog.wide { width: min(640px,94vw) }
 .link-empty { color: var(--muted); font-size: .88rem; padding: 12px 0 }
 .link-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: .78rem; color: var(--muted) }
 .notice-actions[hidden], .notice-actions button[hidden] { display: none }
-.chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 12px 14px; background: white }
+.chat-compose { display: flex; gap: 10px; align-items: flex-end; border-top: 1px solid var(--line); padding: 10px 12px; background: white }
 /* It grows with the message (fitChatInput), up to half the window, then scrolls. */
 .chat-compose textarea { min-height: 44px; max-height: 50vh; resize: none; overflow-y: auto }
 .chat-compose button { min-height: 44px }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85rem }dd { margin: 0 }kbd { background: #f4f6fb; border: 1px solid #d5dce6; border-radius: 4px; padding: 2px 4px }
-@media (min-width: 1650px) { .page { padding-top: 42px }.panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
-@media (max-width: 1060px) { body { grid-template-columns: 166px 1fr }.rail { padding: 0 9px }.page { padding: 23px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px } }
-@media (max-width: 800px) { body { display: block }.rail { min-height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px }.brand { height: 52px;font-size: 1rem }.nav-group { margin: 0 }.rail-label,.rail-bottom,.nav-count { display: none }nav { display: flex }.rail button { min-height: 32px;font-size: .8rem }.rail .active { box-shadow: none }.topbar { height: 44px }.panes { height: max(450px,calc(100vh - 340px)) }.nav-count.attention { display: inline-block } }
-@media (max-width: 620px) { .actions { flex-shrink: 1; justify-content: flex-start }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page-heading { flex-wrap: wrap;gap: 12px }.page { padding: 17px 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }#chat-view { height: calc(100vh - 230px); min-height: 420px }.mode-pick select { max-width: 150px }.target-pick + .mode-pick { margin-left: 6px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
+@media (min-width: 1650px) { .panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
+@media (max-width: 1060px) { body { grid-template-columns: 166px 1fr }.rail { padding: 0 9px }.page { padding: 14px 17px }.topbar { padding: 0 17px }.panes { gap: 10px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }.metric { padding: 12px }.metric-icon { width: 32px; height: 32px }#chat-view { height: max(420px, calc(100vh - var(--topbar) - 28px)) } }
+/* Narrower: the top bar's buttons and New chat show their icons only, with their names in tooltips. */
+@media (max-width: 940px) { .topbar .actions button > span, #chat-new > span { display: none }.topbar .actions button { padding: 0; width: 34px } }
+@media (max-width: 800px) { body { display: block }.rail { min-height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: 0 12px }.brand { height: 52px;font-size: 1rem }.nav-group { margin: 0 }.rail-label,.rail-bottom,.nav-count { display: none }nav { display: flex }.rail button { min-height: 32px;font-size: .8rem }.rail .active { box-shadow: none }.topbar { --topbar: 48px }.panes { height: max(450px,calc(100vh - 230px)) }#chat-view { height: max(420px, calc(100vh - 52px - 48px - 28px)) }.nav-count.attention { display: inline-block } }
+@media (max-width: 620px) { .topbar { height: auto; min-height: 48px; flex-wrap: wrap; gap: 6px 8px; padding-block: 6px }.brand { gap: 6px }.brand-icon { width: 25px;height: 25px }.rail button { padding: 5px 7px;gap: 5px }.rail button .icon { width: 14px }.page { padding: 12px }.metric { padding: 9px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 12px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }.mode-pick select { max-width: 150px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
