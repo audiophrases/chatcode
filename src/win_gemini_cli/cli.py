@@ -2113,12 +2113,12 @@ def _run_relay_session(
         if not args.no_ui:
             _open_web_ui(session, open_browser=not args.no_open)
 
-        initial_task, web_entry = args.task, None
+        initial_task, web_entry, initial_images = args.task, None, ()
         if initial_task is None and not args.no_clipboard_init and sys.stdin.isatty():
             if session.workspace_ui is not None:
                 _offer_last_chat(session)
             try:
-                initial_task, web_entry = _read_first_task(session)
+                initial_task, web_entry, initial_images = _read_first_task(session)
             except (EOFError, KeyboardInterrupt):
                 return 0
 
@@ -2128,11 +2128,14 @@ def _run_relay_session(
             new_chat = not (session.relink and autopilot.linked)
             if new_chat:
                 bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
-                via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True)
+                via = _deliver(session, bootstrap, "the bootstrap prompt (new chat)", new_chat=True, images=initial_images)
             else:
-                via = _deliver(session, _task_message(session, initial_task or ""), "your task (linked chat)")
+                via = _deliver(session, _task_message(session, initial_task or ""), "your task (linked chat)", images=initial_images)
             if web_entry is not None:
                 session.chat_log.update(web_entry, state=via, new_chat=new_chat)
+                if initial_images and via != "browser":
+                    which = "image" if len(initial_images) == 1 else "images"
+                    session.chat_log.add("notice", f"The {which} did not go with the message. Paste the message into the chat, then add the {which}: press I in the terminal to copy each one, or paste your screenshot again.")
             elif new_chat or initial_task:
                 session.chat_log.add("user", initial_task or "", state=via, new_chat=new_chat)
             if via == "browser":
@@ -2155,15 +2158,15 @@ def _run_relay_session(
         session.close_workspace()
 
 
-def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
+def _read_first_task(session: RelaySession) -> tuple[str | None, int | None, tuple[Path, ...]]:
     """The first task: typed in the terminal or, if it is sent there first, in the web UI's chat.
 
-    Returns the task (None to start without one) and, when it came from the web UI, its chat entry. Once a key is
-    pressed the terminal's answer counts, and messages sent from the web UI meanwhile follow it.
+    Returns the task (None to start without one), its web UI chat entry, and any attached image paths.
+    Once a key is pressed the terminal's answer counts, and messages sent from the web UI meanwhile follow it.
     """
     if msvcrt is None or not session.auto_watch or session.workspace_ui is None:
         console.print("Enter your first task, or press [bold]Enter[/bold] to add one later.")
-        return input("> ").strip() or None, None
+        return input("> ").strip() or None, None, ()
     console.print("Enter your first task here or in the web UI's chat, or press [bold]Enter[/bold] to add one later.")
     sys.stdout.write("> ")
     sys.stdout.flush()
@@ -2193,12 +2196,12 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None]:
             entry_id, text, _, images = queued[0]
             if images:
                 session.runner.last_artifacts = [str(path) for path in images]
-                console.print(r"[cyan]The message came with images: press \[i] to copy each one into the chat.[/cyan]")
+                text = text or ("Look at the attached image." if len(images) == 1 else "Look at the attached images.")
             console.print()
             console.print(Text.assemble(("Web UI: ", "bold cyan"), text or "start a new chat"))
-            return text or None, entry_id
+            return text or None, entry_id, tuple(images)
         time.sleep(0.1)
-    return input().strip() or None, None
+    return input().strip() or None, None, ()
 
 
 def _relay_commands(session: RelaySession) -> int:

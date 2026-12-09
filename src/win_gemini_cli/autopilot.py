@@ -20,6 +20,7 @@ WEB_CHAT_FEATURE = "web_chat"
 # Extension 0.8+: chat pages report what they see while the answer is awaited (chat_progress events), and
 # chat.finish takes the answer shown so far.
 PROGRESS_FEATURE = "chat_progress"
+RETRIEVE_FEATURE = "chat_retrieve"
 # A watch that has said nothing for this long has stopped: chat pages report every 2 seconds.
 PROGRESS_SILENCE_SEC = 10.0
 IMAGE_FEATURE = "neon_images"
@@ -333,7 +334,7 @@ class ChatAutopilot:
     @property
     def can_retrieve(self) -> bool:
         return bool(self.provider == "web" and self.active and self.linked and not self.closed
-                    and self.bridge is not None and self.bridge.supports("chat_retrieve")
+                    and self.bridge is not None and self.bridge.supports(RETRIEVE_FEATURE)
                     and self.chat_path and self.recover_text)
 
     def auto_recovery_due(self) -> bool:
