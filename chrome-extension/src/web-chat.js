@@ -2,7 +2,9 @@
 //
 // It types `text` into a chat site's message box, sends it, and reports the reply to this message only (not
 // history, not other conversations) as wg:chat-reply. Or it reports why no reply is coming:
-// - the site took the message back (signed-out ChatGPT does, with "Sign in to continue");
+// - the message went from the page and, looked for again, is still not there with an answer below it (signed-out
+//   ChatGPT takes a message back, with "Sign in to continue"). That report is marked `paused`: chatcode waits for
+//   the user and does not send the message again;
 // - the tab went to another conversation;
 // - no answer could be found on the page within 3 minutes, or none finished within 10.
 // While it waits it reports what it sees (wg:chat-progress). chatcode's "Use the answer so far" sets
@@ -172,6 +174,18 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // conversation is the one closest to the message box.
     const depth = el => { let d = 0; for (let a = el; a; a = a.parentElement) d++; return d; };
     const nearEditor = el => { let a = el; while (a && !a.contains(editor)) a = a.parentElement; return a ? depth(a) : 0; };
+    // This message's turn found by its whole text: your last turn on the page, drawn since the message was sent, provided
+    // it holds the whole message (a turn may add a label, or its attachments). Unlike userTurns, below, it does not
+    // count on the turns before it still being drawn.
+    const whole = loose(text);
+    const promptTurn = () => {
+      const marked = outermost(all(userSelector));
+      const last = marked.at(-1) ||
+        shownCopies().reduce((best, el) => !best || nearEditor(el) >= nearEditor(best) ? el : best, null);
+      return last && !earlier.has(last) && whole && loose(last.innerText).includes(whole) ? last : null;
+    };
+    // Set once the watch has looked again for this message and found it by its whole text (recheck, below).
+    let anchored = false;
     // This message as the page shows it, once sent: the site's marking for your messages, or else its text.
     // One look at the page serves every check made at the same moment.
     let seen = null, seenAt = 0;
@@ -181,7 +195,9 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       const marked = outermost(all(userSelector)).slice(oldUsers);
       if (marked.length) return seen = marked;
       const copies = shownCopies().slice(oldCopies);
-      return seen = copies.length ? [copies.reduce((best, el) => nearEditor(el) >= nearEditor(best) ? el : best)] : [];
+      if (copies.length) return seen = [copies.reduce((best, el) => nearEditor(el) >= nearEditor(best) ? el : best)];
+      const found = anchored && promptTurn();
+      return seen = found ? [found] : [];
     };
 
     const value = before ? before + '\n\n' + text : text;
@@ -299,22 +315,24 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       }
       return [];
     };
-    // This message's answer: every reply below it (a turn may have several parts).
-    // Whether the last answer found was guessed from the page, rather than found by the site's reply selector.
+    // Every reply below `user`, your message's turn (a turn may have several parts), and whether they were guessed
+    // from the page rather than found by the site's reply selector. Without the turn: the replies new since sending.
+    const repliesAfter = user => {
+      const marked = user ? all(replySelector).filter(el => follows(user, el)) : all(replySelector).slice(oldReplies);
+      if (marked.length || !user) return { replies: marked, guessed: false };
+      for (const guess of guessedReplies) {
+        const replies = outermost(all(guess).filter(el => follows(user, el) && answerLike(el) &&
+          !el.closest('nav, aside, [role="navigation"]')));
+        if (replies.length) return { replies, guessed: true };
+      }
+      return { replies: turnAfter(user), guessed: true };
+    };
+    // This message's answer. Whether the last answer found was guessed from the page.
     let guessed = false;
     const newReplies = () => {
-      const user = userTurns().at(-1);
-      let replies = user ? all(replySelector).filter(el => follows(user, el)) : all(replySelector).slice(oldReplies);
-      guessed = !replies.length && Boolean(user);
-      if (guessed) {
-        for (const guess of guessedReplies) {
-          replies = outermost(all(guess).filter(el => follows(user, el) && answerLike(el) &&
-            !el.closest('nav, aside, [role="navigation"]')));
-          if (replies.length) break;
-        }
-        if (!replies.length) replies = turnAfter(user);
-      }
-      return replies.length ? replies : null;
+      const found = repliesAfter(userTurns().at(-1));
+      guessed = found.guessed;
+      return found.replies.length ? found.replies : null;
     };
     // A site may replace the composer or clear its draft before rendering the new user turn.
     // Require corroborating evidence: a cleared draft alone does not prove that the message was sent.
@@ -362,6 +380,77 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       .filter(el => !el.closest('nav, aside, [role="navigation"]'))
       .map(el => el.innerText.trim().split('\n')[0]).filter(line => line && !/^loading\b/i.test(line)).slice(0, 2)
       .map(line => ` ${site} says: "${line.slice(0, 120)}".`).join('');
+    // A site that refuses a message takes it out of the conversation (signed-out ChatGPT puts it back in the message
+    // box). But a turn gone from the page is weak evidence of that: a page nobody looks at may stop drawing its
+    // conversation (ChatGPT in a minimized window, Dec 2026). So before the watch gives up, it looks again. In a
+    // ChatGPT tab that is not on screen it scrolls the conversation to its end, once for this message (a tab the user
+    // has in front of them keeps its place). Then it gives the page a few seconds to draw. It carries on only when
+    // this conversation shows this very message, by its whole text, with an answer below it. Otherwise it pauses:
+    // chatcode then waits for the user and sends nothing again. Either way chatcode's log gets what the page showed
+    // before and after (wg:chat-recheck).
+    const RECHECK_MS = 5000;
+    let scrolledOnce = false;
+    // What the page shows of this message now. Its turn and its answer must both be new since it was sent.
+    const look = () => {
+      const turn = promptTurn();
+      let inBox = false;
+      try {
+        const box = getEditor();
+        inBox = Boolean(box && whole && loose(textOf(box)).includes(whole));
+      } catch {
+        // more than one message box: neither holds it for sure
+      }
+      return {
+        prompt: Boolean(turn),
+        reply: Boolean(turn) && repliesAfter(turn).replies.some(el => !earlier.has(el) && el.innerText.trim()),
+        here: !away(), busy: busy(), in_box: inBox, turns: outermost(all(userSelector)).length,
+      };
+    };
+    // The conversation's scroll box: the tallest one that scrolls, outside the sidebar and the message box.
+    const scrollToEnd = () => {
+      const page = document.scrollingElement;
+      const box = [page, ...document.body.querySelectorAll('*')].filter(el => el &&
+        el.scrollHeight - el.clientHeight > 1 && !composer.contains(el) && !el.isContentEditable &&
+        !(el instanceof HTMLTextAreaElement) && !el.closest('nav, aside, [role="navigation"]') &&
+        (el === page || /^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)))
+        .reduce((best, el) => !best || el.scrollHeight > best.scrollHeight ? el : best, null);
+      if (!box) return false;
+      box.scrollTop = box.scrollHeight;
+      // A hidden tab draws no frames, so the page would hear of the scroll only once someone looks: tell it now.
+      (box === page ? document : box).dispatchEvent(new Event('scroll', { bubbles: box === page }));
+      return true;
+    };
+    const noteRecheck = data => chrome.runtime.sendMessage({ type: 'wg:chat-recheck', delivery_id: deliveryId,
+      chat_path: location.href, ...data }).catch(() => {});
+    // '' when the watch carries on, else why it paused.
+    const recheck = async () => {
+      const before = look(), hidden = document.hidden, started = Date.now();
+      let scrolled = false;
+      if (chatgpt && hidden && !scrolledOnce) {
+        scrolledOnce = true;
+        scrolled = scrollToEnd();
+      }
+      let after;
+      do {
+        await sleep(300);
+        after = look();
+      } while (!(after.prompt && after.reply && after.here) && Date.now() - started < RECHECK_MS &&
+        globalThis.__webAIChatDelivery === deliveryId && globalThis.__webAIChatFinish !== deliveryId);
+      const resumed = after.prompt && after.reply && after.here;
+      noteRecheck({ outcome: resumed ? 'resumed' : 'paused', hidden, scrolled, waited_ms: Date.now() - started,
+        turns_at_send: oldUsers, before, after });
+      if (resumed) {
+        anchored = true;
+        seen = null; // userTurns looks again, now also by the whole text
+        return '';
+      }
+      const why = away(), end = scrolled ? ', even scrolled to the end of the conversation' : '';
+      const lost = why ? `${site} left the conversation before it answered: ${why}`
+        : after.in_box ? `${site} took the message back without answering: it is in the message box again`
+        : after.prompt ? `${site} shows the message but no answer to it${after.busy ? ' yet' : ''}${end}`
+        : `${site} no longer shows the message${end}`;
+      return `${lost}.${alerts()}${obstacle()}`;
+    };
     const watch = async () => {
       // Whether a watch still runs for this delivery, for "Use the answer so far" (src/background.js).
       globalThis.__webAIChatWatching = deliveryId;
@@ -393,16 +482,21 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
             return;
           }
         }
-        // A site that refuses a message takes it back out of the conversation, often into the message box again.
-        // Pages re-render while they settle, so only a turn gone for 3 seconds counts.
+        // Pages re-render while they settle, so only a turn gone for 3 seconds counts, and then the watch looks
+        // again before it stops (recheck, above).
         if (userTurns().length) {
           shown = true;
           gone = 0;
         } else if (shown && !newReplies()) {
           gone ||= Date.now();
           if (Date.now() - gone >= 3000) {
-            await report({ error: `${site} took the message back without answering.${alerts()}${obstacle()}` });
-            return;
+            const lost = await recheck();
+            if (globalThis.__webAIChatDelivery !== deliveryId) return;
+            if (lost && globalThis.__webAIChatFinish !== deliveryId) {
+              await report({ error: lost, paused: true });
+              return;
+            }
+            gone = 0;
           }
         }
         const parts = newReplies() || [];

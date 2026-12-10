@@ -1514,6 +1514,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     return undefined;
   }
+  if (msg?.type === 'wg:chat-recheck') {
+    // The page lost sight of the message and looked again (src/web-chat.js): what it saw, for the terminal's log.
+    const link = linkWaitingFor(msg, sender);
+    if (link) {
+      const look = (seen) => ({ prompt: seen?.prompt === true, reply: seen?.reply === true, here: seen?.here === true,
+        busy: seen?.busy === true, in_box: seen?.in_box === true, turns: Math.max(0, Math.trunc(Number(seen?.turns)) || 0) });
+      send(link, { type: 'event', event: 'chat_recheck', data: {
+        tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
+        outcome: msg.outcome === 'resumed' ? 'resumed' : 'paused', hidden: msg.hidden === true, scrolled: msg.scrolled === true,
+        waited_ms: Math.max(0, Math.trunc(Number(msg.waited_ms)) || 0),
+        turns_at_send: Math.max(0, Math.trunc(Number(msg.turns_at_send)) || 0),
+        before: look(msg.before), after: look(msg.after),
+      } });
+    }
+    return undefined;
+  }
   if (msg?.type === 'wg:chat-reply') {
     const link = linkWaitingFor(msg, sender);
     if (link) {
@@ -1523,7 +1539,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!error && link.chat?.web && link.chat.tabId === sender.tab.id) link.chat = { ...link.chat, path: msg.chat_path };
       send(link, { type: 'event', event: 'chat_reply', data: {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id, finished_at: Date.now(),
-        ...(error ? { error } : { text: msg.text, code_blocks: msg.code_blocks }),
+        // paused: the page could not find the message again, and nothing is to be sent again without the user.
+        ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}) } : { text: msg.text, code_blocks: msg.code_blocks }),
       } });
     }
     return undefined;

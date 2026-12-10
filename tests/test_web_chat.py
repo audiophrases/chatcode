@@ -399,14 +399,109 @@ def test_a_chat_site_that_takes_the_message_back_is_reported(tmp_path):
             ap = ChatAutopilot(bridge, target=custom_target(url + "/start", SELECTORS))
             _wait_until(lambda: ap.available, 15)
             ap.send("a message while signed out", new_chat=True)
-            replies: list[dict] = []
-            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
-            (reply,) = replies
-            assert ap.accepts_reply(reply) and "text" not in reply
-            assert reply["error"] == ('127.0.0.1 took the message back without answering. '
-                                      '127.0.0.1 says: "Sign in to continue".')
+            events: list = []
+            _wait_until(lambda: events.extend(bridge.poll_events()) or "chat_reply" in [e.kind for e in events], 20)
+            # The page looked again before it gave up, and says what it saw: on screen, so it did not scroll.
+            recheck, = [{**e.data, "provider": "web"} for e in events if e.kind == "chat_recheck"]
+            reply, = [{**e.data, "provider": "web"} for e in events if e.kind == "chat_reply"]
+            assert ap.accepts_reply(recheck) and recheck["outcome"] == "paused" and not recheck["scrolled"]
+            assert recheck["before"]["in_box"] and recheck["after"]["in_box"]
+            assert not recheck["after"]["prompt"] and not recheck["after"]["reply"]
+            assert ap.accepts_reply(reply) and "text" not in reply and reply["paused"] is True
+            assert reply["error"] == ('127.0.0.1 took the message back without answering: it is in the message box '
+                                      'again. 127.0.0.1 says: "Sign in to continue".')
     finally:
         bridge.stop()
+
+
+# Like ChatGPT in a minimized window (Dec 2026): once sent, the message is drawn, then the conversation stops being
+# drawn while nobody looks, until it is scrolled to its end. Then it shows the message again, with its answer
+# ("redraw": "never" keeps it gone). The test sets whether the tab is on screen ("hidden"), and counts the messages
+# sent and the scrolls made by script.
+LOST_TURN_PAGE = """<!doctype html><meta charset="utf-8">
+    <style>#thread { height: 120px; overflow-y: auto } .turn { min-height: 80px }</style>
+    <main><div id="thread"></div>
+    <form id="composer"><textarea id="prompt-textarea"></textarea><button type="submit" data-testid="send-button">Send</button></form></main>
+    <script>
+    window.state = { hidden: true, redraw: 'on-scroll', sent: 0, scrolls: 0 };
+    Object.defineProperty(document, 'hidden', { get: () => state.hidden });
+    const thread = document.getElementById('thread'), editor = document.getElementById('prompt-textarea');
+    for (let i = 0; i < 6; i++) {
+        const old = document.createElement('div'); old.className = 'turn'; old.textContent = 'Earlier turn ' + i; thread.append(old);
+    }
+    const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+    Object.defineProperty(thread, 'scrollTop', { get() { return native.get.call(this); },
+        set(value) { state.scrolls++; native.set.call(this, value); } });
+    document.getElementById('composer').onsubmit = event => {
+        event.preventDefault();
+        state.sent++;
+        const text = editor.value; editor.value = '';
+        const mine = document.createElement('article'); mine.className = 'turn';
+        mine.innerHTML = '<div data-message-author-role="user"></div>'; mine.firstChild.textContent = text;
+        thread.append(mine);
+        setTimeout(() => mine.remove(), 300);
+        thread.addEventListener('scroll', () => {
+            const end = thread.scrollTop + thread.clientHeight >= thread.scrollHeight - 2;
+            if (state.redraw !== 'on-scroll' || !end || mine.isConnected) return;
+            const theirs = document.createElement('article'); theirs.className = 'turn';
+            theirs.innerHTML = '<div data-message-author-role="assistant"></div>';
+            theirs.firstChild.textContent = 'Answer to ' + text;
+            thread.append(mine, theirs);
+        });
+    };
+    </script>"""
+
+
+@pytest.mark.parametrize("hidden, redraw, scrolls, outcome", [
+    (True, "on-scroll", 1, "resumed"),  # minimized: scrolled once, and the message and its answer come back
+    (False, "on-scroll", 0, "paused"),  # on screen: the user's place in the conversation is left alone
+    (True, "never", 1, "paused"),  # minimized, and still gone after one scroll
+])
+def test_a_message_gone_from_a_chatgpt_page_is_looked_for_again_before_anything_is_said(hidden, redraw, scrolls, outcome):
+    """src/web-chat.js itself, on a stand-in chatgpt.com page, with chrome.runtime stubbed (no extension)."""
+    script = (Path(__file__).resolve().parents[1] / "chrome-extension/src/web-chat.js").read_text(encoding="utf-8")
+    text = "[WINDOWS TOOL RESULT | chatcode-relay/v1]\nshell ok: 3 files"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+        try:
+            page = browser.new_page()
+            page.route("https://chatgpt.com/__chatcode/web-chat.js",
+                       lambda route: route.fulfill(content_type="text/javascript", body=script))
+            page.route("https://chatgpt.com/c/**", lambda route: route.fulfill(content_type="text/html", body=LOST_TURN_PAGE))
+            page.goto("https://chatgpt.com/c/42")
+            page.evaluate("([hidden, redraw]) => { state.hidden = hidden; state.redraw = redraw; }", [hidden, redraw])
+            page.evaluate("() => { document.getElementById('thread').scrollTop = 40; state.scrolls = 0; }")  # the user's place
+            sent = page.evaluate("""async ([text, selectors]) => {
+                window.messages = [];
+                // The service worker: it keeps what the page tells it, and runs the clock of a hidden tab.
+                Object.defineProperty(chrome, 'runtime', { configurable: true, value: { sendMessage: msg => {
+                    messages.push(msg);
+                    return new Promise(resolve => setTimeout(() => resolve({}), msg.type === 'wg:tick' ? msg.ms : 0));
+                } } });
+                const { deliverToChat } = await import('/__chatcode/web-chat.js');
+                return deliverToChat({ url: location.href, text, selectors, submit: true, site: 'ChatGPT', delivery_id: 'd1' });
+            }""", [text, BUILT_IN["chatgpt"].selectors])
+            assert sent["submitted"] is True, sent
+            page.wait_for_function("messages.some(m => m.type === 'wg:chat-reply')", timeout=20_000)
+            messages = page.evaluate("messages")
+            state = page.evaluate("state")
+            scroll_top = page.evaluate("document.getElementById('thread').scrollTop")
+        finally:
+            browser.close()
+    recheck, = [m for m in messages if m["type"] == "wg:chat-recheck"]
+    reply, = [m for m in messages if m["type"] == "wg:chat-reply"]
+    assert state["sent"] == 1 and state["scrolls"] == scrolls  # never sent again, and scrolled at most once
+    assert recheck["outcome"] == outcome and recheck["hidden"] is hidden and recheck["scrolled"] is bool(scrolls)
+    assert recheck["before"]["prompt"] is False and recheck["before"]["reply"] is False
+    assert recheck["after"]["prompt"] is recheck["after"]["reply"] is (outcome == "resumed")
+    if outcome == "resumed":
+        assert reply["text"] == "Answer to " + text and "error" not in reply
+    elif hidden:
+        assert reply["paused"] is True and "text" not in reply
+        assert reply["error"] == "ChatGPT no longer shows the message, even scrolled to the end of the conversation."
+    else:
+        assert reply["paused"] is True and reply["error"] == "ChatGPT no longer shows the message."
+        assert scroll_top == 40
 
 
 @pytest.mark.parametrize("path, expected", [("/plain/new", "Got {} characters."),

@@ -398,6 +398,75 @@ def test_a_chat_site_that_drops_the_message_is_reported_and_the_message_copied(t
     assert len(bridge.sent) == 1
 
 
+class _Events:
+    """A bridge that has these events queued, as the extension sent them."""
+
+    def __init__(self, *events: BridgeEvent) -> None:
+        self.events = list(events)
+
+    def poll_events(self) -> list[BridgeEvent]:
+        events, self.events = self.events, []
+        return events
+
+
+def test_a_message_the_page_lost_sight_of_is_logged_and_pauses_without_sending_it_again(tmp_path, clipboard_spy, capsys):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    delivery = ap.pending_delivery
+    assert delivery and ap.recover_after is not None
+    page = {"tab": {"id": 77, "title": "ChatGPT"}, "chat_path": "https://chatgpt.com/", "delivery_id": delivery}
+    missing = {"prompt": False, "reply": False, "here": True, "busy": False, "in_box": False, "turns": 0}
+    found = {**missing, "prompt": True, "reply": True, "turns": 1}
+    recheck = {**page, "outcome": "resumed", "hidden": True, "scrolled": True, "waited_ms": 1240, "turns_at_send": 0,
+               "before": missing, "after": found}
+    note = lambda data: cli._note_recheck(session, data)  # noqa: E731
+
+    # The page looked again, in its hidden tab after scrolling once, found the message and its answer, and carries
+    # on: the terminal keeps waiting for the reply, and logs what the page saw.
+    cli._process_bridge_events(_Events(BridgeEvent("chat_recheck", {**recheck, "delivery_id": "an earlier one"}),
+                                       BridgeEvent("chat_recheck", recheck)), on_chat_recheck=note)
+    assert ap.pending_delivery == delivery
+    out = _flat(capsys.readouterr().out)
+    assert ("ChatGPT stopped showing the message, so chatcode looked again in its hidden tab, scrolled to the end. "
+            "Before: message missing, answer missing. After 1.2 s: message shown, answer shown. Carrying on.") in out
+
+    # Later the message goes again, and this time it does not come back.
+    cli._process_bridge_events(_Events(BridgeEvent("chat_recheck", {**recheck, "outcome": "paused", "scrolled": False,
+                                                                    "waited_ms": 5030, "after": missing})),
+                               on_chat_recheck=note)
+    assert "in its hidden tab, without scrolling. Before: message missing, answer missing. After 5.0 s: message " \
+           "missing, answer missing. Pausing." in _flat(capsys.readouterr().out)
+    logged = [json.loads(line) for line in session.runner.log_path.read_text(encoding="utf-8").splitlines()]
+    assert [{key: value for key, value in entry.items() if key != "ts"} for entry in logged] == [
+        {"event": "chat_recheck", "site": "ChatGPT", "chat_path": "https://chatgpt.com/", "delivery_id": delivery,
+         "outcome": "resumed", "hidden": True, "scrolled": True, "waited_ms": 1240, "turns_at_send": 0,
+         "before": missing, "after": found},
+        {"event": "chat_recheck", "site": "ChatGPT", "chat_path": "https://chatgpt.com/", "delivery_id": delivery,
+         "outcome": "paused", "hidden": True, "scrolled": False, "waited_ms": 5030, "turns_at_send": 0,
+         "before": missing, "after": missing},
+    ]
+
+    error = "ChatGPT no longer shows the message, even scrolled to the end of the conversation."
+    cli._handle_chat_reply(session, {**page, "provider": "web", "finished_at": time.time() * 1000, "paused": True,
+                                     "error": error})
+    # Paused: the message may well be in the chat, so it is neither typed again nor copied for pasting, and nothing
+    # retrieves the answer without the user.
+    assert ap.pending_delivery is None and ap.recover_after is None and not ap.auto_recovery_due()
+    assert bridge.methods == ["chat.send"] and not clipboard_spy
+    assert "Paused: chatcode did not send the message again." in _flat(capsys.readouterr().out)
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["role"] == "notice" and notice["alert"] and notice["text"].startswith(error)
+    assert "chatcode paused and did not send the message again" in notice["text"]
+    assert notice["actions"] == ["retrieve", "show_chat", "resend"]
+    # Once the chat shows the message with its answer, the user takes the answer: still one message sent.
+    cli._web_action(session, "retrieve")
+    assert bridge.methods == ["chat.send", "chat.retrieve"]
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+
+
 def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_far(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress"))
     session = _web_session(tmp_path, bridge)

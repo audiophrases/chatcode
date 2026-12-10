@@ -364,6 +364,27 @@ check(event?.event === 'chat_reply' && event.data.delivery_id === 'dropped' && e
 onMessage({ type: 'wg:chat-reply', delivery_id: 'dropped', chat_path: tabs.get(reopened).url, text: 'late' }, page);
 check(events.length === heard + 1, 'nothing more is forwarded for a delivery already answered');
 
+// The message went from the page and the page looked again: what it saw goes to the terminal's log, and a pause
+// says so, so the terminal does not send the message again.
+reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'lost' });
+heard = events.length;
+const recheck = { type: 'wg:chat-recheck', delivery_id: 'lost', chat_path: tabs.get(reopened).url, outcome: 'paused',
+  hidden: true, scrolled: true, waited_ms: 5012.7, turns_at_send: 3, before: { prompt: false, reply: false, turns: 1 },
+  after: { prompt: 'yes', reply: false, here: true, busy: true, in_box: false, turns: -4, extra: 'dropped' } };
+onMessage(recheck, page);
+onMessage({ ...recheck, delivery_id: 'dropped' }, page); // not the awaited message: not forwarded
+onMessage({ type: 'wg:chat-reply', delivery_id: 'lost', chat_path: tabs.get(reopened).url, paused: true,
+  error: 'ChatGPT no longer shows the message, even scrolled to the end of the conversation.' }, page);
+const [rechecked, paused] = events.slice(heard);
+check(events.length === heard + 2 && rechecked?.event === 'chat_recheck' && rechecked.data.delivery_id === 'lost' &&
+  rechecked.data.tab?.id === reopened && rechecked.data.outcome === 'paused' && rechecked.data.hidden === true &&
+  rechecked.data.scrolled === true && rechecked.data.waited_ms === 5012 && rechecked.data.turns_at_send === 3 &&
+  JSON.stringify(rechecked.data.before) === JSON.stringify({ prompt: false, reply: false, here: false, busy: false, in_box: false, turns: 1 }) &&
+  JSON.stringify(rechecked.data.after) === JSON.stringify({ prompt: false, reply: false, here: true, busy: true, in_box: false, turns: 0 }),
+  `recheck: ${JSON.stringify(events.slice(heard))}`);
+check(paused?.event === 'chat_reply' && paused.data.paused === true && /no longer shows the message/.test(paused.data.error),
+  `paused: ${JSON.stringify(paused)}`);
+
 // While ChatGPT answers, the page tells the terminal what it sees.
 reply = await webSend({ tab_id: reopened, chat_path: conversation, delivery_id: 'slow' });
 heard = events.length;

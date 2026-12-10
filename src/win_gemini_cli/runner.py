@@ -6,7 +6,7 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .models import (
     ApprovalMode,
@@ -56,6 +56,10 @@ class RelayRunner:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError:
             pass
+
+    def log_event(self, event: str, **data: Any) -> None:
+        """Add something the relay saw, other than a tool call, to this session's log."""
+        self._write_log({"ts": datetime.now().isoformat(), "event": event, **data})
 
     def execute_batch(
         self,

@@ -41,7 +41,12 @@ both adapters accept a UTF-8 file in the same array with mime set to "text/plain
 methods with an error, and older CLIs ignore events they do not know, so features need no protocol bump.
 With "web_chat", chat.send types into another chat site (src/web-chat.js) and its replies come as chat_reply
 events: {"tab", "chat_path", "delivery_id", "text", "code_blocks"}, or {"tab", "chat_path", "delivery_id",
-"error"} when the site dropped the message or its tab closed. With "chat_targets" (extension 0.7+), the extension
+"error"} when the site dropped the message or its tab closed. Newer extensions add "paused": true to an error when
+the message went from the page and could not be found again with an answer: it may well be in the conversation, so
+it is not to be sent again without the user. Before that, or before the watch carries on, a chat_recheck event says
+what the page showed: {"tab", "chat_path", "delivery_id", "outcome": "resumed" | "paused", "hidden", "scrolled",
+"waited_ms", "turns_at_send", "before" and "after": {"prompt", "reply", "here", "busy", "in_box", "turns"}}.
+With "chat_targets" (extension 0.7+), the extension
 follows the chat_provider of info messages, so the terminal can switch chats while connected. With "chat_progress"
 (extension 0.8+), the chat page reports what it sees while the answer is awaited, at least every 2 seconds, as
 chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed"}, plus "text" and
@@ -481,7 +486,7 @@ class BrowserBridge:
                 self.last_picked = data
                 self._events.put(BridgeEvent("element_picked", data))
             elif (self.chat_provider, msg.get("event")) in (("gemini", "neon_reply"), ("web", "chat_reply"),
-                                                             ("web", "chat_progress")):
+                                                             ("web", "chat_progress"), ("web", "chat_recheck")):
                 self._events.put(BridgeEvent(msg["event"], data))
             elif msg.get("event") in ("chat_linked", "chat_unlinked"):
                 self._events.put(BridgeEvent(msg["event"], data))

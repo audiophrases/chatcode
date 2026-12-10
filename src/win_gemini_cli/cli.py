@@ -242,6 +242,7 @@ def _process_bridge_events(
     on_chat_reply: Callable[[dict[str, Any]], None] | None = None,
     on_chat_progress: Callable[[dict[str, Any]], None] | None = None,
     on_link: Callable[[str, dict[str, Any]], None] | None = None,
+    on_chat_recheck: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Surface connection changes and picks queued by the browser bridge thread; pass chat replies and links on."""
     if bridge is None:
@@ -254,6 +255,9 @@ def _process_bridge_events(
         elif event.kind == "chat_progress":
             if on_chat_progress is not None:
                 on_chat_progress({**data, "provider": "web"})
+        elif event.kind == "chat_recheck":
+            if on_chat_recheck is not None:
+                on_chat_recheck({**data, "provider": "web"})
         elif event.kind in {"chat_linked", "chat_unlinked"}:
             if on_link is not None:
                 on_link(event.kind, data)
@@ -688,7 +692,10 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     if not ap.accepts_reply(data) or ap.is_stale(data):
         return
     if isinstance(data.get("error"), str) and data["error"].strip():
-        _chat_did_not_answer(session, data["error"].strip())
+        if data.get("paused") is True:
+            _chat_paused(session, data["error"].strip())
+        else:
+            _chat_did_not_answer(session, data["error"].strip())
         return
     text = reply_to_relay_text(data)
     parsed = parse_relay_message(text, from_chat=True)
@@ -758,6 +765,73 @@ def _chat_did_not_answer(session: RelaySession, error: str) -> None:
     tail = (" The message was copied to the clipboard: paste it into the chat yourself, or start a new chat or pick "
             "another one." if copied else " Start a new chat, or pick another one.")
     session.chat_log.add("notice", error + tail, actions=["retrieve", "resend"] if session.autopilot.can_retrieve else ["resend"])
+
+
+def _chat_paused(session: RelaySession, error: str) -> None:
+    """The last message went from the chat page, and looking again found neither it nor an answer below it.
+
+    That is weak evidence that the site refused it: a page nobody looks at may just not be drawing it. Sending it again
+    could ask the same thing twice, so the relay pauses. Nothing is typed into the chat or copied for pasting, and
+    automatic retrieval stops. The user can still retry retrieving the answer, which takes one only below this exact
+    message, in the same conversation.
+    """
+    ap = session.autopilot
+    ap.pending_delivery = None
+    ap.recover_after = None
+    error = error[:1000]
+    console.print(f"[yellow]{escape(error)}[/yellow]")
+    console.print(
+        "[yellow]Paused: chatcode did not send the message again.[/yellow] [dim]Check the chat window. If it shows the "
+        "message with an answer, retry retrieving the answer in the web UI's chat view "
+        r"(\[w] opens it). Send the message again only if the chat does not have it.[/dim]"
+    )
+    tail = (" chatcode paused and did not send the message again. Check the chat: if it shows the message with an "
+            "answer, retry retrieving the answer. Send the message again only if the chat does not have it.")
+    actions = ["retrieve", "show_chat", "resend"] if ap.can_retrieve else ["show_chat", "resend"]
+    session.chat_log.add("notice", error + tail, actions=actions, alert=True)
+
+
+def _note_recheck(session: RelaySession, data: dict[str, Any]) -> None:
+    """Log what the chat page showed when it looked again for this terminal's message, gone from the page.
+
+    src/web-chat.js reports it before it carries on ("resumed") or pauses: whether the message and an answer to it
+    were on the page before and after it scrolled the conversation to its end. The session log keeps it as evidence
+    for the next time a chat site seems to drop a message.
+    """
+    ap = session.autopilot
+    if not ap.accepts_reply(data):
+        return
+
+    def seen(side: Any) -> dict[str, Any]:
+        side = side if isinstance(side, dict) else {}
+        flags = {key: side.get(key) is True for key in ("prompt", "reply", "here", "busy", "in_box")}
+        turns = side.get("turns")
+        return {**flags, "turns": turns if isinstance(turns, int) and turns >= 0 else 0}
+
+    def number(value: Any) -> int:
+        return value if isinstance(value, int) and value >= 0 else 0
+
+    before, after = seen(data.get("before")), seen(data.get("after"))
+    resumed = data.get("outcome") == "resumed"
+    hidden, scrolled = data.get("hidden") is True, data.get("scrolled") is True
+    waited_ms = number(data.get("waited_ms"))
+    session.runner.log_event(
+        "chat_recheck", site=ap.name, chat_path=str(data.get("chat_path") or ""),
+        delivery_id=str(data.get("delivery_id") or ""), outcome="resumed" if resumed else "paused", hidden=hidden,
+        scrolled=scrolled, waited_ms=waited_ms, turns_at_send=number(data.get("turns_at_send")), before=before, after=after,
+    )
+
+    def described(side: dict[str, Any]) -> str:
+        return (f"message {'shown' if side['prompt'] else 'missing'}, "
+                f"answer {'shown' if side['reply'] else 'missing'}")
+
+    how = ("in its hidden tab, scrolled to the end" if scrolled else "in its hidden tab, without scrolling" if hidden
+           else "on screen, without scrolling")
+    console.print(
+        f"[dim]{escape(ap.name)} stopped showing the message, so chatcode looked again {how}. "
+        f"Before: {described(before)}. After {waited_ms / 1000:.1f} s: {described(after)}. "
+        f"{'Carrying on.' if resumed else 'Pausing.'} ({escape(session.runner.log_path.as_posix())})[/dim]"
+    )
 
 
 def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard") -> None:
@@ -2258,12 +2332,15 @@ def _relay_commands(session: RelaySession) -> int:
     def on_link(kind: str, data: dict[str, Any]) -> None:
         _on_link_event(session, kind, data)
 
+    def on_chat_recheck(data: dict[str, Any]) -> None:
+        _note_recheck(session, data)
+
     _print_shortcuts(auto_watch)
     if auto_watch:
         console.print(r"[dim]Listening to Windows clipboard changes (Ctrl+C or \[q] to quit)...[/dim]")
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link, on_chat_recheck)
                 _deliver_web_messages(session)
                 _remember_chat(session)
                 _check_extension(session)
@@ -2285,7 +2362,7 @@ def _relay_commands(session: RelaySession) -> int:
     else:
         try:
             while True:
-                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link)
+                _process_bridge_events(ctx.bridge, on_chat_reply, on_chat_progress, on_link, on_chat_recheck)
                 _deliver_web_messages(session)
                 _remember_chat(session)
                 _check_extension(session)
