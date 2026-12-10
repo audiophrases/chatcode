@@ -32,6 +32,23 @@ function stepTextSize(step) {
 
 setTextSize(Number(document.cookie.match(/(?:^|;\s*)chatcode_text=(\d+)/)?.[1]));
 
+function applyTheme(dark) {
+  const isDark = Boolean(dark);
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  document.cookie = "chatcode_theme=" + (isDark ? "dark" : "light") + "; path=/; max-age=31536000; SameSite=Strict";
+  const btn = $("theme-toggle");
+  const useEl = document.querySelector("#theme-icon use");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(isDark));
+    btn.title = isDark ? "Switch to light mode (D)" : "Switch to dark mode (D)";
+    btn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+  }
+  if (useEl) useEl.setAttribute("href", "/icons.svg#" + (isDark ? "sun" : "moon"));
+}
+
+const savedThemeCookie = document.cookie.match(/(?:^|;\s*)chatcode_theme=(dark|light)/)?.[1];
+applyTheme(savedThemeCookie ? savedThemeCookie === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+
 // The tab's icon: chatcode's mark, >_ on a rounded square, in this terminal's color to find its web UI among several.
 function chatcodeIcon(color) {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="' +
@@ -1116,12 +1133,14 @@ window.addEventListener("keydown", e => {
   if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
   if (e.key === "/") { e.preventDefault(); (state.view === "chat" ? $("chat-input") : $("filter")).focus(); }
   if (e.key.toLowerCase() === "b") { e.preventDefault(); openBranches(); }
+  if (e.key.toLowerCase() === "d") { e.preventDefault(); applyTheme(document.documentElement.dataset.theme !== "dark"); }
   if (e.key.toLowerCase() === "r" && !state.busy) refresh();
   if (e.key === "-" || e.key === "+" || e.key === "=") { e.preventDefault(); stepTextSize(e.key === "-" ? -1 : 1); }
   if (e.key === "0") { e.preventDefault(); setTextSize(100); }
 });
 $("text-smaller").onclick = () => stepTextSize(-1);
 $("text-larger").onclick = () => stepTextSize(1);
+$("theme-toggle").onclick = () => applyTheme(document.documentElement.dataset.theme !== "dark");
 window.addEventListener("focus", () => {
   if (!state.busy && !$("dialog").open) refresh();
   if (chat.available) pollChat();
