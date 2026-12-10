@@ -47,7 +47,7 @@ from .protocol import (
     build_bootstrap_prompt,
     format_parse_error,
     format_session_change,
-    format_tool_results,
+    prepare_tool_results,
     parse_relay_message,
 )
 from .runner import RelayRunner
@@ -883,8 +883,12 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
         if out.status == "error":
             console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", "red"), _why_failed(out.output)))
 
-    result_block = format_tool_results(outcomes, runner.ctx)
     images = tuple(Path(path) for out in outcomes for path in out.previews)
+    result_block, full_output = prepare_tool_results(
+        outcomes, runner.ctx, attachment_budget=session.autopilot.text_attachment_budget(images),
+    )
+    if full_output is not None:
+        images += (full_output,)
     via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images)
     chat_log.update(tool_entry, delivery=via)
 

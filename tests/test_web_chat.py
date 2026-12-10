@@ -16,6 +16,8 @@ from playwright.sync_api import sync_playwright
 from win_gemini_cli.autopilot import ChatAutopilot
 from win_gemini_cli.bridge import BRIDGE_PORT_COUNT, BridgeError, BrowserBridge
 from win_gemini_cli.chat_targets import BUILT_IN, custom_target
+from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
+from win_gemini_cli.protocol import prepare_tool_results
 
 SELECTORS = {"reply": ".answer", "send": "#post", "user": ".my-message"}
 
@@ -229,6 +231,7 @@ def test_chatgpt_adapter_confirms_sent_images_and_text_files(tmp_path):
           if (file.type === 'text/plain') {
             const chip = document.createElement('span');
             chip.dataset.testid = 'file-chip'; chip.textContent = file.name;
+            chip.file = file;
             form.append(chip);
             continue;
           }
@@ -280,17 +283,22 @@ def test_chatgpt_adapter_confirms_sent_images_and_text_files(tmp_path):
             (reply,) = replies
             assert ap.accepts_reply(reply) and reply["text"] == "Image widths 21, 47"
             ap.note_reply(reply)
-            log = tmp_path / "output.txt"
-            log.write_text("Complete log", encoding="utf-8")
-            for attachments in ((log,), (log, files[0])):
-                assert ap.send("Inspect output.txt", images=attachments).submitted
+            content = "start\r\n" + "é" * 14000 + "\nend"
+            outcome = ToolCallOutcome(ToolCall("c1", "shell"), "ok", 1, content)
+            relay = ExecutionContext(tmp_path, tmp_path / "caps", tmp_path / "logs")
+            for previews in ((), files[:1]):
+                text, log = prepare_tool_results([outcome], relay, attachment_budget=ap.text_attachment_budget(previews))
+                assert log is not None
+                assert ap.send(text, images=(*previews, log)).submitted
+                chip = page.locator('[data-message-author-role=user] [data-testid=file-chip]').last
+                assert chip.evaluate("el => el.file.text()") == content
                 replies.clear()
                 _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
                 reply, = replies
                 ap.note_reply(reply)
             page.locator("#prompt-textarea").evaluate("el => el.dataset.dropFile = 'yes'")
             with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
-                ap.send("The filename output.txt appears here too", images=(log,))
+                ap.send(f"The filename {log.name} appears here too", images=(log,))
             page.locator("#prompt-textarea").evaluate("el => el.dataset.dropImage = 'yes'")
             with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
                 ap.send("Drop these images", images=files)

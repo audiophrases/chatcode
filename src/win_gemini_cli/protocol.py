@@ -238,95 +238,16 @@ def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str)
     return None
 
 
-def _head_tail_slice(text: str, budget: int) -> tuple[str, int]:
-    """Slice ``text`` into a head (~65%) and tail (~35%) around a marker within ``budget``."""
-    if budget <= 0 or not text:
-        return "", len(text)
-    if len(text) <= budget:
-        return text, 0
-    marker_fmt = "\n... [omitted {n} chars] ...\n"
-    reserve = len(marker_fmt.format(n=len(text)))
-    if budget <= reserve + 16:
-        return text[:budget], max(0, len(text) - budget)
-    usable = budget - reserve
-    head_len = max(1, int(usable * 0.65))
-    tail_len = max(1, usable - head_len)
-    if head_len + tail_len >= len(text):
-        head_len = max(1, len(text) // 2)
-        tail_len = max(0, len(text) - head_len - 1)
-    omitted = max(0, len(text) - head_len - tail_len)
-    marker = marker_fmt.format(n=omitted)
-    while head_len + len(marker) + tail_len > budget and (head_len > 1 or tail_len > 0):
-        if tail_len > 0 and (tail_len >= head_len or head_len <= 1):
-            tail_len -= 1
-        elif head_len > 1:
-            head_len -= 1
-        omitted = max(0, len(text) - head_len - tail_len)
-        marker = marker_fmt.format(n=omitted)
-    head = text[:head_len]
-    tail = text[-tail_len:] if tail_len > 0 else ""
-    return f"{head}{marker}{tail}", omitted
-
-
-def _spill_or_truncate(
-    text: str,
-    limit: int,
-    *,
-    full_text: str | None = None,
-    session_dir: Path | None = None,
-    prefix: str = "tool_output",
-    close_fence_if_open: bool = False,
-) -> str:
-    """Keep ``text`` within ``limit`` chars, spilling full output to a .txt file on overflow."""
-    raw_full = text if full_text is None else full_text
-    if len(text) <= limit and len(raw_full) <= limit:
+def _output_preview(text: str, char_limit: int) -> str:
+    """Keep up to three lines at either end, also bounding unbroken lines."""
+    edge = max(1, char_limit // 2)
+    head = "".join(text[:edge].splitlines(keepends=True)[:3])
+    tail = "".join(text[-edge:].splitlines(keepends=True)[-3:])
+    omitted = len(text) - len(head) - len(tail)
+    if omitted <= 0:
         return text
-
-    total_chars = len(raw_full)
-    total_lines = len(raw_full.splitlines())
-    spill = _write_overflow_text(raw_full, session_dir, prefix=prefix)
-    if spill is not None:
-        path, size = spill
-        if size > MAX_TEXT_ATTACH_BYTES:
-            attachment_hint = "This file exceeds the attachment size limit."
-        elif "\x00" in raw_full:
-            attachment_hint = "This file contains NUL bytes and cannot be attached as text."
-        else:
-            attachment_hint = "To request the full .txt, call file_attach with this path."
-        followup = (
-            f"Full output saved to `{path.as_posix()}`. {attachment_hint} "
-            "For an excerpt, use fs_read (start_line/end_line or offset/limit) or fs_search."
-        )
-
-    def _build_notice(shown_chars: int, omitted_chars: int, fenced_text: str) -> str:
-        fence = "\n```" if (close_fence_if_open and fenced_text.count("```") % 2 == 1) else ""
-        if spill is not None:
-            return (
-                f"{fence}\n\n[OUTPUT OVERFLOW: showed {shown_chars} of {total_chars} chars "
-                f"({omitted_chars} omitted via head+tail; {total_lines} lines total). {followup}]"
-            )
-        return (
-            f"{fence}\n\n[TRUNCATED: showed {shown_chars} of {total_chars} chars "
-            f"({omitted_chars} omitted via head+tail). Use line ranges, filters, or narrower paths "
-            "to inspect the rest.]"
-        )
-
-    extra_omitted = max(0, total_chars - len(text))
-    worst_notice = _build_notice(len(text), len(text) + extra_omitted, text)
-    budget = max(0, limit - len(worst_notice))
-    sliced, slice_omitted = _head_tail_slice(text, budget)
-    omitted = slice_omitted + extra_omitted
-    notice = _build_notice(len(sliced), omitted, sliced)
-    result = f"{sliced}{notice}"
-    if len(result) > limit:
-        budget = max(0, limit - len(notice))
-        sliced, slice_omitted = _head_tail_slice(text, budget)
-        omitted = slice_omitted + extra_omitted
-        notice = _build_notice(len(sliced), omitted, sliced)
-        result = f"{sliced}{notice}"
-        if len(result) > limit:
-            result = result[:limit]
-    return result
+    head = head.rstrip("\r\n")
+    return f"{head}\n... [{omitted} chars omitted via head+tail] ...\n{tail}"
 
 
 def _escape_invalid_backslashes(raw: str) -> str:
@@ -752,63 +673,83 @@ Tools
 {task_section}"""
 
 
+def prepare_tool_results(
+    outcomes: list[ToolCallOutcome],
+    ctx: ExecutionContext | None,
+    user_note: str | None = None,
+    *,
+    attachment_budget: int = 0,
+) -> tuple[str, Path | None]:
+    """Build the relay message and its optional full-output attachment for this turn."""
+    cwd = ctx.cwd if ctx is not None else Path.cwd()
+    session = f" | session: {ctx.session_tag}" if ctx is not None and ctx.session_tag else ""
+    header = (f"{TOOL_RESULT_HEADER}\n\ncwd: `{cwd.as_posix()}`{session} | "
+              f"time: {datetime.now():%H:%M:%S} | calls: {len(outcomes)}")
+    if user_note and user_note.strip():
+        header += f"\n\nuser_note: {user_note.strip()}"
+
+    headings = [f"### {item.call.id}: `{item.call.tool}` -> {item.status.upper()} ({item.duration_ms}ms)"
+                for item in outcomes]
+    artifacts = [Path(p).as_posix() for item in outcomes for p in item.artifacts]
+    footer = ""
+    if artifacts:
+        files = "\n".join(f"- `{path}`" for path in artifacts)
+        previews = [Path(p).name for item in outcomes for p in item.previews]
+        evidence = "Preview order: " + ", ".join(previews) if previews else "Use image_view to see a saved screenshot."
+        footer = f"\n\n### Saved Artifacts\n{files}\n{evidence}"
+
+    def render(bodies: list[str]) -> str:
+        blocks = (f"{heading}\n```text\n{body}\n```" for heading, body in zip(headings, bodies))
+        return "\n\n".join((header, *blocks)) + footer
+
+    outputs = [item.output or "(no output)" for item in outcomes]
+    count = max(1, len(outputs))
+    per_tool_limit = min(MAX_SINGLE_TOOL_CHARS, max(2500, MAX_TOTAL_RESULT_CHARS // count))
+    body_overflow = any(len(output) > per_tool_limit for output in outputs)
+    if not body_overflow:
+        inline = render([output.strip() or "(no output)" for output in outputs])
+        if len(inline) <= MAX_TOTAL_RESULT_CHARS:
+            return inline, None
+
+    char_limit = min(1200, 3600 // count)
+    preview = render([_output_preview(output.strip() or "(no output)", char_limit) for output in outputs])
+    preview = preview.replace("\x00", r"\0")  # Windows clipboard text ends at the first NUL.
+    # Keep a single tool's raw output unless the surrounding metadata also needs to spill.
+    if len(outputs) == 1 and body_overflow and len(preview) <= MAX_TOTAL_RESULT_CHARS:
+        call = outcomes[0].call
+        prefix = f"tool_output_{_safe_filename_part(call.id, 'call')}_{_safe_filename_part(call.tool)}"
+        full_text = outputs[0]
+    else:
+        prefix = "tool_results"
+        full_text = render(outputs)
+    spill = _write_overflow_text(full_text, ctx.session_dir if ctx is not None else None, prefix=prefix)
+    attachment = None
+    if spill is None:
+        notice = "[TRUNCATED: Could not save the full output. Use a narrower range or filter in the original call.]"
+    else:
+        path, size = spill
+        if size <= min(MAX_TEXT_ATTACH_BYTES, attachment_budget) and "\x00" not in full_text:
+            attachment = path
+        hint = "Read the accompanying .txt. " if attachment else ""
+        notice = (f"[OUTPUT OVERFLOW: Full output saved to `{path.as_posix()}`. {hint}"
+                  "Use fs_read for a range or fs_search for a match.]")
+
+    if len(preview) + len(notice) + 2 > MAX_TOTAL_RESULT_CHARS:
+        # Even the headings can overflow in a very large batch. The combined file retains every call.
+        preview = _output_preview(preview, MAX_TOTAL_RESULT_CHARS - len(notice) - 100)
+        if preview.count("```") % 2:
+            preview += "\n```"
+    return f"{preview}\n\n{notice}", attachment
+
+
 def format_tool_results(
     outcomes: list[ToolCallOutcome],
     ctx: ExecutionContext | None,
     user_note: str | None = None,
 ) -> str:
-    """Format one or more executed tool outcomes into a compact paste-back block for Neon."""
-    now_str = datetime.now().strftime("%H:%M:%S")
-    cwd_posix = ctx.cwd.as_posix() if ctx is not None else Path.cwd().as_posix()
-    session_dir = ctx.session_dir if ctx is not None else None
-
-    session = f" | session: {ctx.session_tag}" if (ctx is not None and ctx.session_tag) else ""
-    sections = [f"{TOOL_RESULT_HEADER}\n\ncwd: `{cwd_posix}`{session} | time: {now_str} | calls: {len(outcomes)}"]
-
-    if user_note and user_note.strip():
-        sections.append(f"\n\nuser_note: {user_note.strip()}")
-    full_sections = sections.copy()
-
-    per_tool_budget = max(2500, MAX_TOTAL_RESULT_CHARS // max(1, len(outcomes)))
-    per_tool_limit = min(MAX_SINGLE_TOOL_CHARS, per_tool_budget)
-
-    all_artifacts: list[str] = []
-    for item in outcomes:
-        status_label = item.status.upper()
-        raw_output = item.output.strip() or "(no output)"
-        full_output = item.output or raw_output
-        call_prefix = f"tool_output_{_safe_filename_part(item.call.id, 'call')}_{_safe_filename_part(item.call.tool, 'tool')}"
-        body = _spill_or_truncate(
-            raw_output,
-            per_tool_limit,
-            full_text=full_output,
-            session_dir=session_dir,
-            prefix=call_prefix,
-        )
-        heading = f"\n\n### {item.call.id}: `{item.call.tool}` -> {status_label} ({item.duration_ms}ms)\n```text\n"
-        sections.extend((heading, body, "\n```"))
-        full_sections.extend((heading, full_output, "\n```"))
-        all_artifacts.extend(item.artifacts)
-
-    if all_artifacts:
-        artifact_lines = "\n".join(f"- `{Path(p).as_posix()}`" for p in all_artifacts)
-        previews = [Path(p).name for item in outcomes for p in item.previews]
-        evidence = "Preview order: " + ", ".join(previews) if previews else "Use image_view to see a saved screenshot."
-        artifacts = f"\n\n### Saved Artifacts\n{artifact_lines}\n{evidence}"
-        sections.append(artifacts)
-        full_sections.append(artifacts)
-
-    joined = "".join(sections)
-    if len(joined) <= MAX_TOTAL_RESULT_CHARS:
-        return joined
-    return _spill_or_truncate(
-        joined,
-        MAX_TOTAL_RESULT_CHARS,
-        full_text="".join(full_sections),
-        session_dir=session_dir,
-        prefix="tool_results",
-        close_fence_if_open=True,
-    )
+    """Format a text-only relay message, including the saved path if the output overflows."""
+    text, _ = prepare_tool_results(outcomes, ctx, user_note)
+    return text
 
 
 def format_session_change(ctx: ExecutionContext) -> str:

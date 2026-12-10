@@ -10,6 +10,7 @@ from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
 from win_gemini_cli.protocol import (
     BOOTSTRAP_HEADER,
     MAX_SINGLE_TOOL_CHARS,
+    MAX_TEXT_ATTACH_BYTES,
     MAX_TOTAL_RESULT_CHARS,
     PROMPT_TOOLS,
     PROTOCOL_VERSION,
@@ -25,6 +26,7 @@ from win_gemini_cli.protocol import (
     format_session_change,
     format_tool_results,
     parse_relay_message,
+    prepare_tool_results,
     prune_overflow_files,
 )
 from win_gemini_cli.tools import get_all_tools, get_tool_map
@@ -351,7 +353,9 @@ def test_oversized_single_tool_output_spills_full_text_to_session_dir(tmp_path: 
 
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
     assert "[OUTPUT OVERFLOW:" in formatted
-    assert all(tool in formatted for tool in ("file_attach", "fs_read", "fs_search"))
+    assert all(tool in formatted for tool in ("fs_read", "fs_search"))
+    assert "line 0000:" in formatted and "line 0399:" in formatted
+    assert "line 0010:" not in formatted and len(formatted) < 1400
     assert parse_relay_message(formatted).kind == "ignored"
 
     spill_path = _extract_overflow_path(formatted)
@@ -374,23 +378,35 @@ def test_batch_total_overflow_spills_combined_results_and_closes_fence(tmp_path:
         for i in range(1, 15)
     ]
     outcomes[0].output = ("é" * 8000) + "\r\nmissing from preview\n" + ("z" * 8000)
-    formatted = format_tool_results(outcomes, ctx)
+    formatted, attachment = prepare_tool_results(outcomes, ctx, attachment_budget=MAX_TEXT_ATTACH_BYTES)
 
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
-    assert "[OUTPUT OVERFLOW:" in formatted
-    # Every opening ```text fence must be closed even when sliced mid-block.
+    assert formatted.count("[OUTPUT OVERFLOW:") == 1
     assert formatted.count("```") % 2 == 0
-
-    # Only the final notice describes the combined file.
-    final_notice = formatted.rsplit("[OUTPUT OVERFLOW:", 1)[1]
-    assert "file_attach" in final_notice
-    spill_path = _extract_overflow_path(final_notice)
+    assert all(f"### {item.call.id}:" in formatted for item in outcomes)
+    spill_path = _extract_overflow_path(formatted)
+    assert attachment == spill_path and list(ctx.session_dir.glob("*.txt")) == [attachment]
     assert spill_path.parent == ctx.session_dir
     assert spill_path.name.startswith("tool_results_")
     spilled_text = spill_path.read_bytes().decode("utf-8")
     assert all(item.output in spilled_text for item in outcomes)
     assert "missing from preview" not in formatted
     assert "[OUTPUT OVERFLOW:" not in spilled_text
+
+
+def test_batch_crossing_only_the_total_limit_attaches_one_file(tmp_path):
+    ctx = _ctx(tmp_path)
+    calls = [ToolCallOutcome(ToolCall(f"c{i}", "shell"), "ok", 1, str(i) + "x" * 2350) for i in range(12)]
+    inline, attachment = prepare_tool_results(calls[:-1], ctx, attachment_budget=MAX_TEXT_ATTACH_BYTES)
+    assert attachment is None and calls[0].output in inline
+    assert not list(ctx.session_dir.glob("*.txt"))
+
+    preview, attachment = prepare_tool_results(calls, ctx, attachment_budget=MAX_TEXT_ATTACH_BYTES)
+    assert attachment == _extract_overflow_path(preview)
+    assert list(ctx.session_dir.glob("*.txt")) == [attachment]
+    saved = attachment.read_text(encoding="utf-8")
+    assert all(call.output in saved for call in calls)
+    assert calls[0].output not in preview
 
 
 def test_overflow_falls_back_to_temp_dir_when_session_dir_unwritable(tmp_path: Path):
@@ -433,7 +449,7 @@ def test_overflow_degrades_gracefully_if_all_writes_fail(tmp_path: Path, monkeyp
     assert "file_attach" not in formatted
 
 
-def test_spill_attachment_offer_respects_byte_limit_and_text_validation(tmp_path, monkeypatch):
+def test_automatic_spill_attachment_respects_byte_limit_and_text_validation(tmp_path, monkeypatch):
     import win_gemini_cli.protocol as proto
 
     ctx = _ctx(tmp_path)
@@ -441,11 +457,13 @@ def test_spill_attachment_offer_respects_byte_limit_and_text_validation(tmp_path
     size = len(content.encode("utf-8"))
     outcome = ToolCallOutcome(ToolCall("c1", "shell"), "ok", 1, content)
     monkeypatch.setattr(proto, "MAX_TEXT_ATTACH_BYTES", size)
-    assert "file_attach" in format_tool_results([outcome], ctx)
+    formatted, attachment = prepare_tool_results([outcome], ctx, attachment_budget=size)
+    assert attachment == _extract_overflow_path(formatted)
     for ineligible in (content + "é", content[:-1] + "\x00"):
         outcome.output = ineligible
-        formatted = format_tool_results([outcome], ctx)
-        assert "fs_read" in formatted and "file_attach" not in formatted
+        formatted, attachment = prepare_tool_results([outcome], ctx, attachment_budget=size + 10)
+        assert attachment is None and "fs_read" in formatted and "fs_search" in formatted
+        assert "\x00" not in formatted
         assert _extract_overflow_path(formatted).read_bytes() == ineligible.encode("utf-8")
 
 

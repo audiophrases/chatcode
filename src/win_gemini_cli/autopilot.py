@@ -25,6 +25,7 @@ RETRIEVE_FEATURE = "chat_retrieve"
 PROGRESS_SILENCE_SEC = 10.0
 IMAGE_FEATURE = "neon_images"
 CHATGPT_IMAGE_FEATURE = "chatgpt_images"
+TEXT_ATTACHMENT_FEATURE = "text_attachments"
 MAX_IMAGE_BATCH_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_AUTO_TURNS = 30
 SEND_TIMEOUT_SEC = 120.0
@@ -222,6 +223,25 @@ class ChatAutopilot:
         return self.enabled and self.available
 
     @property
+    def attachment_feature(self) -> str | None:
+        if self.provider == "gemini":
+            return IMAGE_FEATURE
+        if self.provider == "web" and self.target.id == "chatgpt":
+            return CHATGPT_IMAGE_FEATURE
+        return None
+
+    def text_attachment_budget(self, previews: tuple[Path, ...]) -> int:
+        """Bytes available for an automatic result log after explicitly requested attachments."""
+        feature = self.attachment_feature
+        if not (self.active and self.bridge and feature and self.bridge.supports(feature)
+                and self.bridge.supports(TEXT_ATTACHMENT_FEATURE)):
+            return 0
+        try:
+            return max(0, MAX_IMAGE_BATCH_BYTES - sum(path.stat().st_size for path in previews))
+        except OSError:
+            return 0
+
+    @property
     def extension_too_old(self) -> bool:
         return self.provider != "clipboard" and self.bridge is not None and self.bridge.is_connected and not self.available
 
@@ -264,9 +284,9 @@ class ChatAutopilot:
             raise BridgeError("The selected browser adapter is unavailable.")
         params: dict[str, Any] = {"text": text, "submit": submit, "timeout_ms": int(timeout * 1000)}
         if images:
-            if self.provider == "web" and self.target.id != "chatgpt":
+            feature = self.attachment_feature
+            if feature is None:
                 raise BridgeError(f"Use the clipboard for the message and add attachments to {self.name} manually.")
-            feature = CHATGPT_IMAGE_FEATURE if self.provider == "web" else IMAGE_FEATURE
             if not self.bridge.supports(feature):
                 raise BridgeError("Reload the updated chatcode bridge extension to send attachments.")
             params["images"] = _encode_previews(images)

@@ -873,26 +873,59 @@ def test_image_view_approval_delivery_and_clipboard(tmp_path, clipboard_spy, mon
         assert clipboard_spy[-1] == clipboard_spy[0]
 
 
-def test_chat_requests_full_text_after_an_overflow_preview(tmp_path, clipboard_spy, monkeypatch):
-    bridge = FakeNeonBridge(features=("neon", "neon_images"))
+@pytest.mark.parametrize("target,features,attached", [
+    ("gemini", ("neon", "neon_images", "text_attachments"), True),
+    ("chatgpt", ("web_chat", "chatgpt_images", "text_attachments"), True),
+    ("gemini", ("neon", "neon_images"), False),
+    ("claude", ("web_chat", "chatgpt_images", "text_attachments"), False),
+    ("clipboard", (), False),
+])
+def test_full_output_travels_with_the_first_result_when_supported(tmp_path, clipboard_spy, target, features, attached):
+    bridge = FakeNeonBridge(features=features)
     session = _session(tmp_path, bridge)
+    session.autopilot = ChatAutopilot(bridge, target=chat_targets.BUILT_IN[target])
+    if session.autopilot.provider == "web":
+        session.autopilot.link({"id": 77}, chat_targets.BUILT_IN[target].url)
     content = "é" * 10000 + "omitted middle" + "z" * 10000
     (tmp_path / "hello.txt").write_text(content, encoding="utf-8")
-    cli._handle_chat_reply(session, _reply(code=CALL_JSON))
-    preview, = bridge.sent
-    assert "images" not in preview and "omitted middle" not in preview["text"]
-    assert "file_attach" in preview["text"]
-    path = Path(preview["text"].split("Full output saved to `")[1].split("`")[0])
+    cli._handle_inbound_text(CALL_JSON, session, source="browser")
+    assert session.runner.total_calls == 1
+    if target == "clipboard":
+        text, = clipboard_spy
+        assert not bridge.sent
+        files = []
+    else:
+        message, = bridge.sent
+        assert not clipboard_spy
+        text, files = message["text"], message.get("images", [])
+    assert "omitted middle" not in text and "file_attach" not in text
+    assert "fs_read" in text and "fs_search" in text
+    path = Path(text.split("Full output saved to `")[1].split("`")[0])
+    assert path.read_text(encoding="utf-8").endswith(content)
+    if attached:
+        attachment, = files
+        assert attachment["name"] == path.name and attachment["mime"] == "text/plain"
+        assert base64.b64decode(attachment["data"]) == path.read_bytes()
+        assert session.last_images == (path,)
+    else:
+        assert not files and not session.last_images
 
-    approvals = []
-    monkeypatch.setattr(cli, "_prompt_confirmation", lambda call, *_: approvals.append(call.tool) or "yes")
-    request = json.dumps({"tool_calls": [{"tool": "file_attach", "args": {"path": path.as_posix()}}]})
-    cli._handle_chat_reply(session, _reply(code=request, turn_id="t2"))
-    assert approvals == ["file_attach"] and not clipboard_spy
-    attachment, = bridge.sent[1]["images"]
-    assert attachment["name"] == path.name and attachment["mime"] == "text/plain"
-    payload = base64.b64decode(attachment["data"])
-    assert payload == path.read_bytes() and payload.decode("utf-8").endswith(content)
+
+def test_batch_preserves_requested_attachments_when_overflow_log_would_exceed_budget(tmp_path, clipboard_spy, monkeypatch):
+    bridge = FakeNeonBridge(features=("neon", "neon_images", "text_attachments"))
+    session = _session(tmp_path, bridge)
+    (tmp_path / "hello.txt").write_text("x" * 13000)
+    (tmp_path / "notes.txt").write_text("y" * 8000)
+    monkeypatch.setattr("win_gemini_cli.autopilot.MAX_IMAGE_BATCH_BYTES", 18000)
+    monkeypatch.setattr(cli, "_prompt_confirmation", lambda *_: "yes")
+    request = json.loads(CALL_JSON)
+    request["tool_calls"].append({"tool": "file_attach", "args": {"path": "notes.txt"}})
+    cli._handle_chat_reply(session, _reply(code=json.dumps(request)))
+    message, = bridge.sent
+    assert [file["name"] for file in message["images"]] == ["notes.txt"]
+    assert "fs_read" in message["text"] and "fs_search" in message["text"] and not clipboard_spy
+    log, = session.runner.ctx.session_dir.glob("*.txt")
+    assert log.name.startswith("tool_results_") and "x" * 13000 in log.read_text(encoding="utf-8")
 
 
 def test_replies_are_ignored_when_stale_or_with_the_autopilot_off(tmp_path: Path, clipboard_spy: list[str]):

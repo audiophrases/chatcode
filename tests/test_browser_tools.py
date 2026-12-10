@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from win_gemini_cli import chat_targets, cli, clipboard
-from win_gemini_cli.autopilot import CHATGPT_IMAGE_FEATURE, IMAGE_FEATURE, NEON_FEATURE, PROGRESS_FEATURE, RETRIEVE_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot
+from win_gemini_cli.autopilot import (
+    CHATGPT_IMAGE_FEATURE, IMAGE_FEATURE, NEON_FEATURE, PROGRESS_FEATURE, RETRIEVE_FEATURE,
+    TEXT_ATTACHMENT_FEATURE, WEB_CHAT_FEATURE, GeminiAutopilot,
+)
 from win_gemini_cli.bridge import (
     BRIDGE_PORT_COUNT,
     BRIDGE_PROTOCOL,
@@ -312,7 +315,8 @@ def test_js_constants_match_python():
     # src/web-chat.js is serialized into the page by itself, so it spells out the tick message and the event too.
     web_chat = (EXT_DIR / "src" / "web-chat.js").read_text(encoding="utf-8")
     assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
-    assert (f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{CHATGPT_IMAGE_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', "
+    assert (f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{CHATGPT_IMAGE_FEATURE}', "
+            f"'{TEXT_ATTACHMENT_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', "
             f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}', '{WINDOW_FEATURE}', '{RETRIEVE_FEATURE}']") in shared
     # The chat sites a tab can be linked from in the popup, and the terminals' colors.
     sites = dict(re.findall(r"^  (\w+): '(https://[^']+)',$", shared, re.MULTILINE))
