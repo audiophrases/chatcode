@@ -217,7 +217,7 @@ def _chat_replies(bridge: BrowserBridge) -> list[dict]:
     return [{**event.data, "provider": "web"} for event in bridge.poll_events() if event.kind == "chat_reply"]
 
 
-def test_chatgpt_adapter_uploads_and_reads_back_two_images(tmp_path):
+def test_chatgpt_adapter_confirms_sent_images_and_text_files(tmp_path):
     """Real bridge and extension, with the ChatGPT origin served entirely by a local test fixture."""
     chromium = _chromium()
     page_html = """<main></main><form><textarea id="prompt-textarea"></textarea>
@@ -226,6 +226,12 @@ def test_chatgpt_adapter_uploads_and_reads_back_two_images(tmp_path):
       editor.onpaste = event => {
         event.preventDefault();
         for (const file of event.clipboardData.files) {
+          if (file.type === 'text/plain') {
+            const chip = document.createElement('span');
+            chip.dataset.testid = 'file-chip'; chip.textContent = file.name;
+            form.append(chip);
+            continue;
+          }
           const image = new Image(); image.alt = file.name; image.src = URL.createObjectURL(file);
           form.append(image);
         }
@@ -237,8 +243,12 @@ def test_chatgpt_adapter_uploads_and_reads_back_two_images(tmp_path):
         const widths = [];
         for (const image of Array.from(form.querySelectorAll('img'))) {
           widths.push(image.naturalWidth);
-          if (user.textContent === 'Drop these images') image.remove();
+          if (editor.dataset.dropImage) image.remove();
           else user.append(image);
+        }
+        for (const chip of Array.from(form.querySelectorAll('[data-testid="file-chip"]'))) {
+          if (editor.dataset.dropFile) chip.remove();
+          else user.append(chip);
         }
         const answer = document.createElement('article'); answer.dataset.messageAuthorRole = 'assistant';
         answer.textContent = 'Image widths ' + widths.join(', ');
@@ -270,9 +280,21 @@ def test_chatgpt_adapter_uploads_and_reads_back_two_images(tmp_path):
             (reply,) = replies
             assert ap.accepts_reply(reply) and reply["text"] == "Image widths 21, 47"
             ap.note_reply(reply)
-            with pytest.raises(BridgeError, match="could not confirm all images in that turn"):
+            log = tmp_path / "output.txt"
+            log.write_text("Complete log", encoding="utf-8")
+            for attachments in ((log,), (log, files[0])):
+                assert ap.send("Inspect output.txt", images=attachments).submitted
+                replies.clear()
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+                reply, = replies
+                ap.note_reply(reply)
+            page.locator("#prompt-textarea").evaluate("el => el.dataset.dropFile = 'yes'")
+            with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
+                ap.send("The filename output.txt appears here too", images=(log,))
+            page.locator("#prompt-textarea").evaluate("el => el.dataset.dropImage = 'yes'")
+            with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
                 ap.send("Drop these images", images=files)
-            assert page.locator('[data-message-author-role=user]').count() == 2  # no second submission
+            assert page.locator('[data-message-author-role=user]').count() == 5  # no second submission
             ctx.close()
     finally:
         bridge.stop()

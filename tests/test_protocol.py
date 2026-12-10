@@ -351,7 +351,7 @@ def test_oversized_single_tool_output_spills_full_text_to_session_dir(tmp_path: 
 
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
     assert "[OUTPUT OVERFLOW:" in formatted
-    assert "fs_read" in formatted and "fs_search" in formatted
+    assert all(tool in formatted for tool in ("file_attach", "fs_read", "fs_search"))
     assert parse_relay_message(formatted).kind == "ignored"
 
     spill_path = _extract_overflow_path(formatted)
@@ -363,7 +363,7 @@ def test_oversized_single_tool_output_spills_full_text_to_session_dir(tmp_path: 
 
 def test_batch_total_overflow_spills_combined_results_and_closes_fence(tmp_path: Path):
     ctx = _ctx(tmp_path)
-    # Each output fits inside the 2,500-char per-tool floor, but 14 of them exceed MAX_TOTAL_RESULT_CHARS (28,000).
+    # The first call overflows individually and the whole batch also exceeds MAX_TOTAL_RESULT_CHARS.
     outcomes = [
         ToolCallOutcome(
             call=ToolCall(id=f"c{i}", tool="fs_read", args={}),
@@ -373,6 +373,7 @@ def test_batch_total_overflow_spills_combined_results_and_closes_fence(tmp_path:
         )
         for i in range(1, 15)
     ]
+    outcomes[0].output = ("é" * 8000) + "\r\nmissing from preview\n" + ("z" * 8000)
     formatted = format_tool_results(outcomes, ctx)
 
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
@@ -380,12 +381,16 @@ def test_batch_total_overflow_spills_combined_results_and_closes_fence(tmp_path:
     # Every opening ```text fence must be closed even when sliced mid-block.
     assert formatted.count("```") % 2 == 0
 
-    spill_path = _extract_overflow_path(formatted)
+    # Only the final notice describes the combined file.
+    final_notice = formatted.rsplit("[OUTPUT OVERFLOW:", 1)[1]
+    assert "file_attach" in final_notice
+    spill_path = _extract_overflow_path(final_notice)
     assert spill_path.parent == ctx.session_dir
     assert spill_path.name.startswith("tool_results_")
-    spilled_text = spill_path.read_text(encoding="utf-8")
-    assert "chunk-14-" in spilled_text
-    assert len(spilled_text) > MAX_TOTAL_RESULT_CHARS
+    spilled_text = spill_path.read_bytes().decode("utf-8")
+    assert all(item.output in spilled_text for item in outcomes)
+    assert "missing from preview" not in formatted
+    assert "[OUTPUT OVERFLOW:" not in spilled_text
 
 
 def test_overflow_falls_back_to_temp_dir_when_session_dir_unwritable(tmp_path: Path):
@@ -425,6 +430,23 @@ def test_overflow_degrades_gracefully_if_all_writes_fail(tmp_path: Path, monkeyp
     formatted = format_tool_results([outcome], ctx)
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
     assert "[TRUNCATED:" in formatted
+    assert "file_attach" not in formatted
+
+
+def test_spill_attachment_offer_respects_byte_limit_and_text_validation(tmp_path, monkeypatch):
+    import win_gemini_cli.protocol as proto
+
+    ctx = _ctx(tmp_path)
+    content = "é" * (MAX_SINGLE_TOOL_CHARS + 1)
+    size = len(content.encode("utf-8"))
+    outcome = ToolCallOutcome(ToolCall("c1", "shell"), "ok", 1, content)
+    monkeypatch.setattr(proto, "MAX_TEXT_ATTACH_BYTES", size)
+    assert "file_attach" in format_tool_results([outcome], ctx)
+    for ineligible in (content + "é", content[:-1] + "\x00"):
+        outcome.output = ineligible
+        formatted = format_tool_results([outcome], ctx)
+        assert "fs_read" in formatted and "file_attach" not in formatted
+        assert _extract_overflow_path(formatted).read_bytes() == ineligible.encode("utf-8")
 
 
 def test_prune_overflow_files_removes_expired_and_excess_but_keeps_jsonl(tmp_path: Path):

@@ -23,6 +23,8 @@ Picking a chat starts a new relay chat there with the startup prompt. Messages y
 
 The startup prompt is short. It says how to send a tool call, and lists the few tools a shell can't replace: editing files so you can review the change, screenshots and images, and pages open in Chrome. For everything else, the chat uses the PowerShell commands it already knows. The prompt also lists the folder's top-level folders and files, so the chat knows where it is. In a Git checkout it adds the branch and the number of files in each folder, and leaves out the files Git ignores. Outside Git it leaves out hidden entries and folders such as `node_modules`. After 40 entries it gives only the number of the rest.
 
+Long Windows tool results show the beginning and end in chat. The chat can request the complete saved `.txt` with `file_attach` (up to 5 MiB), read selected lines with `fs_read`, or look for a match with `fs_search`. Gemini and ChatGPT receive requested files through the extension. For other chats, chatcode shows the file to attach manually.
+
 chatcode reads tool calls the way chatbots tend to write them:
 
 - tool and argument names such as `shell`, `read_file`, `file_path` or `old_string`;

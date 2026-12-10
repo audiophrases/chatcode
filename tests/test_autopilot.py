@@ -873,6 +873,28 @@ def test_image_view_approval_delivery_and_clipboard(tmp_path, clipboard_spy, mon
         assert clipboard_spy[-1] == clipboard_spy[0]
 
 
+def test_chat_requests_full_text_after_an_overflow_preview(tmp_path, clipboard_spy, monkeypatch):
+    bridge = FakeNeonBridge(features=("neon", "neon_images"))
+    session = _session(tmp_path, bridge)
+    content = "é" * 10000 + "omitted middle" + "z" * 10000
+    (tmp_path / "hello.txt").write_text(content, encoding="utf-8")
+    cli._handle_chat_reply(session, _reply(code=CALL_JSON))
+    preview, = bridge.sent
+    assert "images" not in preview and "omitted middle" not in preview["text"]
+    assert "file_attach" in preview["text"]
+    path = Path(preview["text"].split("Full output saved to `")[1].split("`")[0])
+
+    approvals = []
+    monkeypatch.setattr(cli, "_prompt_confirmation", lambda call, *_: approvals.append(call.tool) or "yes")
+    request = json.dumps({"tool_calls": [{"tool": "file_attach", "args": {"path": path.as_posix()}}]})
+    cli._handle_chat_reply(session, _reply(code=request, turn_id="t2"))
+    assert approvals == ["file_attach"] and not clipboard_spy
+    attachment, = bridge.sent[1]["images"]
+    assert attachment["name"] == path.name and attachment["mime"] == "text/plain"
+    payload = base64.b64decode(attachment["data"])
+    assert payload == path.read_bytes() and payload.decode("utf-8").endswith(content)
+
+
 def test_replies_are_ignored_when_stale_or_with_the_autopilot_off(tmp_path: Path, clipboard_spy: list[str]):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)

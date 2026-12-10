@@ -81,7 +81,7 @@ _PREVIEW_MIME_BY_SUFFIX: dict[str, str] = {
 }
 
 
-def _preview_mime(path: Path) -> str:
+def preview_mime(path: Path) -> str:
     return _PREVIEW_MIME_BY_SUFFIX.get(path.suffix.lower(), "text/plain")
 
 
@@ -95,12 +95,12 @@ def _encode_previews(images: tuple[Path, ...]) -> list[dict[str, str]]:
         except OSError as exc:
             raise BridgeError(f"Cannot open preview {path.name}: {exc}") from exc
         if len(data) > remaining:
-            raise BridgeError("These previews exceed the 5 MiB limit for one automatic image message.")
+            raise BridgeError("These attachments exceed the 5 MiB limit for one message.")
         remaining -= len(data)
         attachments.append({
             "name": path.name,
             "data": base64.b64encode(data).decode("ascii"),
-            "mime": _preview_mime(path),
+            "mime": preview_mime(path),
         })
     return attachments
 
@@ -265,10 +265,10 @@ class ChatAutopilot:
         params: dict[str, Any] = {"text": text, "submit": submit, "timeout_ms": int(timeout * 1000)}
         if images:
             if self.provider == "web" and self.target.id != "chatgpt":
-                raise BridgeError(f"Paste the image previews into {self.name} with the clipboard controls.")
+                raise BridgeError(f"Use the clipboard for the message and add attachments to {self.name} manually.")
             feature = CHATGPT_IMAGE_FEATURE if self.provider == "web" else IMAGE_FEATURE
             if not self.bridge.supports(feature):
-                raise BridgeError("Reload the updated chatcode bridge extension to send image previews.")
+                raise BridgeError("Reload the updated chatcode bridge extension to send attachments.")
             params["images"] = _encode_previews(images)
         if self.provider == "web":
             if new_chat or submit:
@@ -317,7 +317,7 @@ class ChatAutopilot:
         if not isinstance(result, dict) or result.get("submitted") is not submit:
             raise BridgeError("The chat tab did not confirm the requested draft or submission.")
         if images and result.get("image_count") != len(images):
-            raise BridgeError(f"The {self.name} tab did not confirm the requested image previews.")
+            raise BridgeError(f"The {self.name} tab did not confirm the requested attachments.")
         tab = result.get("tab") if isinstance(result.get("tab"), dict) else {}
         receipt = SendReceipt(
             tab_id=tab.get("id") if isinstance(tab.get("id"), int) else None,

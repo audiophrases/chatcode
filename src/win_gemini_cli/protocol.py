@@ -73,7 +73,7 @@ PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
     ("browser_query", "selector, tab_id", "find elements"),
     ("browser_inspect", "selector, tab_id", "inspect HTML and CSS"),
     ("web_fetch", "url", "read a web page"),
-    ("file_attach", "path", "attach a text or log file"),
+    ("file_attach", "path", "request a whole text file, including saved tool output"),
 )
 
 _TEST_PROMPT_TOOLS = (
@@ -124,6 +124,7 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
 
 MAX_SINGLE_TOOL_CHARS = 12_000
 MAX_TOTAL_RESULT_CHARS = 28_000
+MAX_TEXT_ATTACH_BYTES = 5 * 1024 * 1024
 OVERFLOW_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 OVERFLOW_MAX_FILES = 200
 OVERFLOW_MAX_BYTES = 100 * 1024 * 1024
@@ -214,8 +215,8 @@ def prune_overflow_files(
     return deleted
 
 
-def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str) -> Path | None:
-    """Persist full un-truncated tool output to a .txt file in session_dir (or temp dir fallback)."""
+def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str) -> tuple[Path, int] | None:
+    """Save the complete UTF-8 output and return its path and size in bytes."""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     token = uuid4().hex[:8]
     filename = f"{prefix}_{stamp}_{token}.txt"
@@ -229,9 +230,9 @@ def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str)
         try:
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / filename
-            target.write_text(content, encoding="utf-8", errors="replace")
+            size = target.write_bytes(content.encode("utf-8", errors="replace"))
             prune_overflow_files(directory, include_temp_dir=False)
-            return target
+            return target, size
         except OSError:
             continue
     return None
@@ -277,22 +278,32 @@ def _spill_or_truncate(
     close_fence_if_open: bool = False,
 ) -> str:
     """Keep ``text`` within ``limit`` chars, spilling full output to a .txt file on overflow."""
-    if len(text) <= limit:
+    raw_full = text if full_text is None else full_text
+    if len(text) <= limit and len(raw_full) <= limit:
         return text
 
-    raw_full = text if full_text is None else full_text
     total_chars = len(raw_full)
     total_lines = len(raw_full.splitlines())
-    overflow_path = _write_overflow_text(raw_full, session_dir, prefix=prefix)
+    spill = _write_overflow_text(raw_full, session_dir, prefix=prefix)
+    if spill is not None:
+        path, size = spill
+        if size > MAX_TEXT_ATTACH_BYTES:
+            attachment_hint = "This file exceeds the attachment size limit."
+        elif "\x00" in raw_full:
+            attachment_hint = "This file contains NUL bytes and cannot be attached as text."
+        else:
+            attachment_hint = "To request the full .txt, call file_attach with this path."
+        followup = (
+            f"Full output saved to `{path.as_posix()}`. {attachment_hint} "
+            "For an excerpt, use fs_read (start_line/end_line or offset/limit) or fs_search."
+        )
 
     def _build_notice(shown_chars: int, omitted_chars: int, fenced_text: str) -> str:
         fence = "\n```" if (close_fence_if_open and fenced_text.count("```") % 2 == 1) else ""
-        if overflow_path is not None:
+        if spill is not None:
             return (
                 f"{fence}\n\n[OUTPUT OVERFLOW: showed {shown_chars} of {total_chars} chars "
-                f"({omitted_chars} omitted via head+tail; {total_lines} lines total). Full output saved to "
-                f"`{overflow_path.as_posix()}`. Use fs_read (with start_line/end_line or offset/limit) "
-                "or fs_search to inspect the rest.]"
+                f"({omitted_chars} omitted via head+tail; {total_lines} lines total). {followup}]"
             )
         return (
             f"{fence}\n\n[TRUNCATED: showed {shown_chars} of {total_chars} chars "
@@ -752,13 +763,11 @@ def format_tool_results(
     session_dir = ctx.session_dir if ctx is not None else None
 
     session = f" | session: {ctx.session_tag}" if (ctx is not None and ctx.session_tag) else ""
-    sections: list[str] = [
-        TOOL_RESULT_HEADER,
-        f"cwd: `{cwd_posix}`{session} | time: {now_str} | calls: {len(outcomes)}",
-    ]
+    sections = [f"{TOOL_RESULT_HEADER}\n\ncwd: `{cwd_posix}`{session} | time: {now_str} | calls: {len(outcomes)}"]
 
     if user_note and user_note.strip():
-        sections.append(f"user_note: {user_note.strip()}")
+        sections.append(f"\n\nuser_note: {user_note.strip()}")
+    full_sections = sections.copy()
 
     per_tool_budget = max(2500, MAX_TOTAL_RESULT_CHARS // max(1, len(outcomes)))
     per_tool_limit = min(MAX_SINGLE_TOOL_CHARS, per_tool_budget)
@@ -767,7 +776,7 @@ def format_tool_results(
     for item in outcomes:
         status_label = item.status.upper()
         raw_output = item.output.strip() or "(no output)"
-        full_output = item.output if item.output.strip() else raw_output
+        full_output = item.output or raw_output
         call_prefix = f"tool_output_{_safe_filename_part(item.call.id, 'call')}_{_safe_filename_part(item.call.tool, 'tool')}"
         body = _spill_or_truncate(
             raw_output,
@@ -776,22 +785,26 @@ def format_tool_results(
             session_dir=session_dir,
             prefix=call_prefix,
         )
-        sections.append(
-            f"### {item.call.id}: `{item.call.tool}` -> {status_label} ({item.duration_ms}ms)\n"
-            f"```text\n{body}\n```"
-        )
+        heading = f"\n\n### {item.call.id}: `{item.call.tool}` -> {status_label} ({item.duration_ms}ms)\n```text\n"
+        sections.extend((heading, body, "\n```"))
+        full_sections.extend((heading, full_output, "\n```"))
         all_artifacts.extend(item.artifacts)
 
     if all_artifacts:
         artifact_lines = "\n".join(f"- `{Path(p).as_posix()}`" for p in all_artifacts)
         previews = [Path(p).name for item in outcomes for p in item.previews]
         evidence = "Preview order: " + ", ".join(previews) if previews else "Use image_view to see a saved screenshot."
-        sections.append(f"### Saved Artifacts\n{artifact_lines}\n{evidence}")
+        artifacts = f"\n\n### Saved Artifacts\n{artifact_lines}\n{evidence}"
+        sections.append(artifacts)
+        full_sections.append(artifacts)
 
-    joined = "\n\n".join(sections)
+    joined = "".join(sections)
+    if len(joined) <= MAX_TOTAL_RESULT_CHARS:
+        return joined
     return _spill_or_truncate(
         joined,
         MAX_TOTAL_RESULT_CHARS,
+        full_text="".join(full_sections),
         session_dir=session_dir,
         prefix="tool_results",
         close_fence_if_open=True,

@@ -24,7 +24,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__, chat_targets, clipboard, last_chats
-from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, reply_to_relay_text
+from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, preview_mime, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
     DEFAULT_BRIDGE_PORT,
@@ -567,9 +567,14 @@ def _deliver(
             console.print("Check the latest chat turn and draft. If the text is missing, paste it with Ctrl+V.")
         else:
             console.print("Paste the text into the chat with Ctrl+V.")
-    if images:
+    text_files = [path for path in images if preview_mime(path) == "text/plain"]
+    if text_files:
+        note = "Before sending, add any missing text files to the chat draft:\n" + "\n".join(str(path) for path in text_files)
+        console.print(Text(note, style="cyan"))
+        session.chat_log.add("notice", note)
+    if len(images) > len(text_files):
         console.print(
-            f"[cyan]This result includes {len(images)} image preview(s). Before sending the draft, "
+            f"[cyan]This result includes {len(images) - len(text_files)} image preview(s). Before sending the draft, "
             r"use \[i] to copy each missing preview and paste it into the same message. \[r] restores the text.[/cyan]"
         )
     if browser_error:

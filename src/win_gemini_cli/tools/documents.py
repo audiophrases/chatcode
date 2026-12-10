@@ -14,11 +14,11 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
 from ..models import ExecutionContext, RiskLevel, ToolExecutionOutput, ToolSpec
+from ..protocol import MAX_TEXT_ATTACH_BYTES
 from .archives import read_member, read_zip_member
 from .common import fail, get_int, get_str, resolve_windows_path
 
 PREVIEW_EDGE = 2048
-MAX_TEXT_ATTACH_BYTES = 5 * 1024 * 1024
 _IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
 _SOURCE_ARGS = {"path": "file path", "member": "optional exact ZIP member"}
 
@@ -182,7 +182,7 @@ def handle_file_attach(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecu
             return fail(f"File `{path.name}` is not valid UTF-8 text: {exc}")
         return ToolExecutionOutput(
             ok=True,
-            output=f"Attached text file `{path.name}` ({size} bytes) to this message.",
+            output=f"Requested text attachment: `{path.name}` ({size} bytes).",
             artifacts=[str(path)],
             previews=[str(path)],
         )

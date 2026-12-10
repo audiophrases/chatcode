@@ -125,6 +125,13 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     }
     const form = editor.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
     const composer = form || editor.parentElement || editor;
+    const fileChipSelector = '[data-testid*="file"], [data-test-id*="file"], [class*="attachment"], ' +
+      '[class*="file-chip"], [class~="group/file"], [aria-label^="File:" i], a[download]';
+    const textFiles = images.filter(item => item.mime?.startsWith('text/'));
+    const imageCount = images.length - textFiles.length;
+    const hasTextFiles = chips => textFiles.every(({ name }) => chips.some(chip =>
+      [chip.textContent, chip.title, chip.getAttribute('aria-label'), chip.getAttribute('download')]
+        .some(label => label?.includes(name))));
     const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i]', composer);
     const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i]', composer);
     const chatgpt = location.origin === 'https://chatgpt.com';
@@ -196,18 +203,14 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     }
     const ownsDraft = () => location.href === start && getEditor() === editor && normalize(textOf(editor)) === normalize(value);
     if (!ownsDraft()) fail(`${site}'s message box did not take the whole message.`);
-    const fileChips = () => all('[data-testid*="file"], [data-test-id*="file"], [class*="attachment"], [class*="file-chip"]', composer)
-      .filter(visible);
     const imagesReady = () => {
       if (!images.length) return true;
-      const thumbs = thumbnails(), buttons = removeButtons(), chips = fileChips();
-      const count = Math.max(buttons.length, thumbs.length, chips.length);
-      const allText = images.every(item => (item.mime || '').startsWith('text/'));
-      const chipNamesOk = images.every(({ name }) =>
-        [...chips, ...buttons].some(el => [el.textContent, el.title, el.getAttribute('aria-label')].some(v => v?.includes(name))));
+      const thumbs = thumbnails(), buttons = removeButtons(), chips = all(fileChipSelector, composer);
+      const namedFilesReady = hasTextFiles([...chips, ...buttons]);
+      const count = Math.max(thumbs.length + (namedFilesReady ? textFiles.length : 0), buttons.length, chips.length);
       return count >= images.length &&
-        (!thumbs.length || allText || (thumbs.length === images.length && thumbs.every(img => img.complete && img.naturalWidth))) &&
-        (!allText || chipNamesOk || buttons.length >= images.length) &&
+        (!imageCount || !thumbs.length || (thumbs.length === imageCount && thumbs.every(img => img.complete && img.naturalWidth))) &&
+        (namedFilesReady || buttons.length >= images.length) &&
         !all('[aria-busy="true"], [role="progressbar"], progress, [role="alert"]', composer).length;
     };
     if (images.length) {
@@ -218,7 +221,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       }
       editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
       await waitFor(() => !ownsDraft() || imagesReady(), 20_000);
-      if (!ownsDraft() || !imagesReady()) fail('ChatGPT did not confirm all image previews. Check the draft before sending again.');
+      if (!ownsDraft() || !imagesReady()) fail('ChatGPT did not confirm all attachments. Check the draft before sending again.');
     }
     if (!submit) return { submitted: false, chat_path: start, image_count: images.length };
     // Some sites take a moment to notice the draft: a send pressed at once may send nothing (Grok, Dec 2026).
@@ -334,9 +337,10 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
         'img[alt*="image" i], img[alt*="attachment" i], img[src*="/estuary/"], img[src*="oaiusercontent.com/"]';
       const posted = await waitFor(() => showsConversation() && userTurns().filter(matchesPrompt).some(turn => {
         const container = turn.closest('article, [data-testid^="conversation-turn-"]') || turn;
-        return all(uploaded, container).filter(img => img.complete && img.naturalWidth > 0).length === images.length;
+        const photos = all(uploaded, container).filter(img => img.complete && img.naturalWidth > 0);
+        return hasTextFiles(all(fileChipSelector, container)) && (!imageCount || photos.length === imageCount);
       }), 10_000);
-      if (!posted) fail('ChatGPT shows the sent text but could not confirm all images in that turn. Check the conversation before resending.');
+      if (!posted) fail('ChatGPT shows the sent text but could not confirm all attachments in that turn. Check the conversation before resending.');
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
