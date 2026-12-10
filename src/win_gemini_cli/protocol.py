@@ -73,6 +73,7 @@ PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
     ("browser_query", "selector, tab_id", "find elements"),
     ("browser_inspect", "selector, tab_id", "inspect HTML and CSS"),
     ("web_fetch", "url", "read a web page"),
+    ("file_attach", "path", "attach a text or log file"),
 )
 
 _TEST_PROMPT_TOOLS = (
@@ -96,6 +97,7 @@ TOOL_ALIASES: dict[str, str] = {
     **dict.fromkeys(("screenshot", "take_screenshot"), "win_screenshot"),
     **dict.fromkeys(("view_image", "open_image"), "image_view"),
     **dict.fromkeys(("fetch", "fetch_url", "http_get"), "web_fetch"),
+    **dict.fromkeys(("attach_file", "upload_file"), "file_attach"),
 }
 _SHELL_TOOLS = {"win_powershell", "win_cmd"}
 _PATH_ALIASES = dict.fromkeys(("file", "file_path", "filepath", "filename", "file_name"), "path")
@@ -115,6 +117,7 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "fs_search": {"pattern": "query", "text": "query", **dict.fromkeys(("dir", "directory", "folder"), "path")},
     "image_view": dict(_PATH_ALIASES),
     "document_read": dict(_PATH_ALIASES),
+    "file_attach": dict(_PATH_ALIASES),
     "web_fetch": {"link": "url", "href": "url"},
 }
 
@@ -234,6 +237,36 @@ def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str)
     return None
 
 
+def _head_tail_slice(text: str, budget: int) -> tuple[str, int]:
+    """Slice ``text`` into a head (~65%) and tail (~35%) around a marker within ``budget``."""
+    if budget <= 0 or not text:
+        return "", len(text)
+    if len(text) <= budget:
+        return text, 0
+    marker_fmt = "\n... [omitted {n} chars] ...\n"
+    reserve = len(marker_fmt.format(n=len(text)))
+    if budget <= reserve + 16:
+        return text[:budget], max(0, len(text) - budget)
+    usable = budget - reserve
+    head_len = max(1, int(usable * 0.65))
+    tail_len = max(1, usable - head_len)
+    if head_len + tail_len >= len(text):
+        head_len = max(1, len(text) // 2)
+        tail_len = max(0, len(text) - head_len - 1)
+    omitted = max(0, len(text) - head_len - tail_len)
+    marker = marker_fmt.format(n=omitted)
+    while head_len + len(marker) + tail_len > budget and (head_len > 1 or tail_len > 0):
+        if tail_len > 0 and (tail_len >= head_len or head_len <= 1):
+            tail_len -= 1
+        elif head_len > 1:
+            head_len -= 1
+        omitted = max(0, len(text) - head_len - tail_len)
+        marker = marker_fmt.format(n=omitted)
+    head = text[:head_len]
+    tail = text[-tail_len:] if tail_len > 0 else ""
+    return f"{head}{marker}{tail}", omitted
+
+
 def _spill_or_truncate(
     text: str,
     limit: int,
@@ -252,28 +285,37 @@ def _spill_or_truncate(
     total_lines = len(raw_full.splitlines())
     overflow_path = _write_overflow_text(raw_full, session_dir, prefix=prefix)
 
-    def _build_notice(shown_chars: int) -> str:
-        omitted = max(0, total_chars - shown_chars)
-        fence = "\n```" if (close_fence_if_open and text[:shown_chars].count("```") % 2 == 1) else ""
+    def _build_notice(shown_chars: int, omitted_chars: int, fenced_text: str) -> str:
+        fence = "\n```" if (close_fence_if_open and fenced_text.count("```") % 2 == 1) else ""
         if overflow_path is not None:
             return (
                 f"{fence}\n\n[OUTPUT OVERFLOW: showed {shown_chars} of {total_chars} chars "
-                f"({omitted} omitted; {total_lines} lines total). Full output saved to "
+                f"({omitted_chars} omitted via head+tail; {total_lines} lines total). Full output saved to "
                 f"`{overflow_path.as_posix()}`. Use fs_read (with start_line/end_line or offset/limit) "
                 "or fs_search to inspect the rest.]"
             )
         return (
-            f"{fence}\n\n[TRUNCATED: showed {shown_chars} of {total_chars} chars ({omitted} omitted). "
-            "Use line ranges, filters, or narrower paths to inspect the rest.]"
+            f"{fence}\n\n[TRUNCATED: showed {shown_chars} of {total_chars} chars "
+            f"({omitted_chars} omitted via head+tail). Use line ranges, filters, or narrower paths "
+            "to inspect the rest.]"
         )
 
-    keep = max(0, limit - len(_build_notice(limit)))
-    notice = _build_notice(keep)
-    while keep > 0 and keep + len(notice) > limit:
-        keep = max(0, limit - len(notice))
-        notice = _build_notice(keep)
-
-    return f"{text[:keep]}{notice}"
+    extra_omitted = max(0, total_chars - len(text))
+    worst_notice = _build_notice(len(text), len(text) + extra_omitted, text)
+    budget = max(0, limit - len(worst_notice))
+    sliced, slice_omitted = _head_tail_slice(text, budget)
+    omitted = slice_omitted + extra_omitted
+    notice = _build_notice(len(sliced), omitted, sliced)
+    result = f"{sliced}{notice}"
+    if len(result) > limit:
+        budget = max(0, limit - len(notice))
+        sliced, slice_omitted = _head_tail_slice(text, budget)
+        omitted = slice_omitted + extra_omitted
+        notice = _build_notice(len(sliced), omitted, sliced)
+        result = f"{sliced}{notice}"
+        if len(result) > limit:
+            result = result[:limit]
+    return result
 
 
 def _escape_invalid_backslashes(raw: str) -> str:

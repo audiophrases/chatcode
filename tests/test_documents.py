@@ -76,3 +76,21 @@ def test_scanned_pdf_from_archive_and_invalid_page(tmp_path, run):
     assert not run("image_view", **args, page=2).ok
     (tmp_path / "broken.pdf").write_bytes(b"not a PDF")
     assert not run("document_read", path="broken.pdf").ok
+
+
+def test_file_attach_text_validation_and_limits(tmp_path, run):
+    good = tmp_path / "build.log"
+    good.write_text("line 1\nline 2\n", encoding="utf-8")
+    attached = run("file_attach", path="build.log")
+    assert attached.ok and attached.artifacts == [str(good)] and attached.previews == [str(good)]
+
+    assert not run("file_attach", path="missing.log").ok
+    assert not run("file_attach", path=".").ok
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    assert not run("file_attach", path="empty.txt").ok
+
+    binary = tmp_path / "blob.bin"
+    binary.write_bytes(b"abc\x00def")
+    assert not run("file_attach", path="blob.bin").ok

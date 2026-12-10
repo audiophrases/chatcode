@@ -407,22 +407,27 @@
   function imagesReady(editor, images) {
     const items = previews(editor);
     if (items.length !== images.length) return false;
-    const thumbnailsLoaded = items.every((node) => {
-      const img = node.matches('img') ? node : node.querySelector('img');
-      return img?.complete && img.naturalWidth > 0;
-    });
-    const namesVisible = images.every(({ name }) => items.some((node) =>
-      [node.textContent, node.title, node.getAttribute('aria-label')].some((value) => value?.includes(name))));
     const uploading = [...composer(editor).querySelectorAll('[aria-busy="true"], [role="progressbar"], mat-progress-spinner')]
       .some(visible);
-    return (thumbnailsLoaded || namesVisible) && !uploading;
+    if (uploading) return false;
+    return images.every(({ name, mime }) => {
+      const isText = (mime || '').startsWith('text/');
+      return items.some((node) => {
+        const img = node.matches('img') ? node : node.querySelector('img');
+        const thumbOk = Boolean(img?.complete && img.naturalWidth > 0);
+        const nameOk = [node.textContent, node.title, node.getAttribute('aria-label')]
+          .some((value) => value?.includes(name));
+        return isText ? (nameOk || thumbOk) : (thumbOk || nameOk);
+      });
+    });
   }
 
   function pasteImages(editor, images) {
     const data = new DataTransfer();
-    for (const { name, data: encoded } of images) {
+    for (const { name, data: encoded, mime } of images) {
       const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
-      data.items.add(new File([bytes], name, { type: 'image/jpeg' }));
+      const type = mime || 'image/jpeg';
+      data.items.add(new File([bytes], name, { type }));
     }
     editor.focus();
     editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));

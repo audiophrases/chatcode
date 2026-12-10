@@ -18,6 +18,7 @@ from .archives import read_member, read_zip_member
 from .common import fail, get_int, get_str, resolve_windows_path
 
 PREVIEW_EDGE = 2048
+MAX_TEXT_ATTACH_BYTES = 5 * 1024 * 1024
 _IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
 _SOURCE_ARGS = {"path": "file path", "member": "optional exact ZIP member"}
 
@@ -158,6 +159,37 @@ def handle_image_view(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecut
         return fail(str(exc))
 
 
+def handle_file_attach(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
+    try:
+        path = resolve_windows_path(get_str(args, "path", required=True), ctx.cwd)
+        if not path.exists():
+            return fail(f"File does not exist: {path}")
+        if not path.is_file():
+            return fail(f"Target is not a regular file: {path}")
+        size = path.stat().st_size
+        if size == 0:
+            return fail(f"File is empty: {path.name}")
+        if size > MAX_TEXT_ATTACH_BYTES:
+            return fail(
+                f"File `{path.name}` is {size} bytes, exceeding the {MAX_TEXT_ATTACH_BYTES}-byte attachment limit."
+            )
+        raw = path.read_bytes()
+        if b"\x00" in raw:
+            return fail(f"File `{path.name}` appears to contain binary NUL bytes and cannot be attached as text.")
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return fail(f"File `{path.name}` is not valid UTF-8 text: {exc}")
+        return ToolExecutionOutput(
+            ok=True,
+            output=f"Attached text file `{path.name}` ({size} bytes) to this message.",
+            artifacts=[str(path)],
+            previews=[str(path)],
+        )
+    except (OSError, ValueError) as exc:
+        return fail(str(exc))
+
+
 DOCUMENT_TOOLS = [
     ToolSpec(
         name="document_read",
@@ -172,5 +204,12 @@ DOCUMENT_TOOLS = [
         description="Attach an image, a rendered PDF page, or an image inside a ZIP or PPTX.",
         parameters={**_SOURCE_ARGS, "page": "int=1 (1-based PDF page)"},
         handler=handle_image_view,
+    ),
+    ToolSpec(
+        name="file_attach",
+        risk=RiskLevel.DESKTOP,
+        description="Attach a UTF-8 text or log file to the next message.",
+        parameters={"path": "file path"},
+        handler=handle_file_attach,
     ),
 ]

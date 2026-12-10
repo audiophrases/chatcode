@@ -36,6 +36,55 @@ _NEW_CHAT_PATH = re.compile(r"^(/u/\d+)?/app/?$")  # a blank Gemini chat, as in 
 CLOSED_TAB = -1
 
 
+_PREVIEW_MIME_BY_SUFFIX: dict[str, str] = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".txt": "text/plain",
+    ".log": "text/plain",
+    ".md": "text/plain",
+    ".markdown": "text/plain",
+    ".json": "text/plain",
+    ".jsonl": "text/plain",
+    ".csv": "text/plain",
+    ".tsv": "text/plain",
+    ".py": "text/plain",
+    ".js": "text/plain",
+    ".mjs": "text/plain",
+    ".ts": "text/plain",
+    ".tsx": "text/plain",
+    ".jsx": "text/plain",
+    ".html": "text/plain",
+    ".css": "text/plain",
+    ".xml": "text/plain",
+    ".yaml": "text/plain",
+    ".yml": "text/plain",
+    ".toml": "text/plain",
+    ".ini": "text/plain",
+    ".cfg": "text/plain",
+    ".sh": "text/plain",
+    ".ps1": "text/plain",
+    ".bat": "text/plain",
+    ".sql": "text/plain",
+    ".c": "text/plain",
+    ".h": "text/plain",
+    ".cpp": "text/plain",
+    ".hpp": "text/plain",
+    ".rs": "text/plain",
+    ".go": "text/plain",
+    ".java": "text/plain",
+}
+
+
+def _preview_mime(path: Path) -> str:
+    return _PREVIEW_MIME_BY_SUFFIX.get(path.suffix.lower(), "text/plain")
+
+
 def _encode_previews(images: tuple[Path, ...]) -> list[dict[str, str]]:
     attachments = []
     remaining = MAX_IMAGE_BATCH_BYTES
@@ -48,7 +97,11 @@ def _encode_previews(images: tuple[Path, ...]) -> list[dict[str, str]]:
         if len(data) > remaining:
             raise BridgeError("These previews exceed the 5 MiB limit for one automatic image message.")
         remaining -= len(data)
-        attachments.append({"name": path.name, "data": base64.b64encode(data).decode("ascii")})
+        attachments.append({
+            "name": path.name,
+            "data": base64.b64encode(data).decode("ascii"),
+            "mime": _preview_mime(path),
+        })
     return attachments
 
 

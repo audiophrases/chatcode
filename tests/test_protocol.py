@@ -486,3 +486,28 @@ def test_overflow_write_automatically_prunes_old_spill_files(tmp_path: Path):
     format_tool_results([outcome], ctx)
 
     assert not stale.exists()
+
+
+def test_overflow_head_and_tail_slicing_preserves_full_spill(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    head_marker = "HEAD_START_MARKER_12345"
+    tail_marker = "TAIL_END_MARKER_98765"
+    content = f"{head_marker}\n" + ("middle-line-data\n" * 2500) + f"{tail_marker}\n"
+    outcome = ToolCallOutcome(
+        call=ToolCall(id="c1", tool="shell", args={}),
+        status="ok",
+        duration_ms=12,
+        output=content,
+    )
+
+    formatted = format_tool_results([outcome], ctx)
+    assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
+    assert head_marker in formatted
+    assert tail_marker in formatted
+    assert "omitted via head+tail" in formatted
+
+    match = re.search(r"Full output saved to `([^`]+)`", formatted)
+    assert match is not None
+    spill_path = Path(match.group(1))
+    assert spill_path.is_file()
+    assert spill_path.read_text(encoding="utf-8") == content

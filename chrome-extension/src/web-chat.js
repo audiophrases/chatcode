@@ -196,18 +196,25 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     }
     const ownsDraft = () => location.href === start && getEditor() === editor && normalize(textOf(editor)) === normalize(value);
     if (!ownsDraft()) fail(`${site}'s message box did not take the whole message.`);
+    const fileChips = () => all('[data-testid*="file"], [data-test-id*="file"], [class*="attachment"], [class*="file-chip"]', composer)
+      .filter(visible);
     const imagesReady = () => {
       if (!images.length) return true;
-      const thumbs = thumbnails(), buttons = removeButtons();
-      return (buttons.length || thumbs.length) === images.length &&
-        (!thumbs.length || (thumbs.length === images.length && thumbs.every(img => img.complete && img.naturalWidth))) &&
+      const thumbs = thumbnails(), buttons = removeButtons(), chips = fileChips();
+      const count = Math.max(buttons.length, thumbs.length, chips.length);
+      const allText = images.every(item => (item.mime || '').startsWith('text/'));
+      const chipNamesOk = images.every(({ name }) =>
+        [...chips, ...buttons].some(el => [el.textContent, el.title, el.getAttribute('aria-label')].some(v => v?.includes(name))));
+      return count >= images.length &&
+        (!thumbs.length || allText || (thumbs.length === images.length && thumbs.every(img => img.complete && img.naturalWidth))) &&
+        (!allText || chipNamesOk || buttons.length >= images.length) &&
         !all('[aria-busy="true"], [role="progressbar"], progress, [role="alert"]', composer).length;
     };
     if (images.length) {
       const transfer = new DataTransfer();
-      for (const { name, data } of images) {
+      for (const { name, data, mime } of images) {
         const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-        transfer.items.add(new File([bytes], name, { type: 'image/jpeg' }));
+        transfer.items.add(new File([bytes], name, { type: mime || 'image/jpeg' }));
       }
       editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
       await waitFor(() => !ownsDraft() || imagesReady(), 20_000);
