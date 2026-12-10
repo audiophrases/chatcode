@@ -60,17 +60,25 @@ def _tool_call_example(session: str | None = None) -> str:
 # does most of the work; the others do what a shell does badly (edits the user can review) or cannot do (seeing
 # the screen, pages open in Chrome). Every tool still runs when a chat asks for it by name.
 PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
-    ("shell", "command, timeout_sec", "run a PowerShell command in the folder"),
-    ("fs_read", "path, start_line, end_line", "read a text file, 200 lines at a time"),
-    ("fs_edit", "path, old_text, new_text, replace_all", "replace exact text in a file"),
+    ("shell", "command, timeout_sec", "run PowerShell"),
+    ("fs_read", "path, start_line, end_line", "read a line range"),
+    ("fs_edit", "path, old_text, new_text, replace_all", "replace exact text"),
     ("fs_write", "path, content", "create or overwrite a file"),
-    ("win_screenshot", "title_contains", "screenshot the screen, or one window"),
-    ("image_view", "path, page", "see an image, a PDF page or a screenshot"),
-    ("document_read", "path, page", "read a page of a PDF or a PowerPoint slide"),
-    ("browser_tabs", "", "list the tabs open in Chrome"),
-    ("browser_query", "selector, tab_id", "find elements in a Chrome tab"),
-    ("browser_inspect", "selector, tab_id", "inspect one element's HTML and styles"),
-    ("web_fetch", "url", "read a web page or a local server"),
+    ("win_screenshot", "hwnd, title_contains, attach", "capture desktop or window. Use attach=true to share"),
+    ("image_view", "path, page", "view an image or PDF page"),
+    ("document_read", "path, page", "read PDF or slide text"),
+    ("browser_tabs", "", "list Chrome tabs"),
+    ("browser_query", "selector, tab_id", "find elements"),
+    ("browser_inspect", "selector, tab_id", "inspect HTML and CSS"),
+    ("web_fetch", "url", "read a web page"),
+)
+
+_TEST_PROMPT_TOOLS = (
+    ("test_app_start", "name, command", "launch a background PowerShell command"),
+    ("test_app_status", "name", "read status and logs"),
+    ("test_app_stop", "name", "stop the app and its children"),
+    ("win_windows_list", "filter", "find window handles"),
+    ("win_ui", "hwnd, action, id, name, value", "list, invoke or set_value. Select by id or exact name"),
 )
 
 # Tool names chatbots reach for, and the chatcode tool each one means.
@@ -499,15 +507,6 @@ def parse_relay_message(text: str, *, from_chat: bool = False) -> ParsedRelayMes
     return ParsedRelayMessage(kind="ignored")
 
 
-def format_tool_catalog(tools: list[ToolSpec]) -> str:
-    """Render concise tool specifications directly from the live ToolSpec registry."""
-    lines: list[str] = []
-    for spec in tools:
-        params = ", ".join(f"{name}: {detail}" for name, detail in spec.parameters.items())
-        lines.append(f"- `{spec.name}({params})` [{spec.risk.value}] {spec.description}")
-    return "\n".join(lines)
-
-
 def build_bootstrap_prompt(
     tools: list[ToolSpec],
     ctx: ExecutionContext,
@@ -523,24 +522,21 @@ def build_bootstrap_prompt(
     """
     task = (task or "").strip()
     task_section = f"## Task\n{task}" if task else "Ask the user what they would like to do."
-    available = {spec.name for spec in tools}
+    available = {spec.name: spec for spec in tools}
+    catalog = PROMPT_TOOLS + _TEST_PROMPT_TOOLS if ctx.test_loop else PROMPT_TOOLS
     tool_lines = "\n".join(
-        f"- {name}({args}): {what}" for name, args, what in PROMPT_TOOLS if TOOL_ALIASES.get(name, name) in available
+        f"- {name}({args}) - {what}" for name, args, what in catalog if TOOL_ALIASES.get(name, name) in available
     )
-    testing = ""
+    workflow = "When no tool is needed, just answer."
     if ctx.test_loop:
-        testing_specs = {"test_app_start", "test_app_status", "test_app_stop", "playwright_test", "win_ui",
-                         "win_windows_list", "win_screenshot"}
-        testing = ("\n\nApplication testing\nImplement the requested change, start the app and exercise the user's flow. "
-                   "Run the project's functional tests with shell. Use playwright_test for browser interactions, "
-                   "or win_ui for a native window and win_screenshot with attach=true. Inspect the attached pixels "
-                   "against each visual criterion. On failure, fix the cause and repeat the same checks with fresh "
-                   'captures. Finish with a relay JSON block containing "final_answer" that gives the evidence '
-                   "for each criterion or identifies the specific blocker. "
-                   "Stop the test apps you started.\n" + format_tool_catalog([s for s in tools if s.name in testing_specs]))
+        workflow = ("Implement the change, launch the app and test the requested flow. Run the project's tests and "
+                    "check screenshots against the visual criteria. Fix failures and repeat the checks with fresh captures. "
+                    "Stop apps you started. Return JSON with `final_answer` giving evidence for each criterion or the blocker.")
+        if browser := available.get("playwright_test"):
+            tool_lines += f"\n- {browser.name}({', '.join(browser.parameters)}) - steps are {browser.parameters['steps']}"
     overview = folder_overview(ctx.cwd)
     session_rule = (
-        f'- Keep `"session": "{ctx.session_tag}"` in every block: it tells this PC\'s terminal that the calls are for it.\n'
+        f'- Keep `"session": "{ctx.session_tag}"` in every block.\n'
         if ctx.session_tag else ""
     )
     where = f"in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell})"
@@ -549,17 +545,15 @@ def build_bootstrap_prompt(
                if relink else f"{BOOTSTRAP_HEADER}\nThis chat can use a Windows PC through chatcode, {where}.")
     return f"""{opening}{overview and chr(10) + overview}
 
-To use it, reply with a JSON block like this one, then stop. The results come back in the next message.
+Send tool calls in a JSON block and wait for results. Batch independent calls.
 {_tool_call_example(ctx.session_tag)}
-{session_rule}- Calls that don't depend on each other can share one block.
-- Use the PowerShell commands you know. Commands that change something may wait for the user's approval.
-- Change files with fs_edit or fs_write rather than commands, so the user can review the change. Write paths with /.
-- Don't delete or overwrite anything the user didn't ask you to.
-- Say only what the results show about the PC. If an image you asked for is not attached, say so.
-- {"Use final_answer to finish an application testing task." if ctx.test_loop else "When no tool is needed, just answer."}
+{session_rule}- Edit files with fs_edit or fs_write for review. Use / in paths. Delete or overwrite only as requested.
+- Base findings on tool results. Report missing images.
 
-Tools:
-{tool_lines}{testing}
+{workflow}
+
+Tools
+{tool_lines}
 
 {task_section}"""
 
@@ -598,9 +592,7 @@ def format_tool_results(
     if all_artifacts:
         artifact_lines = "\n".join(f"- `{Path(p).as_posix()}`" for p in all_artifacts)
         previews = [Path(p).name for item in outcomes for p in item.previews]
-        evidence = ("Previews for this message, in order: " + ", ".join(previews) + ". "
-                    "If an image is missing, report that before evaluating it." if previews
-                    else "Use image_view to see a saved screenshot.")
+        evidence = "Preview order: " + ", ".join(previews) if previews else "Use image_view to see a saved screenshot."
         sections.append(f"### Saved Artifacts\n{artifact_lines}\n{evidence}")
 
     joined = "\n\n".join(sections)

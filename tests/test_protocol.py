@@ -119,6 +119,28 @@ def test_bootstrap_is_short_and_its_tools_and_example_are_real(tmp_path: Path):
         assert parsed.tool_calls == [ToolCall(id="call_1", tool="win_powershell", args={"command": "Get-ChildItem"})]
 
 
+def test_testing_adds_one_compact_workflow_and_one_signature_per_tool(tmp_path: Path):
+    tools = get_tool_map()
+    ctx = _ctx(tmp_path)
+    ordinary = build_bootstrap_prompt(list(tools.values()), ctx, task="Verify checkout")
+    ctx.test_loop = True
+    testing = build_bootstrap_prompt(list(tools.values()), ctx, task="Verify checkout")
+    # Compare with the same task and folder so their lengths don't affect the budget.
+    assert 0 < len(testing) - len(ordinary) < 1000
+    assert testing.count("final_answer") == 1 and "final_answer" not in ordinary
+    assert tools["playwright_test"].parameters["steps"] in testing
+    signatures = [line[2:].split(")", 1)[0] for line in testing.splitlines() if line.startswith("- ") and "(" in line]
+    names = []
+    for signature in signatures:
+        name, args = signature.split("(", 1)
+        names.append(name)
+        spec = tools[TOOL_ALIASES.get(name, name)]
+        assert all(arg in spec.parameters for arg in filter(None, args.split(", ")))
+    assert len(names) == len(set(names))
+    for name in ("test_app_start", "test_app_status", "test_app_stop", "playwright_test", "win_ui", "win_windows_list"):
+        assert name in names and name not in ordinary
+
+
 def test_outbound_messages_are_never_retriggered(tmp_path: Path):
     ctx = _ctx(tmp_path)
     bootstrap = build_bootstrap_prompt(get_all_tools(), ctx, task="Check disk space")
@@ -150,7 +172,7 @@ def test_the_session_tag_travels_in_the_prompt_results_and_tool_calls(tmp_path: 
     ctx = _ctx(tmp_path)
     ctx.session_tag = "repo-3f9a"
     prompt = build_bootstrap_prompt(get_all_tools(), ctx)
-    assert '- Keep `"session": "repo-3f9a"` in every block:' in prompt
+    assert '- Keep `"session": "repo-3f9a"` in every block.' in prompt
     for message in (prompt, format_parse_error("missing comma", "repo-3f9a")):
         example = message.split("```json\n", 1)[1].split("\n```", 1)[0]
         parsed = parse_relay_message(example)
@@ -172,7 +194,7 @@ def test_a_linked_chat_is_told_it_works_with_this_terminal_now(tmp_path: Path):
     first, second = relink.splitlines()[:2]
     assert first == RECONNECT_HEADER and second.startswith("This conversation is now linked to chatcode")
     assert "such as another session tag, follow these instructions" in second
-    assert '- Keep `"session": "repo-3f9a"` in every block:' in relink and relink.endswith("## Task\nCarry on")
+    assert '- Keep `"session": "repo-3f9a"` in every block.' in relink and relink.endswith("## Task\nCarry on")
     assert BOOTSTRAP_HEADER not in relink
 
     change = format_session_change(ctx)

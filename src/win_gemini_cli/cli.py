@@ -777,8 +777,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
             chat_log.add("assistant", text.strip())
             if session.testing_task and session.autopilot.active:
                 followup = _format_followup_task(
-                    "Continue the testing task with the next tool calls. If finished or blocked, return final_answer "
-                    "in a relay JSON block with evidence for each criterion and any remaining blocker.", runner.ctx)
+                    "Send the next tool calls, or return JSON with final_answer and the evidence or blocker.", runner.ctx)
                 _deliver(session, followup, "the testing follow-up", automatic=True)
                 return
             console.print(r"[dim]Reply complete (no tool call). Press \[t] to give it a follow-up task.[/dim]")

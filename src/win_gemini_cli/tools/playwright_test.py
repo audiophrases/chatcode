@@ -135,6 +135,6 @@ def run_scenario(args: dict, ctx: ExecutionContext) -> ToolExecutionOutput:
 
 PLAYWRIGHT_TEST = ToolSpec(
     "playwright_test", RiskLevel.EXEC, "Exercise the app in fresh headless Chrome contexts and return screenshot evidence.",
-    {"url": "app URL", "steps": "ordered objects with optional user and action: " +
+    {"url": "app URL", "steps": "ordered objects with an action and optional user. Actions are " +
      ", ".join(f"{action}({', '.join(fields)})" for action, fields in _FIELDS.items()),
      "timeout_sec": "whole scenario timeout, 1–300 (default 60)"}, run_scenario)
