@@ -121,17 +121,94 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
 
 MAX_SINGLE_TOOL_CHARS = 12_000
 MAX_TOTAL_RESULT_CHARS = 28_000
+OVERFLOW_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+OVERFLOW_MAX_FILES = 200
+OVERFLOW_MAX_BYTES = 100 * 1024 * 1024
 
 _FENCED_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_-]*)\s*\n(.*?)```", re.DOTALL)
 _TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_OVERFLOW_FILE_PREFIXES = ("tool_output_", "tool_results_")
 
 
 def _safe_filename_part(value: str, fallback: str = "tool") -> str:
     cleaned = _SAFE_FILENAME_RE.sub("_", value).strip("_")
     return cleaned[:48] or fallback
+
+
+def _overflow_fallback_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "chatcode_overflow"
+
+
+def prune_overflow_files(
+    session_dir: Path | None = None,
+    *,
+    max_age_seconds: float | None = OVERFLOW_MAX_AGE_SECONDS,
+    max_files: int | None = OVERFLOW_MAX_FILES,
+    max_bytes: int | None = OVERFLOW_MAX_BYTES,
+    include_temp_dir: bool = True,
+    now: float | None = None,
+) -> int:
+    """Remove expired or excess tool-overflow .txt spill files while leaving session .jsonl logs untouched."""
+    candidates: list[Path] = []
+    if session_dir is not None:
+        candidates.append(session_dir)
+    if include_temp_dir:
+        candidates.append(_overflow_fallback_dir())
+
+    seen: set[str] = set()
+    directories: list[Path] = []
+    for directory in candidates:
+        try:
+            key = str(directory.resolve()).lower()
+        except OSError:
+            key = str(directory).lower()
+        if key not in seen:
+            seen.add(key)
+            directories.append(directory)
+
+    current_time = datetime.now().timestamp() if now is None else now
+    deleted = 0
+
+    for directory in directories:
+        try:
+            if not directory.is_dir():
+                continue
+            entries: list[tuple[float, Path, int]] = []
+            for entry in directory.iterdir():
+                name = entry.name
+                if not (name.startswith(_OVERFLOW_FILE_PREFIXES) and name.endswith(".txt")):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat = entry.stat()
+                except OSError:
+                    continue
+                entries.append((stat.st_mtime, entry, stat.st_size))
+        except OSError:
+            continue
+
+        entries.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+        kept_count = 0
+        kept_bytes = 0
+        for mtime, path, size in entries:
+            expired = max_age_seconds is not None and (current_time - mtime) > max_age_seconds
+            over_count = max_files is not None and kept_count >= max_files
+            over_bytes = max_bytes is not None and kept_count > 0 and (kept_bytes + size) > max_bytes
+            if expired or over_count or over_bytes:
+                try:
+                    path.unlink(missing_ok=True)
+                    deleted += 1
+                except OSError:
+                    pass
+                continue
+            kept_count += 1
+            kept_bytes += size
+
+    return deleted
 
 
 def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str) -> Path | None:
@@ -143,13 +220,14 @@ def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str)
     candidates: list[Path] = []
     if session_dir is not None:
         candidates.append(session_dir)
-    candidates.append(Path(tempfile.gettempdir()) / "chatcode_overflow")
+    candidates.append(_overflow_fallback_dir())
 
     for directory in candidates:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / filename
             target.write_text(content, encoding="utf-8", errors="replace")
+            prune_overflow_files(directory, include_temp_dir=False)
             return target
         except OSError:
             continue

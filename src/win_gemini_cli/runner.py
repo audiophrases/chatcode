@@ -15,6 +15,7 @@ from .models import (
     ToolCallOutcome,
     ToolSpec,
 )
+from .protocol import prune_overflow_files
 from .safety import SafetyAssessment, assess_tool_call, trust_key
 from .tools import get_tool_map
 
@@ -45,6 +46,7 @@ class RelayRunner:
 
         log_dir = ctx.session_dir
         log_dir.mkdir(parents=True, exist_ok=True)
+        prune_overflow_files(log_dir)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.log_path: Path = log_dir / f"relay_{stamp}.jsonl"
 

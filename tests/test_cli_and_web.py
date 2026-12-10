@@ -1,6 +1,7 @@
 """End-to-end tests for CLI manual mode, ClipboardRelayState, and web_fetch."""
 
 import http.server
+import os
 import threading
 from pathlib import Path
 
@@ -113,6 +114,32 @@ def test_cli_manual_paste_end_to_end(tmp_path: Path, monkeypatch):
     assert "[WINDOWS TOOL RESULT | chatcode-relay/v1]" in published[0]
     assert not (repo_dir / ".relay_logs").exists()
     assert (data_dir / "logs").is_dir()
+
+
+def test_session_startup_prunes_expired_overflow_logs(tmp_path: Path, monkeypatch):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    data_dir = tmp_path / "appdata"
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir(parents=True)
+
+    stale_spill = logs_dir / "tool_output_c1_fs_read_20200101_000000_deadbeef.txt"
+    stale_spill.write_text("expired overflow", encoding="utf-8")
+    os.utime(stale_spill, (1_500_000_000.0, 1_500_000_000.0))
+
+    old_jsonl = logs_dir / "relay_20200101_000000.jsonl"
+    old_jsonl.write_text('{"event":"audit"}\n', encoding="utf-8")
+    os.utime(old_jsonl, (1_500_000_000.0, 1_500_000_000.0))
+
+    monkeypatch.setenv("WIN_GEMINI_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(clipboard, "get_sequence_number", lambda: 1)
+    inputs = iter(["q"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+
+    rc = cli.main(["--cwd", str(repo_dir), "--manual", "--no-clipboard-init", "--no-bridge"])
+    assert rc == 0
+    assert not stale_spill.exists()
+    assert old_jsonl.exists()
 
 
 def test_self_update_dispatches_inline_or_detached(tmp_path: Path, monkeypatch):

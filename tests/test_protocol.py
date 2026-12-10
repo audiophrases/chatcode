@@ -1,6 +1,7 @@
 """Tests for relay prompt generation, JSON extraction/repair, and tool result formatting."""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from win_gemini_cli.protocol import (
     format_session_change,
     format_tool_results,
     parse_relay_message,
+    prune_overflow_files,
 )
 from win_gemini_cli.tools import get_all_tools, get_tool_map
 
@@ -423,3 +425,64 @@ def test_overflow_degrades_gracefully_if_all_writes_fail(tmp_path: Path, monkeyp
     formatted = format_tool_results([outcome], ctx)
     assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
     assert "[TRUNCATED:" in formatted
+
+
+def test_prune_overflow_files_removes_expired_and_excess_but_keeps_jsonl(tmp_path: Path):
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+
+    now = 1_800_000_000.0
+    keep_jsonl = logs_dir / "relay_20261201_100000.jsonl"
+    keep_jsonl.write_text('{"event":"keep"}\n', encoding="utf-8")
+    os.utime(keep_jsonl, (now - 30 * 86400, now - 30 * 86400))
+
+    unrelated = logs_dir / "notes.txt"
+    unrelated.write_text("do not touch", encoding="utf-8")
+    os.utime(unrelated, (now - 30 * 86400, now - 30 * 86400))
+
+    expired = logs_dir / "tool_output_c1_fs_read_20261201_100000_aaaaaaaa.txt"
+    expired.write_text("old", encoding="utf-8")
+    os.utime(expired, (now - 8 * 86400, now - 8 * 86400))
+
+    older_recent = logs_dir / "tool_results_20261210_100000_bbbbbbbb.txt"
+    older_recent.write_text("x" * 60, encoding="utf-8")
+    os.utime(older_recent, (now - 120, now - 120))
+
+    newest_recent = logs_dir / "tool_output_c2_shell_20261210_100100_cccccccc.txt"
+    newest_recent.write_text("y" * 60, encoding="utf-8")
+    os.utime(newest_recent, (now - 10, now - 10))
+
+    deleted = prune_overflow_files(
+        logs_dir,
+        max_age_seconds=7 * 86400,
+        max_files=5,
+        max_bytes=100,
+        include_temp_dir=False,
+        now=now,
+    )
+
+    assert deleted == 2
+    assert not expired.exists()
+    assert not older_recent.exists()
+    assert newest_recent.exists()
+    assert keep_jsonl.exists()
+    assert unrelated.exists()
+
+
+def test_overflow_write_automatically_prunes_old_spill_files(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    ctx.session_dir.mkdir(parents=True, exist_ok=True)
+
+    stale = ctx.session_dir / "tool_output_old_fs_read_20200101_000000_deadbeef.txt"
+    stale.write_text("stale spill", encoding="utf-8")
+    os.utime(stale, (1_500_000_000.0, 1_500_000_000.0))
+
+    outcome = ToolCallOutcome(
+        call=ToolCall(id="c1", tool="fs_read", args={}),
+        status="ok",
+        duration_ms=5,
+        output="M" * (MAX_SINGLE_TOOL_CHARS + 200),
+    )
+    format_tool_results([outcome], ctx)
+
+    assert not stale.exists()
