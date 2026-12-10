@@ -493,6 +493,48 @@ def test_retrieve_answer_after_interruption_without_resending(tmp_path, clipboar
     assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
 
 
+def test_retrieve_is_offered_only_when_the_send_failed_or_the_page_went_quiet(tmp_path, clipboard_spy, monkeypatch):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    ap = session.autopilot
+
+    def offered() -> bool:
+        return "retrieve" in [a[0] for a in session.chat_log.snapshot()["status"]["actions"]]
+
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    assert ap.pending_delivery and ap.can_retrieve and not offered()  # just sent: a normal wait
+    ap.sent_at -= 12
+    assert offered()  # the page never reported
+    report = {"provider": "web", "tab": {"id": ap.tab_id}, "delivery_id": ap.pending_delivery, "busy": True, "chars": 0}
+    ap.note_progress(report)
+    assert not offered()  # still answering, however long it takes
+    ap.progress_at -= 12
+    assert offered()  # the page went quiet
+    cli._handle_chat_reply(session, {**report, "text": "Done.", "code_blocks": []})
+    assert ap.pending_delivery is None and not offered()
+
+    # The web UI asks for the status while the next message is being typed in.
+    during = []
+    request = bridge.request
+
+    def watched(method, params=None, timeout=15.0):
+        during.append((method, ap.can_retrieve, offered()))
+        return request(method, params, timeout)
+
+    monkeypatch.setattr(bridge, "request", watched)
+    session.chat_log.submit("and then?")
+    cli._deliver_web_messages(session)
+    assert during == [("chat.send", True, False)] and not offered()
+    cli._handle_chat_reply(session, {**report, "delivery_id": ap.pending_delivery, "text": "Then this.", "code_blocks": []})
+
+    # Sending failed, so nothing watches for an answer: offered at once.
+    bridge.fail = "The page did not confirm the message (stage=acceptance)."
+    session.chat_log.submit("and after that?")
+    cli._deliver_web_messages(session)
+    assert ap.pending_delivery is None and not ap.sending and offered()
+
+
 def test_auto_recovery_retries_without_resending(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
     session = _web_session(tmp_path, bridge)

@@ -99,6 +99,7 @@ class ChatAutopilot:
         self.recover_after: float | None = None
         self.recovery_attempts = 0
         self.attempted_prompts: set[str] = set()
+        self.sending = False  # a message is being typed into the chat page: not known yet whether it goes through
         self.sent_at = 0.0  # time.monotonic() of the delivery awaiting its answer
         # What the chat page last reported about the answer it awaits, and when (time.monotonic()).
         self.progress: dict[str, Any] | None = None
@@ -235,6 +236,7 @@ class ChatAutopilot:
         method = "chat.send" if self.provider == "web" else "neon.send"
         prompt_key = hashlib.sha256(text.encode("utf-8")).hexdigest()
         distinct_prompt = prompt_key not in self.attempted_prompts
+        self.sending = True  # before recover_text is set: the web UI reads the status from its own thread
         if self.provider == "web" and submit:
             self.recover_text = text
             self.attempted_prompts.add(prompt_key)
@@ -250,6 +252,8 @@ class ChatAutopilot:
             if self.provider == "web" and submit and distinct_prompt and "stage=acceptance" in str(exc) and self.can_retrieve:
                 self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
             raise
+        finally:
+            self.sending = False
         if not isinstance(result, dict) or result.get("submitted") is not submit:
             raise BridgeError("The chat tab did not confirm the requested draft or submission.")
         if images and result.get("image_count") != len(images):
@@ -337,12 +341,20 @@ class ChatAutopilot:
                     and self.bridge is not None and self.bridge.supports(RETRIEVE_FEATURE)
                     and self.chat_path and self.recover_text)
 
-    def auto_recovery_due(self) -> bool:
-        """Poll a possibly submitted turn without resubmitting it."""
-        if not self.can_retrieve or self.recover_after is None or self.recovery_attempts >= 10:
+    @property
+    def retrieve_needed(self) -> bool:
+        """Whether the answer has to be retrieved: sending the message failed, or the page awaiting it went quiet.
+
+        While the message is typed in, or the page still reports on its answer, the answer comes by itself.
+        """
+        if self.sending or not self.can_retrieve:
             return False
         waiting = self.waiting()
-        if waiting is not None and waiting["silent"] < PROGRESS_SILENCE_SEC:
+        return waiting is None or waiting["silent"] >= PROGRESS_SILENCE_SEC
+
+    def auto_recovery_due(self) -> bool:
+        """Poll a possibly submitted turn without resubmitting it."""
+        if not self.retrieve_needed or self.recover_after is None or self.recovery_attempts >= 10:
             return False
         if time.monotonic() < self.recover_after:
             return False

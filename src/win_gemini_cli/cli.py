@@ -1494,7 +1494,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "show_chat": window,
         "reload_chat": window and not ap.closed,
         "new_chat": True,
-        "retrieve": ap.can_retrieve,
+        "retrieve": ap.retrieve_needed,
         "resend": bool(last) and ap.waiting() is None,
         "copy": bool(last),
         "clipboard": True,
