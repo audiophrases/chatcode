@@ -110,7 +110,7 @@ Each `chatcode` terminal listens on the first free port from 17337 to 17346, and
 
 ### Colors and linked chats (0.9)
 
-- Each terminal's chat tab joins a tab group in that terminal's color, named `chatcode · <folder>`, and gets a thin stripe of the same color at the top of the page. The stripe sits in a closed shadow root, so it doesn't change the chat page. The popup lists the terminals with the same colors. A tab group you made yourself is left alone, and the stripe still shows the color.
+- Each terminal's chat tab joins a tab group in that terminal's color, named `>_<first 4 letters of folder>`, and gets a thin stripe of the same color at the top of the page. The stripe sits in a closed shadow root, so it doesn't change the chat page. The popup lists the terminals with the same colors. A tab group you made yourself is left alone, and the stripe still shows the color.
 - When a terminal's chat moves to another tab, or the terminal exits, the old tab leaves the group and loses its stripe. Colors left over from an earlier run are cleared when Chrome starts or the extension is reloaded.
 - The extension's badge tells you what the tab you're looking at is to chatcode (0.9.2):
 

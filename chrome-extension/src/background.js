@@ -1043,11 +1043,15 @@ async function injectNeonIntoOpenTabs() {
 // Each terminal has a color (src/win_gemini_cli/sessions.py). Its chat tab joins a tab group of that color, named
 // after the terminal's folder, and the chat page gets a stripe of that color across its top, so the user can see
 // which chat works for which terminal. A chat no terminal uses has neither.
-const GROUP_PREFIX = 'chatcode \u00b7 ';
+const GROUP_PREFIX = '>_';
 const MARK_ID = 'chatcode-link-mark';
 
 function folderName(folder) {
   return String(folder || '').split(/[\\/]/).filter(Boolean).at(-1) || 'chatcode';
+}
+
+function tabGroupTitle(folder) {
+  return GROUP_PREFIX + folderName(folder).slice(0, 4);
 }
 
 // The connected terminal whose chat `tabId` shows, if any.
@@ -1105,14 +1109,15 @@ async function paintTab(tabId) {
   const owner = tabOwner(tabId);
   const color = owner && COLORS[owner.server.color] ? owner.server.color : '';
   const name = owner ? folderName(owner.server.folder) : '';
+  const groupTitle = owner ? tabGroupTitle(owner.server.folder) : '';
   try {
     const group = tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId) : null;
     const ours = Boolean(group?.title?.startsWith(GROUP_PREFIX));
     if (color && !group) {
       const groupId = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId: tab.windowId } });
-      await chrome.tabGroups.update(groupId, { color, title: GROUP_PREFIX + name });
+      await chrome.tabGroups.update(groupId, { color, title: groupTitle });
     } else if (color && ours) {
-      await chrome.tabGroups.update(group.id, { color, title: GROUP_PREFIX + name });
+      await chrome.tabGroups.update(group.id, { color, title: groupTitle });
     } else if (!color && ours) {
       await chrome.tabs.ungroup(tabId);
     }

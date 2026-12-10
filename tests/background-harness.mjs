@@ -448,7 +448,7 @@ const gemini = (await neonSend({ new_chat: true })).result.tab.id;
 mark = calls.length;
 terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo', session: 'demo-1', color: 'green', chat_provider: 'gemini' }) });
 await settle();
-check(groupOf(gemini)?.color === 'green' && groupOf(gemini)?.title === 'chatcode \u00b7 demo', `colored chat: ${JSON.stringify(groupOf(gemini))}`);
+check(groupOf(gemini)?.color === 'green' && groupOf(gemini)?.title === '>_demo', `colored chat: ${JSON.stringify(groupOf(gemini))}`);
 check(JSON.stringify(marks(mark, gemini)) === JSON.stringify([{ color: '#16a34a', label: 'chatcode \u00b7 demo' }]),
   `stripe: ${JSON.stringify(marks(mark, gemini))}`);
 // The badge on the chat tab has the terminal's color too.
