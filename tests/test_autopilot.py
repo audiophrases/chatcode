@@ -506,7 +506,8 @@ def test_retrieve_is_offered_only_when_the_send_failed_or_the_page_went_quiet(tm
     assert ap.pending_delivery and ap.can_retrieve and not offered()  # just sent: a normal wait
     ap.sent_at -= 12
     assert offered()  # the page never reported
-    report = {"provider": "web", "tab": {"id": ap.tab_id}, "delivery_id": ap.pending_delivery, "busy": True, "chars": 0}
+    report = {"provider": "web", "tab": {"id": ap.tab_id}, "chat_path": "https://chatgpt.com/c/1",
+              "delivery_id": ap.pending_delivery, "busy": True, "chars": 0}
     ap.note_progress(report)
     assert not offered()  # still answering, however long it takes
     ap.progress_at -= 12
