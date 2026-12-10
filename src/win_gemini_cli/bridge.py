@@ -35,7 +35,8 @@ Extension -> server
 
 Request methods: tabs.list, dom.query, dom.inspect, dom.pick, and with the "neon" feature (extension 0.2+)
 neon.send (type a message into the Gemini chat) and neon.status. With "neon_images", neon.send accepts
-an images array of {name, data} JPEG previews (base64) and returns image_count. Extensions without a feature answer its
+an images array of {name, data} JPEG previews (base64) and returns image_count. With "chatgpt_images",
+chat.send supports the same payload and receipt for the built-in ChatGPT target. Extensions without a feature answer its
 methods with an error, and older CLIs ignore events they do not know, so features need no protocol bump.
 With "web_chat", chat.send types into another chat site (src/web-chat.js) and its replies come as chat_reply
 events: {"tab", "chat_path", "delivery_id", "text", "code_blocks"}, or {"tab", "chat_path", "delivery_id",

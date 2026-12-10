@@ -15,7 +15,7 @@ from .models import (
     ToolCallOutcome,
     ToolSpec,
 )
-from .safety import SafetyAssessment, assess_tool_call
+from .safety import SafetyAssessment, assess_tool_call, trust_key
 from .tools import get_tool_map
 
 ConfirmCallback = Callable[[ToolCall, ToolSpec, SafetyAssessment, int, int], str]
@@ -108,7 +108,7 @@ class RelayRunner:
                 else:
                     decision = confirm_fn(call, spec, assessment, idx, len(calls))
                     if decision == "always" and assessment.allow_session_trust:
-                        self.session_trusted_tools.add(call.tool)
+                        self.session_trusted_tools.add(trust_key(call))
                     elif decision == "batch" and not assessment.high_danger:
                         approve_remaining_safe = True
                     elif decision != "yes":
@@ -150,6 +150,7 @@ class RelayRunner:
                     duration_ms=elapsed_ms,
                     output=res.output,
                     artifacts=res.artifacts,
+                    previews=res.previews,
                 )
                 batch_artifacts.extend(res.artifacts)
             except Exception as exc:

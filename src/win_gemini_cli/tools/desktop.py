@@ -18,6 +18,7 @@ from .. import clipboard
 from ..models import ExecutionContext, RiskLevel, ToolExecutionOutput, ToolSpec
 from ..protocol import is_relay_prompt
 from .common import fail, get_bool, get_str, resolve_windows_path
+from .documents import handle_image_view
 
 SW_RESTORE = 9
 SW_MINIMIZE = 6
@@ -266,32 +267,36 @@ def handle_win_open(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutio
 def handle_win_screenshot(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
     try:
         all_screens = get_bool(args, "all_screens", False)
+        attach = get_bool(args, "attach", False)
     except ValueError as exc:
         return fail(str(exc))
 
-    bbox: tuple[int, int, int, int] | None = None
+    hwnd: int | None = None
     label = "all screens" if all_screens else "primary screen"
 
     if args.get("hwnd") is not None or args.get("title_contains"):
         win, err = _find_target_window(args)
         if err or win is None:
             return fail(err or "Target window not found.")
-        left, top, right, bottom = win["bounds"]
-        if right <= left or bottom <= top:
-            return fail(f"Window '{win['title']}' has non-positive bounds (it may be minimized).")
-        bbox = (left, top, right, bottom)
-        all_screens = True
+        if win["state"] == "minimized":
+            return fail(f"Restore window '{win['title']}' before capturing it.")
+        hwnd = win["hwnd"]
         label = f"window '{win['title']}'"
 
     try:
         ctx.captures_dir.mkdir(parents=True, exist_ok=True)
-        img = ImageGrab.grab(bbox=bbox, all_screens=all_screens)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+        img = ImageGrab.grab(window=hwnd) if hwnd is not None else ImageGrab.grab(all_screens=all_screens)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         out_path = ctx.captures_dir / f"screen_{stamp}.png"
         img.save(out_path, format="PNG")
     except Exception as exc:
         return fail(f"Screenshot capture failed: {exc}")
 
+    if attach:
+        result = handle_image_view({"path": str(out_path)}, ctx)
+        result.artifacts.insert(0, str(out_path))
+        result.output = f"Captured {label} at {out_path.as_posix()}.\n{result.output}"
+        return result
     return ToolExecutionOutput(
         ok=True,
         output=(
@@ -354,6 +359,7 @@ DESKTOP_TOOLS: list[ToolSpec] = [
         description="Save a PNG of the primary screen, all monitors, or one window.",
         parameters={
             "all_screens": "bool=false",
+            "attach": "bool=false, send a JPEG preview to the chat",
             "hwnd": "optional window handle",
             "title_contains": "optional title substring",
         },

@@ -522,7 +522,7 @@ function chatEntry(e) {
   } else {
     body.textContent = e.text;
     if (e.images?.length) {
-      // The images pasted with the message, as small copies: Gemini got the larger previews.
+      // The chat view displays thumbnails of the previews sent with this message.
       const pictures = node("div", "msg-images");
       for (const url of e.images) {
         const picture = node("img");
@@ -936,7 +936,7 @@ function fitChatInput() {
   else box.style.removeProperty("height");
 }
 
-// Screenshots pasted or dropped into the message box go with the message, to Gemini only: the extension attaches
+// Screenshots pasted or dropped into the message box go with the message: the extension attaches
 // images there alone. They travel as data: URLs, which the page's security policy allows for images (blob: it does not).
 const MAX_IMAGES = 4, MAX_IMAGE_MIB = 10;  // as chat_log.MAX_IMAGES and web_ui.IMAGE_BYTES
 
@@ -951,8 +951,8 @@ function readImage(file) {
 
 async function attachImages(files) {
   const status = chat.status || {};
-  if (status.target && status.target !== "gemini") {
-    notice("Only Gemini takes screenshots from chatcode. Paste it into " + (status.target_name || "the chat") + " yourself.", true);
+  if (status.target && !["gemini", "chatgpt"].includes(status.target)) {
+    notice("Paste the screenshot directly into " + (status.target_name || "the chat") + ".", true);
     return;
   }
   notice();

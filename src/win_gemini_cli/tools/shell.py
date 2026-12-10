@@ -29,13 +29,7 @@ def find_powershell_executable(preferred: str = "auto") -> str:
     )
 
 
-def execute_powershell(
-    command: str,
-    cwd: Path,
-    timeout_sec: int = 30,
-    shell: str = "auto",
-) -> tuple[int, str, str, int]:
-    """Run a PowerShell command with UTF-8 output encoding and non-interactive flags."""
+def powershell_args(command: str, shell: str) -> list[str]:
     exe = find_powershell_executable(shell)
     wrapped = (
         "$ProgressPreference = 'SilentlyContinue'; "
@@ -43,9 +37,19 @@ def execute_powershell(
         "$OutputEncoding = [System.Text.Encoding]::UTF8; "
         f"{command}"
     )
+    return [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped]
+
+
+def execute_powershell(
+    command: str,
+    cwd: Path,
+    timeout_sec: int = 30,
+    shell: str = "auto",
+) -> tuple[int, str, str, int]:
+    """Run a PowerShell command with UTF-8 output encoding and non-interactive flags."""
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped],
+        powershell_args(command, shell),
         cwd=str(cwd),
         stdin=subprocess.DEVNULL,
         capture_output=True,

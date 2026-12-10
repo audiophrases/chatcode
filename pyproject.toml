@@ -1,6 +1,6 @@
 [project]
 name = "win-gemini-cli"
-version = "0.9.6"
+version = "0.10.0"
 description = "Use local Windows tools from a web chat through the clipboard or Chrome."
 authors = [
     { name = "audiophrases", email = "emonfor3@xtec.cat" }
@@ -9,8 +9,10 @@ requires-python = ">=3.13"
 dependencies = [
     "beautifulsoup4>=4.12.0",
     "httpx>=0.27.0",
-    "pillow>=11.0.0",
+    "pillow>=11.2.1",
+    "playwright>=1.50",
     "pypdfium2>=5.15.2",
+    "pywin32>=306 ; sys_platform == 'win32'",
     "rich>=13.9.0",
     "websockets>=14.0",
 ]

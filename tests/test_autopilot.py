@@ -88,7 +88,8 @@ class FakeNeonBridge:
         if method == "chat.send":
             tab_id = params.get("tab_id", 77)
             return {"tab": {"id": tab_id, "title": "ChatGPT", "url": params["url"]},
-                    "chat_path": params.get("chat_path") or params["url"], "submitted": params.get("submit", True)}
+                    "chat_path": params.get("chat_path") or params["url"], "submitted": params.get("submit", True),
+                    "image_count": len(params.get("images", []))}
         tab_id = params.get("tab_id", 41)
         return {
             "tab": {**GEMINI_TAB, "id": tab_id},
@@ -701,6 +702,61 @@ def test_image_batch_size_and_receipt_are_checked(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "request", lambda *args, **kwargs: {"submitted": True, "image_count": 0})
     with pytest.raises(BridgeError, match="confirm"):
         ap.send("preview", images=paths[:1])
+
+
+def test_screenshot_attachment_retries_with_same_pixels_and_stays_with_its_chat(tmp_path, monkeypatch, clipboard_spy):
+    bridge = FakeNeonBridge(features=("web_chat", "chatgpt_images"))
+    session = _session(tmp_path, bridge)
+    session.autopilot = ap = ChatAutopilot(bridge, target=chat_targets.BUILT_IN["chatgpt"])
+    ap.link({"id": 77}, "https://chatgpt.com/c/1")
+    session.runner.mode = ApprovalMode.AUTO_SAFE
+    session.runner.session_trusted_tools.add("win_screenshot")  # local capture was previously trusted
+    monkeypatch.setattr("win_gemini_cli.tools.desktop.ImageGrab.grab", lambda **_: Image.new("RGB", (37, 19), "red"))
+    approvals = []
+    monkeypatch.setattr(cli, "_prompt_confirmation", lambda call, *_: approvals.append(call.tool) or "yes")
+    bridge.fail = "Image upload interrupted"
+    call = json.dumps({"tool_calls": [{"tool": "win_screenshot", "args": {"attach": True}}]})
+    cli._handle_inbound_text(call, session, source="browser")
+    assert approvals == ["win_screenshot"] and clipboard_spy
+    message, = bridge.sent
+    preview, = message["images"]
+    with Image.open(io.BytesIO(base64.b64decode(preview["data"]))) as decoded:
+        assert decoded.size == (37, 19) and decoded.format == "JPEG"
+    assert preview["name"] in message["text"] and preview["data"] not in message["text"]
+    bridge.fail = None
+    cli._web_action(session, "resend")
+    assert bridge.sent[-1]["images"] == message["images"] and bridge.sent[-1]["tab_id"] == 77
+    cli._apply_target(session, chat_targets.BUILT_IN["clipboard"], start_chat=False)
+    assert not session.last_images and session.relay_state.last_outbound_text is None
+
+
+def test_only_updated_chatgpt_adapter_receives_web_images(tmp_path):
+    bridge = FakeNeonBridge(features=("web_chat", "neon_images"))
+    ap = ChatAutopilot(bridge, target=chat_targets.BUILT_IN["chatgpt"])
+    path = tmp_path / "preview.jpg"
+    Image.new("RGB", (2, 2)).save(path)
+    with pytest.raises(BridgeError, match="Reload"):
+        ap.send("Check", new_chat=True, images=(path,))
+    bridge.features += ("chatgpt_images",)
+    ap.switch(chat_targets.BUILT_IN["claude"], enabled=True)
+    with pytest.raises(BridgeError, match="clipboard"):
+        ap.send("Check", new_chat=True, images=(path,))
+    assert not bridge.sent
+
+
+def test_testing_loop_continues_after_progress_and_stops_at_final_report(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.test_loop = True
+    session.chat_log.submit("Test the app and verify its screen.", new_chat=True)
+    cli._deliver_web_messages(session)
+    assert session.testing_task and "playwright_test" in bridge.sent[-1]["text"]
+    cli._handle_chat_reply(session, _reply("I will rerun the failing check."))
+    assert "next tool calls" in bridge.sent[-1]["text"] and session.autopilot.auto_turns == 1
+    cli._handle_chat_reply(session, _reply(code=CALL_JSON))
+    assert "win-gemini-ok" in bridge.sent[-1]["text"]
+    cli._handle_chat_reply(session, _reply(code='{"final_answer":"Blocked: the app has no screen."}'))
+    assert not session.testing_task and len(bridge.sent) == 3
 
 
 def test_stale_replies_and_cross_source_duplicates():

@@ -24,6 +24,7 @@ RETRIEVE_FEATURE = "chat_retrieve"
 # A watch that has said nothing for this long has stopped: chat pages report every 2 seconds.
 PROGRESS_SILENCE_SEC = 10.0
 IMAGE_FEATURE = "neon_images"
+CHATGPT_IMAGE_FEATURE = "chatgpt_images"
 MAX_IMAGE_BATCH_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_AUTO_TURNS = 30
 SEND_TIMEOUT_SEC = 120.0
@@ -33,6 +34,22 @@ _NEW_CHAT_PATH = re.compile(r"^(/u/\d+)?/app/?$")  # a blank Gemini chat, as in 
 # The tab of a conversation no tab shows, such as one from an earlier run: the extension finds no tab with this id
 # (Chrome's TAB_ID_NONE), so it opens the conversation again at its address with the next message.
 CLOSED_TAB = -1
+
+
+def _encode_previews(images: tuple[Path, ...]) -> list[dict[str, str]]:
+    attachments = []
+    remaining = MAX_IMAGE_BATCH_BYTES
+    for path in images:
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(remaining + 1)
+        except OSError as exc:
+            raise BridgeError(f"Cannot open preview {path.name}: {exc}") from exc
+        if len(data) > remaining:
+            raise BridgeError("These previews exceed the 5 MiB limit for one automatic image message.")
+        remaining -= len(data)
+        attachments.append({"name": path.name, "data": base64.b64encode(data).decode("ascii")})
+    return attachments
 
 
 def same_chat(expected: str | None, actual: str) -> bool:
@@ -193,6 +210,13 @@ class ChatAutopilot:
         if not self.active:
             raise BridgeError("The selected browser adapter is unavailable.")
         params: dict[str, Any] = {"text": text, "submit": submit, "timeout_ms": int(timeout * 1000)}
+        if images:
+            if self.provider == "web" and self.target.id != "chatgpt":
+                raise BridgeError(f"Paste the image previews into {self.name} with the clipboard controls.")
+            feature = CHATGPT_IMAGE_FEATURE if self.provider == "web" else IMAGE_FEATURE
+            if not self.bridge.supports(feature):
+                raise BridgeError("Reload the updated chatcode bridge extension to send image previews.")
+            params["images"] = _encode_previews(images)
         if self.provider == "web":
             if new_chat or submit:
                 self.pending_delivery = None
@@ -207,25 +231,7 @@ class ChatAutopilot:
                 self.tab_title = ""
             if not new_chat and self.tab_id is None:
                 raise BridgeError(f"No {self.name} chat is open yet: start a new chat to open one.")
-            if images:
-                raise BridgeError(f"Paste the image previews into {self.name} with the clipboard controls.")
             params.update(url=self.chat_url, selectors=self.selectors, delivery_id=uuid4().hex, name=self.name)
-        if images:
-            if not self.bridge.supports(IMAGE_FEATURE):
-                raise BridgeError("Reload the updated chatcode bridge extension to send image previews.")
-            attachments = []
-            remaining = MAX_IMAGE_BATCH_BYTES
-            for path in images:
-                try:
-                    with path.open("rb") as stream:
-                        data = stream.read(remaining + 1)
-                except OSError as exc:
-                    raise BridgeError(f"Cannot open preview {path.name}: {exc}") from exc
-                if len(data) > remaining:
-                    raise BridgeError("These previews exceed the 5 MiB limit for one automatic image message.")
-                remaining -= len(data)
-                attachments.append({"name": path.name, "data": base64.b64encode(data).decode("ascii")})
-            params["images"] = attachments
         if new_chat:
             params["new_chat"] = True
         elif self.tab_id is not None:
@@ -238,7 +244,8 @@ class ChatAutopilot:
         distinct_prompt = prompt_key not in self.attempted_prompts
         self.sending = True  # before recover_text is set: the web UI reads the status from its own thread
         if self.provider == "web" and submit:
-            self.recover_text = text
+            # Text-only recovery cannot tell whether an interrupted upload actually reached the same turn.
+            self.recover_text = None if images else text
             self.attempted_prompts.add(prompt_key)
         try:
             result = self.bridge.request(method, params, timeout=timeout + 45)
@@ -257,7 +264,7 @@ class ChatAutopilot:
         if not isinstance(result, dict) or result.get("submitted") is not submit:
             raise BridgeError("The chat tab did not confirm the requested draft or submission.")
         if images and result.get("image_count") != len(images):
-            raise BridgeError("The Gemini tab did not confirm the requested image previews.")
+            raise BridgeError(f"The {self.name} tab did not confirm the requested image previews.")
         tab = result.get("tab") if isinstance(result.get("tab"), dict) else {}
         receipt = SendReceipt(
             tab_id=tab.get("id") if isinstance(tab.get("id"), int) else None,
@@ -269,6 +276,7 @@ class ChatAutopilot:
         if receipt.submitted and receipt.tab_id is not None:
             self.tab_id, self.tab_title, self.chat_path = receipt.tab_id, receipt.title, receipt.chat_path or None
             if self.provider == "web":
+                self.recover_text = text
                 self.pending_delivery = params["delivery_id"]
                 self.sent_at = time.monotonic()
                 if distinct_prompt or new_chat:

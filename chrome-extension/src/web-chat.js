@@ -17,7 +17,7 @@
 // - the answer is the rendered markdown (or the conversation turn) that comes after your message.
 // The chat usually sits in a minimized window: src/neon-page.js keeps the page going there, and waits here
 // use the service worker's clock, as in src/neon.js.
-export async function deliverToChat({ url, text, selectors, submit, new_chat: newChat, delivery_id: deliveryId, site }) {
+export async function deliverToChat({ url, text, selectors, submit, images = [], new_chat: newChat, delivery_id: deliveryId, site }) {
   site = site || location.host;
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
   const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -43,6 +43,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
   try {
     const start = location.href;
     if (start !== url) throw new Error(`The ${site} tab changed address before the message was typed.`);
+    if (images.length && location.origin !== 'https://chatgpt.com') throw new Error('The image destination changed.');
     // Chrome holds back a hidden tab's timers: wake on the service worker's clock instead, and let the page catch
     // up on the frames and timers it was owed (src/neon-page.js).
     const sleep = ms => new Promise(resolve => {
@@ -122,9 +123,16 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       throw new Error(`${site}'s message box already holds text that chatcode did not type ("${words.length > 60 ? words.slice(0, 59) + '…' : words}"). ` +
         `Send or clear it in the ${site} window, then send again.`);
     }
-    if (submit && [...(editor.closest('form')?.querySelectorAll('input[type=file]') || [])].some(el => el.files.length)) {
+    const form = editor.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
+    const composer = form || editor.parentElement || editor;
+    const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i]', composer);
+    const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i]', composer);
+    const chatgpt = location.origin === 'https://chatgpt.com';
+    if ((submit || images.length) && ([...composer.querySelectorAll('input[type=file]')].some(el => el.files.length) ||
+        (chatgpt && (thumbnails().length || removeButtons().length)))) {
       throw new Error(`${site}'s message box already has an attachment. Send or remove it in the ${site} window, then send again.`);
     }
+    if (images.length && !form) fail('Could not identify the ChatGPT composer for image upload.');
 
     // Your message on the page. Long messages may show collapsed, and some sites label them ("You said:"), so
     // their opening identifies them.
@@ -135,7 +143,6 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     // element that holds its opening. The message box and the copy some sites keep beside it to size it do not
     // count, nor does navigation. (Hidden-from-screen-readers does not mean hidden: a modal dialog, such as a
     // cookie notice, marks the whole page behind it aria-hidden.)
-    const composer = editor.closest('form') || editor.parentElement || editor;
     const shownCopies = () => {
       if (!firstLine) return [];
       const found = [];
@@ -189,7 +196,24 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     }
     const ownsDraft = () => location.href === start && getEditor() === editor && normalize(textOf(editor)) === normalize(value);
     if (!ownsDraft()) fail(`${site}'s message box did not take the whole message.`);
-    if (!submit) return { submitted: false, chat_path: start };
+    const imagesReady = () => {
+      if (!images.length) return true;
+      const thumbs = thumbnails(), buttons = removeButtons();
+      return (buttons.length || thumbs.length) === images.length &&
+        (!thumbs.length || (thumbs.length === images.length && thumbs.every(img => img.complete && img.naturalWidth))) &&
+        !all('[aria-busy="true"], [role="progressbar"], progress, [role="alert"]', composer).length;
+    };
+    if (images.length) {
+      const transfer = new DataTransfer();
+      for (const { name, data } of images) {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        transfer.items.add(new File([bytes], name, { type: 'image/jpeg' }));
+      }
+      editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+      await waitFor(() => !ownsDraft() || imagesReady(), 20_000);
+      if (!ownsDraft() || !imagesReady()) fail('ChatGPT did not confirm all image previews. Check the draft before sending again.');
+    }
+    if (!submit) return { submitted: false, chat_path: start, image_count: images.length };
     // Some sites take a moment to notice the draft: a send pressed at once may send nothing (Grok, Dec 2026).
     await sleep(500);
 
@@ -213,10 +237,10 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       const buttons = sendButtons();
       if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
       // No send button at all: most chats send on Enter.
-      if (!buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
+      if (!images.length && !buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-    }, 4000);
-    if (!send || !ownsDraft() || busy()) fail(`Could not find ${site}'s send button for the message.`);
+    }, images.length ? 15_000 : 4000);
+    if (!send || !ownsDraft() || !imagesReady() || busy()) fail(`Could not confirm ${site}'s draft and send button for the message.`);
     // A guessed answer is new: a footer that was already there is not one.
     const earlier = new WeakSet(document.body.querySelectorAll('*'));
     // Only watch the reply to this submission. History and unrelated conversations stay in the tab.
@@ -297,6 +321,15 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
         ? `${site} did not show the message as sent: no send button was found, and Enter did not send it. Set the send button selector, or check the chat.`
         : `${site} did not show the message as sent. Check the chat before sending it again.`,
         'acceptance');
+    }
+    if (images.length) {
+      const uploaded = 'img[src^="blob:"], img[src^="data:image/"], img[alt*="uploaded" i], ' +
+        'img[alt*="image" i], img[alt*="attachment" i], img[src*="/estuary/"], img[src*="oaiusercontent.com/"]';
+      const posted = await waitFor(() => showsConversation() && userTurns().filter(matchesPrompt).some(turn => {
+        const container = turn.closest('article, [data-testid^="conversation-turn-"]') || turn;
+        return all(uploaded, container).filter(img => img.complete && img.naturalWidth > 0).length === images.length;
+      }), 10_000);
+      if (!posted) fail('ChatGPT shows the sent text but could not confirm all images in that turn. Check the conversation before resending.');
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
@@ -423,7 +456,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     };
     watch().catch(() => {}); // The extension or tab may have closed during generation.
     // The leftover message that was replaced, for the terminal to mention.
-    return { submitted: true, chat_path: location.href, ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
+    return { submitted: true, chat_path: location.href, image_count: images.length, ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
   } catch (error) {
     return { error: error.message || String(error), ...(error?.stage ? { stage: error.stage } : {}) };
   }

@@ -666,6 +666,8 @@ async function webChatSend(params, link) {
   }
   if (link.server?.provider !== 'web') throw new Error("This terminal has not picked a chat site in chatcode's web UI.");
   const site = String(params.name || url.host);
+  const images = params.images || [];
+  if (images.length && url.origin !== 'https://chatgpt.com') throw new Error('Image uploads require the ChatGPT chat target.');
   const submit = params.submit !== false;
   if (params.new_chat) link.pendingChat = null;
   const found = await webChatTab(params, link, url, site);
@@ -683,14 +685,15 @@ async function webChatSend(params, link) {
     await chrome.windows.update(tab.windowId, { focused: true });
   }
   const delivery = { id: params.delivery_id, tab: tab.id, origin: url.origin, site };
+  if (images.length && originOf(tab.url) !== url.origin) throw new Error('The image destination changed.');
   if (submit) link.pendingChat = delivery;
   try {
     const stuck = `${site} did not answer in time. Chrome may have paused its window to save power: open it once, then send again.`;
     const [injection] = await withTimeout(chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: deliverToChat,
-      args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site,
+      args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site, images,
         new_chat: Boolean(params.new_chat), delivery_id: delivery.id }],
-    }), 90_000, stuck);
+    }), images.length ? 120_000 : 90_000, stuck);
     if (!injection?.result || injection.result.error) {
       const error = new Error(injection?.result?.error || `${site} returned no result. Try again.`);
       if (injection?.result?.stage) error.stage = injection.result.stage;

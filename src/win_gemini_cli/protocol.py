@@ -527,6 +527,17 @@ def build_bootstrap_prompt(
     tool_lines = "\n".join(
         f"- {name}({args}): {what}" for name, args, what in PROMPT_TOOLS if TOOL_ALIASES.get(name, name) in available
     )
+    testing = ""
+    if ctx.test_loop:
+        testing_specs = {"test_app_start", "test_app_status", "test_app_stop", "playwright_test", "win_ui",
+                         "win_windows_list", "win_screenshot"}
+        testing = ("\n\nApplication testing\nImplement the requested change, start the app and exercise the user's flow. "
+                   "Run the project's functional tests with shell. Use playwright_test for browser interactions, "
+                   "or win_ui for a native window and win_screenshot with attach=true. Inspect the attached pixels "
+                   "against each visual criterion. On failure, fix the cause and repeat the same checks with fresh "
+                   'captures. Finish with a relay JSON block containing "final_answer" that gives the evidence '
+                   "for each criterion or identifies the specific blocker. "
+                   "Stop the test apps you started.\n" + format_tool_catalog([s for s in tools if s.name in testing_specs]))
     overview = folder_overview(ctx.cwd)
     session_rule = (
         f'- Keep `"session": "{ctx.session_tag}"` in every block: it tells this PC\'s terminal that the calls are for it.\n'
@@ -545,10 +556,10 @@ To use it, reply with a JSON block like this one, then stop. The results come ba
 - Change files with fs_edit or fs_write rather than commands, so the user can review the change. Write paths with /.
 - Don't delete or overwrite anything the user didn't ask you to.
 - Say only what the results show about the PC. If an image you asked for is not attached, say so.
-- When no tool is needed, just answer.
+- {"Use final_answer to finish an application testing task." if ctx.test_loop else "When no tool is needed, just answer."}
 
 Tools:
-{tool_lines}
+{tool_lines}{testing}
 
 {task_section}"""
 
@@ -586,12 +597,11 @@ def format_tool_results(
 
     if all_artifacts:
         artifact_lines = "\n".join(f"- `{Path(p).as_posix()}`" for p in all_artifacts)
-        sections.append(
-            "### Saved Artifacts\n"
-            f"{artifact_lines}\n"
-            "(Use image_view to see a saved screenshot. Each image_view preview should be attached to this message as an "
-            "image. If one is not attached, say so and ask the user to paste it. Never describe an image you cannot see.)"
-        )
+        previews = [Path(p).name for item in outcomes for p in item.previews]
+        evidence = ("Previews for this message, in order: " + ", ".join(previews) + ". "
+                    "If an image is missing, report that before evaluating it." if previews
+                    else "Use image_view to see a saved screenshot.")
+        sections.append(f"### Saved Artifacts\n{artifact_lines}\n{evidence}")
 
     joined = "\n\n".join(sections)
     return _truncate(joined, MAX_TOTAL_RESULT_CHARS)

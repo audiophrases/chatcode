@@ -33,7 +33,7 @@ chatcode reads tool calls the way chatbots tend to write them:
 
 On sites other than Gemini:
 
-- **Images:** chatcode cannot attach image previews. For those, follow the clipboard instructions and copy that turn's reply back to the terminal.
+- **Images:** bridge 0.10 can attach screenshots to ChatGPT. It checks the previews before sending and checks the images in the posted turn. Other web chats use the clipboard for images.
 - **Replies:** a reply counts as finished once its text has not changed for three seconds and the site no longer shows a stop button. While chatcode waits, the chat view says what it sees on the page: no answer yet, the answer's length so far and how it starts, or a stop button still showing. If the answer is there but chatcode keeps waiting, choose **Use the answer so far**. If the chat page has stopped reporting (it may have reloaded), that button uses the answer the page last reported, or tells you to copy it from the chat window.
 - **Retry retrieving answer:** if an interruption prevents chatcode from reading a completed answer, use this button above the message box or in **Fix or restart…**. It appears when sending a message failed, or once the chat page has reported nothing for 10 seconds, not during a normal wait. It reads the answer already present in the linked conversation without submitting another prompt. It checks that the latest user message matches the outstanding relay message, refuses while the site is still answering, and ignores late replies from the original watch. Reload the updated Chrome extension and restart chatcode to enable this feature. Recovery is limited to the outstanding message in the current relay session; if the message was never submitted, use **Send again** instead.
 - **Refused messages:** the terminal and the chat view say why, and the message is copied to the clipboard, when the site:
@@ -51,6 +51,38 @@ On sites other than Gemini:
 To try a chatbot that isn't in the menu, sign in to it in Chrome, choose **Other website…**, and give the address of its new-chat page. chatcode sends it the startup prompt; whether the model then follows the tool-call format is up to the model.
 
 `chatcode --no-autopilot` starts with the clipboard relay even when a chat is picked. **G** in the terminal, or the chat view's **Fix or restart…** menu, turns the autopilot on or off at any time.
+
+## Autonomous application testing
+
+Start chatcode in the application folder. Give it a user flow and observable acceptance criteria.
+
+```powershell
+chatcode --test-loop --task "Fix the checkout. Verify two shoppers keep separate carts, run the functional tests, and inspect the order confirmation screenshot for overlapping text."
+```
+
+Choose **ChatGPT** or **Gemini** in the globe menu and sign in to that site in Chrome. After updating ChatCode, reload the unpacked extension in `chrome://extensions`. The chat receives the test output and screenshot previews in the same turn. It can use the existing file-edit tools to fix a failure, replay the scenario, and compare the new evidence with the criteria.
+
+| Tool | What the chat can verify |
+| --- | --- |
+| `test_app_start`, `test_app_status`, `test_app_stop` | Start a named PowerShell command, read recent output, and stop the app and its child processes. Each terminal owns its apps. Changing folders or exiting closes them. |
+| `playwright_test` | Run an ordered scenario in headless Google Chrome. Steps can navigate, click, fill fields, press keys, assert visibility, text, values or CSS, and take screenshots. Each named user keeps separate cookies and storage for the duration of the call. |
+| `shell` | Run the project's existing test suite and read its output and exit status. |
+| `win_windows_list`, `win_ui` | Find a native window by handle, list its accessible controls, invoke a button or set a field by automation ID or exact name. The app must expose the corresponding Windows UI Automation pattern. |
+| `win_screenshot`, `image_view` | Save the desktop or a visible window as a PNG. Set `attach` to `true` to send a preview with the result, or request a saved image later with `image_view`. |
+
+A browser scenario call can look like this.
+
+```json
+{"tool":"playwright_test","args":{"url":"http://localhost:3000","steps":[
+  {"user":"shopper","action":"click","selector":"#add-to-cart"},
+  {"user":"shopper","action":"expect_text","selector":"#cart-count","text":"1"},
+  {"user":"guest","action":"expect_text","selector":"#cart-count","text":"0"}
+]}}
+```
+
+The browser test captures its final screen or the screen at a failed step. Add a `screenshot` step to inspect an intermediate state. All captures are saved locally. Up to three recent JPEGs travel with a scenario result, within the 5 MiB automatic message limit. Chrome runs with fresh test contexts. Use dedicated test accounts when the app needs sign-in.
+
+During a testing task, a progress-only reply prompts the chat for its next checks. A `final_answer` ends the loop with evidence or a blocker. The relay keeps its selected approval mode and pauses at `--max-auto-turns` (30 by default). A missing screenshot, failed sign-in, or unavailable app is something the chat should report as unverified. If an upload fails, check the last turn and the draft before using **Send again** or the terminal's **I** clipboard fallback.
 
 ## Several terminals
 

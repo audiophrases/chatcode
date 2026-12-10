@@ -9,9 +9,12 @@ from .desktop import DESKTOP_TOOLS
 from .documents import DOCUMENT_TOOLS
 from .filesystem import FILESYSTEM_TOOLS
 from .git_tools import GIT_TOOLS
+from .playwright_test import PLAYWRIGHT_TEST
 from .shell import SHELL_TOOLS
 from .system import SYSTEM_TOOLS
+from .test_app import APP_TOOLS
 from .web import WEB_TOOLS
+from .windows_ui import WINDOWS_UI
 
 
 def get_all_tools() -> list[ToolSpec]:
@@ -24,6 +27,9 @@ def get_all_tools() -> list[ToolSpec]:
         *SHELL_TOOLS,
         *SYSTEM_TOOLS,
         *DESKTOP_TOOLS,
+        *APP_TOOLS,
+        PLAYWRIGHT_TEST,
+        WINDOWS_UI,
         *WEB_TOOLS,
         *BROWSER_TOOLS,
     ]

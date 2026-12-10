@@ -10,10 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from PIL import Image
+from playwright.sync_api import sync_playwright
 
 from win_gemini_cli.autopilot import ChatAutopilot
 from win_gemini_cli.bridge import BRIDGE_PORT_COUNT, BridgeError, BrowserBridge
-from win_gemini_cli.chat_targets import custom_target
+from win_gemini_cli.chat_targets import BUILT_IN, custom_target
 
 SELECTORS = {"reply": ".answer", "send": "#post", "user": ".my-message"}
 
@@ -176,14 +178,19 @@ def _chromium() -> str:
     return str(chromium)
 
 
-@contextmanager
-def _browser_with_extension(tmp_path: Path, first_port: int):
-    """A disposable Chromium profile whose extension looks for terminals from ``first_port``, and a chat page."""
-    chromium = _chromium()
+def _extension(tmp_path, first_port):
     extension = tmp_path / "extension"
     shutil.copytree(Path(__file__).resolve().parents[1] / "chrome-extension", extension)
     shared = extension / "src/shared.js"
     shared.write_text(shared.read_text(encoding="utf-8").replace("DEFAULT_PORT = 17337", f"DEFAULT_PORT = {first_port}"), encoding="utf-8")
+    return extension
+
+
+@contextmanager
+def _browser_with_extension(tmp_path: Path, first_port: int):
+    """A disposable Chromium profile whose extension looks for terminals from ``first_port``, and a chat page."""
+    chromium = _chromium()
+    extension = _extension(tmp_path, first_port)
     with ThreadingHTTPServer(("127.0.0.1", 0), ChatPage) as page:
         threading.Thread(target=page.serve_forever, daemon=True).start()
         browser = subprocess.Popen(
@@ -208,6 +215,67 @@ def _wait_until(condition, seconds: float) -> None:
 
 def _chat_replies(bridge: BrowserBridge) -> list[dict]:
     return [{**event.data, "provider": "web"} for event in bridge.poll_events() if event.kind == "chat_reply"]
+
+
+def test_chatgpt_adapter_uploads_and_reads_back_two_images(tmp_path):
+    """Real bridge and extension, with the ChatGPT origin served entirely by a local test fixture."""
+    chromium = _chromium()
+    page_html = """<main></main><form><textarea id="prompt-textarea"></textarea>
+      <button data-testid="send-button">Send</button></form><script>
+      const form = document.querySelector('form'), editor = document.querySelector('textarea');
+      editor.onpaste = event => {
+        event.preventDefault();
+        for (const file of event.clipboardData.files) {
+          const image = new Image(); image.alt = file.name; image.src = URL.createObjectURL(file);
+          form.append(image);
+        }
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        const user = document.createElement('article');
+        user.dataset.messageAuthorRole = 'user'; user.textContent = editor.value; editor.value = '';
+        const widths = [];
+        for (const image of Array.from(form.querySelectorAll('img'))) {
+          widths.push(image.naturalWidth);
+          if (user.textContent === 'Drop these images') image.remove();
+          else user.append(image);
+        }
+        const answer = document.createElement('article'); answer.dataset.messageAuthorRole = 'assistant';
+        answer.textContent = 'Image widths ' + widths.join(', ');
+        document.querySelector('main').append(user, answer);
+      };</script>"""
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(str(tmp_path / "profile"), executable_path=chromium,
+                headless=True, ignore_default_args=["--disable-extensions"],
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            ctx.route("https://chatgpt.com/**", lambda route: route.fulfill(content_type="text/html", body=page_html))
+            ap = ChatAutopilot(bridge, target=BUILT_IN["chatgpt"])
+            _wait_until(lambda: ap.active, 15)
+            assert ap.active
+            files = (tmp_path / "one.jpg", tmp_path / "two.jpg")
+            for path, width in zip(files, (21, 47)):
+                Image.new("RGB", (width, 12), "blue").save(path)
+            page = ctx.pages[0]
+            page.goto("https://chatgpt.com/")
+            assert page.locator("#prompt-textarea").is_visible()
+            tab, = [t for t in bridge.request("tabs.list", {})["tabs"] if t["url"] == page.url]
+            ap.link(tab, page.url)
+            assert ap.send("Inspect both screenshots", images=files).submitted
+            replies = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+            (reply,) = replies
+            assert ap.accepts_reply(reply) and reply["text"] == "Image widths 21, 47"
+            ap.note_reply(reply)
+            with pytest.raises(BridgeError, match="could not confirm all images in that turn"):
+                ap.send("Drop these images", images=files)
+            assert page.locator('[data-message-author-role=user]').count() == 2  # no second submission
+            ctx.close()
+    finally:
+        bridge.stop()
 
 
 def test_extension_routes_two_turns_after_chat_url_changes(tmp_path):

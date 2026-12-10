@@ -42,6 +42,7 @@ from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolCal
 from .protocol import (
     BOOTSTRAP_HEADER,
     PROTOCOL_VERSION,
+    RECONNECT_HEADER,
     USER_TASK_HEADER,
     build_bootstrap_prompt,
     format_parse_error,
@@ -55,6 +56,7 @@ from .sessions import COLOR_HEX, SessionInfo, SessionRegistry, session_color, se
 from .tools import get_all_tools
 from .tools.browser import format_picked_element_message
 from .tools.documents import pasted_image
+from .tools.test_app import close_test_apps
 from .web_ui import WorkspaceServer, folder_root, run_workspace
 
 if sys.platform == "win32":
@@ -412,6 +414,8 @@ class RelaySession:
     parse_errors_in_row: int = 0
     # A message left on the clipboard when the autopilot paused itself; [g] sends it once resumed.
     held_outbound: tuple[str, str, tuple[Path, ...]] | None = None
+    last_images: tuple[Path, ...] = ()
+    testing_task: bool = False
     told_autopilot_off: bool = False
     workspace_ui: WorkspaceServer | None = None
     ui_port: int = 0
@@ -457,6 +461,14 @@ class RelaySession:
             self.workspace_ui.server_close()
             self.workspace_ui = None
 
+    def changed_conversation(self) -> None:
+        """Stop automatic follow-ups for the old chat and keep its images out of a resend."""
+        self.testing_task = False
+        self.held_outbound = None
+        if self.last_images:
+            self.last_images = ()
+            self.relay_state.last_outbound_text = None
+
 
 def _open_web_ui(session: RelaySession, *, open_browser: bool = True) -> None:
     """Serve the web UI for the current folder, reusing the running server when the folder has not changed.
@@ -499,6 +511,12 @@ def _deliver(
     Returns "browser", "clipboard" or "failed".
     """
     ap = session.autopilot
+    session.last_images = images
+    if session.runner.ctx.test_loop:
+        if text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER)):
+            session.testing_task = "\n## Task\n" in text
+        elif text.startswith(USER_TASK_HEADER):
+            session.testing_task = True
     check_draft = False
     browser_error = ""
     if ap.active and automatic and ap.auto_turns >= ap.max_auto_turns:
@@ -757,6 +775,12 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
         if source == "browser":
             _print_chat_answer(text)
             chat_log.add("assistant", text.strip())
+            if session.testing_task and session.autopilot.active:
+                followup = _format_followup_task(
+                    "Continue the testing task with the next tool calls. If finished or blocked, return final_answer "
+                    "in a relay JSON block with evidence for each criterion and any remaining blocker.", runner.ctx)
+                _deliver(session, followup, "the testing follow-up", automatic=True)
+                return
             console.print(r"[dim]Reply complete (no tool call). Press \[t] to give it a follow-up task.[/dim]")
         elif source == "manual":
             console.print("[yellow]Clipboard text does not contain a relay tool_calls JSON block.[/yellow]")
@@ -787,6 +811,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
         correction = format_parse_error(err, runner.ctx.session_tag)
         session.parse_errors_in_row += 1
         if source == "browser" and session.parse_errors_in_row > MAX_AUTO_PARSE_RETRIES:
+            session.last_images = ()
             relay_state.publish_outbound(correction)
             console.print(
                 f"[yellow]The chat sent malformed JSON {session.parse_errors_in_row} times in a row, so the correction "
@@ -800,6 +825,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
     if source == "clipboard" and session.autopilot.provider == "web" and session.autopilot.recover_text:
         session.autopilot.note_reply({})  # A valid copied reply has already reached the relay.
     if parsed.kind == "final_answer":
+        session.testing_task = False
         _print_chat_answer(parsed.final_answer or "", title="Final answer")
         chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True)
         return
@@ -854,15 +880,11 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
             console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", "red"), _why_failed(out.output)))
 
     result_block = format_tool_results(outcomes, runner.ctx)
-    images = tuple(
-        Path(path)
-        for out in outcomes if out.call.tool == "image_view" and out.status == "ok"
-        for path in out.artifacts
-    )
+    images = tuple(Path(path) for out in outcomes for path in out.previews)
     via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images)
     chat_log.update(tool_entry, delivery=via)
 
-    if any(out.call.tool == "win_screenshot" and out.artifacts for out in outcomes):
+    if any(out.call.tool == "win_screenshot" and out.artifacts and not out.previews for out in outcomes):
         console.print(r"[cyan]Screenshot saved. Press \[i] to copy it, or the chat can request image_view.[/cyan]")
 
 
@@ -1093,6 +1115,8 @@ def _adopt_chat(
         chat_log.add("notice", f"chatcode cannot type into {url or 'that tab'}: pick that site as another website "
                                "in the chat picker first.", alert=True)
         return False
+    if target != ap.target or tab.get("id") != ap.tab_id or chat_path != ap.chat_path:
+        session.changed_conversation()
     if target != ap.target:
         ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
         if ctx.bridge is not None:
@@ -1181,6 +1205,7 @@ def _switched_browser(session: RelaySession, info: dict[str, Any] | None) -> boo
         return False
     ap = session.autopilot
     had = f"Its {ap.name} chat stays in the other profile. " if ap.linked else ""
+    session.changed_conversation()
     ap.unlink()
     session.relink = False
     folder = Path(session.runner.ctx.cwd).name
@@ -1348,6 +1373,7 @@ def _on_link_event(session: RelaySession, kind: str, data: dict[str, Any]) -> No
     if tab.get("id") is None or tab.get("id") != ap.tab_id:
         return
     name = ap.name
+    session.changed_conversation()
     ap.unlink()
     by = data.get("by") if isinstance(data.get("by"), dict) else {}
     where = f" in {by['folder']}" if by.get("folder") else ""
@@ -1365,6 +1391,7 @@ def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool
     ap, ctx = session.autopilot, session.runner.ctx
     if target == ap.target:
         return
+    session.changed_conversation()
     ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
     if ctx.bridge is not None:
         ctx.bridge.set_chat_provider(target.provider)
@@ -1526,7 +1553,8 @@ def _web_action(session: RelaySession, action: str) -> None:
     elif action == "resend":
         # A startup prompt starts a new chat again; anything else goes to the chat it was meant for.
         typing = ap.active
-        via = _deliver(session, last, "the last message again", new_chat=last.lstrip().startswith(BOOTSTRAP_HEADER))
+        via = _deliver(session, last, "the last message again", new_chat=last.lstrip().startswith(BOOTSTRAP_HEADER),
+                       images=session.last_images)
         if via == "browser":
             chat_log.add("notice", f"Sent the last message to {ap.name} again.")
         elif typing:
@@ -1896,6 +1924,8 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         if new_dir:
             p = Path(new_dir).expanduser().resolve()
             if p.is_dir():
+                if p != runner.ctx.cwd:
+                    close_test_apps(runner.ctx)
                 runner.ctx.cwd = p
                 console.print(f"[green]✓ Changed active cwd to: {p.as_posix()}[/green]")
                 # The session tag stays: the chat already uses it. Only the folder shown to others changes.
@@ -1993,6 +2023,7 @@ def run_interactive_relay(args: argparse.Namespace) -> int:
         cwd=start_cwd,
         captures_dir=data_dir / "captures",
         session_dir=data_dir / "logs",
+        test_loop=args.test_loop,
     )
     mode = ApprovalMode(args.mode)
     tools = get_all_tools()
@@ -2021,7 +2052,10 @@ def run_interactive_relay(args: argparse.Namespace) -> int:
             if ctx.bridge is not None:
                 ctx.bridge.stop()
     finally:
-        registry.close()
+        try:
+            close_test_apps(ctx)
+        finally:
+            registry.close()
 
 
 def _start_bridge(args: argparse.Namespace, ctx: ExecutionContext) -> BrowserBridge | None:
@@ -2290,6 +2324,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
              "warning), tiered (ask before changes), ask-all, or auto-safe.",
     )
     parser.add_argument("--manual", action="store_true", help="Disable clipboard auto-watch and prompt manually.")
+    parser.add_argument("--test-loop", action="store_true",
+                        help="Guide the relay through implementation, functional tests, visual review and retesting.")
     parser.add_argument(
         "--no-clipboard-init",
         action="store_true",

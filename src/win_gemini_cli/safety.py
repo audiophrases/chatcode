@@ -7,7 +7,7 @@ import shlex
 from dataclasses import dataclass
 
 from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolSpec
-from .tools.common import resolve_windows_path
+from .tools.common import get_bool, resolve_windows_path
 from .tools.filesystem import build_write_edit_preview
 from .tools.git_tools import build_git_preview, get_current_branch
 
@@ -165,6 +165,16 @@ class SafetyAssessment:
     preview: str | None = None
 
 
+def trust_key(call: ToolCall) -> str:
+    if call.tool == "win_screenshot":
+        try:
+            if get_bool(call.args, "attach"):
+                return "win_screenshot:attach"
+        except ValueError:
+            pass  # the screenshot handler rejects malformed arguments before capturing
+    return call.tool
+
+
 def assess_tool_call(
     call: ToolCall,
     spec: ToolSpec | None,
@@ -190,7 +200,7 @@ def assess_tool_call(
             if pat.search(cmd_text):
                 high_danger = True
                 reasons.append(desc)
-        if call.tool in {"win_powershell", "win_cmd"} and re.search(r"\bgit\b.*\bpush\b", cmd_text, re.IGNORECASE):
+        if call.tool in {"win_powershell", "win_cmd", "test_app_start"} and re.search(r"\bgit\b.*\bpush\b", cmd_text, re.IGNORECASE):
             named = re.search(r"\b(main|master)\b", cmd_text, re.IGNORECASE)
             branch = (named.group(1) if named else get_current_branch(ctx.cwd) or "").lower()
             if branch in {"main", "master"}:
@@ -246,14 +256,14 @@ def assess_tool_call(
     elif mode == ApprovalMode.TIERED:
         if looks_only:
             requires_prompt = False
-        elif call.tool in session_trusted_tools:
+        elif trust_key(call) in session_trusted_tools:
             requires_prompt = False
         else:
             requires_prompt = True
     else:  # AUTO_SAFE
-        if looks_only or call.tool == "win_screenshot":
+        if looks_only or trust_key(call) == "win_screenshot":
             requires_prompt = False
-        elif call.tool in session_trusted_tools:
+        elif trust_key(call) in session_trusted_tools:
             requires_prompt = False
         else:
             requires_prompt = True

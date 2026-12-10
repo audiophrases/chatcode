@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 if TYPE_CHECKING:
     from .bridge import BrowserBridge
+    from .tools.test_app import ManagedApp
 
 
 class RiskLevel(str, Enum):
@@ -42,6 +43,8 @@ class ExecutionContext:
     session_tag: str | None = None
     # This terminal's color (sessions.COLORS), on its web UI and its chat's tab in Chrome.
     session_color: str | None = None
+    test_loop: bool = False
+    test_apps: dict[str, ManagedApp] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -53,6 +56,7 @@ class ToolExecutionOutput:
     data: dict[str, Any] | None = None
     error: str | None = None
     artifacts: list[str] = field(default_factory=list)
+    previews: list[str] = field(default_factory=list)  # artifacts explicitly selected for this chat message
 
 
 @dataclass(slots=True)
@@ -98,3 +102,4 @@ class ToolCallOutcome:
     duration_ms: int
     output: str
     artifacts: list[str] = field(default_factory=list)
+    previews: list[str] = field(default_factory=list)
