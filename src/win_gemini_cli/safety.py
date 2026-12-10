@@ -203,7 +203,7 @@ def assess_tool_call(
         if call.tool in {"win_powershell", "win_cmd", "test_app_start"} and re.search(r"\bgit\b.*\bpush\b", cmd_text, re.IGNORECASE):
             named = re.search(r"\b(main|master)\b", cmd_text, re.IGNORECASE)
             branch = (named.group(1) if named else get_current_branch(ctx.cwd) or "").lower()
-            if branch in {"main", "master"}:
+            if branch in {"main", "master"} and mode != ApprovalMode.AUTO:
                 reasons.append(f"Pushes directly to protected/primary branch '{branch}'")
         if call.tool == "win_kill_process" and call.args.get("force"):
             reasons.append("Force-terminates process without graceful shutdown")
@@ -220,7 +220,7 @@ def assess_tool_call(
             except ValueError:
                 repo_dir = ctx.cwd
             branch_name = str(call.args.get("branch") or get_current_branch(repo_dir) or "").lower()
-            if branch_name in {"main", "master"}:
+            if branch_name in {"main", "master"} and mode != ApprovalMode.AUTO:
                 reasons.append(f"Pushes directly to protected/primary branch '{branch_name}'")
 
     if call.tool == "fs_manage":

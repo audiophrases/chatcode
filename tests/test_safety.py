@@ -125,13 +125,16 @@ def test_read_only_powershell_commands_run_without_asking_where_read_only_tools_
 def test_pushes_typed_as_commands_are_warned_about_like_git_push(tmp_path: Path):
     ctx, tools = _ctx(tmp_path), get_tool_map()
 
-    def assess(command: str):
+    def assess(command: str, mode: ApprovalMode = ApprovalMode.TIERED):
         call = ToolCall(id="1", tool="win_powershell", args={"command": command})
-        return assess_tool_call(call, tools["win_powershell"], ApprovalMode.AUTO, set(), ctx)
+        return assess_tool_call(call, tools["win_powershell"], mode, set(), ctx)
 
-    forced = assess("git push --force origin feature")
+    forced = assess("git push --force origin feature", ApprovalMode.AUTO)
     assert forced.high_danger and forced.requires_prompt
-    to_main = assess("git push origin main")
-    assert not to_main.high_danger and to_main.requires_prompt
-    assert to_main.reasons == ["Pushes directly to protected/primary branch 'main'"]
-    assert not assess("git push origin feature").requires_prompt
+    to_main_tiered = assess("git push origin main", ApprovalMode.TIERED)
+    assert not to_main_tiered.high_danger and to_main_tiered.requires_prompt
+    assert to_main_tiered.reasons == ["Pushes directly to protected/primary branch 'main'"]
+    to_main_auto = assess("git push origin main", ApprovalMode.AUTO)
+    assert not to_main_auto.high_danger and not to_main_auto.requires_prompt
+    assert not to_main_auto.reasons
+    assert not assess("git push origin feature", ApprovalMode.AUTO).requires_prompt
