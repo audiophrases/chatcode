@@ -419,7 +419,7 @@ def test_a_chat_site_that_takes_the_message_back_is_reported(tmp_path):
 # ("redraw": "never" keeps it gone). The test sets whether the tab is on screen ("hidden"), and counts the messages
 # sent and the scrolls made by script.
 LOST_TURN_PAGE = """<!doctype html><meta charset="utf-8">
-    <style>#thread { height: 120px; overflow-y: auto } .turn { min-height: 80px }</style>
+    <style>#thread { height: 120px; overflow-y: auto } .turn { min-height: 80px; white-space: pre-wrap }</style>
     <main><div id="thread"></div>
     <form id="composer"><textarea id="prompt-textarea"></textarea><button type="submit" data-testid="send-button">Send</button></form></main>
     <script>
