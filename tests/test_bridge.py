@@ -87,9 +87,11 @@ def test_request_response_round_trip(bridge: BrowserBridge):
 
         thread, box = _request_in_thread(bridge, "dom.inspect", {"selector": "#nope"})
         req = json.loads(ws.recv(timeout=3))
-        ws.send(json.dumps({"type": "response", "id": req["id"], "ok": False, "error": "No element matches #nope"}))
+        ws.send(json.dumps({"type": "response", "id": req["id"], "ok": False, "error": "No element matches #nope",
+                            "stage": "acceptance"}))
         thread.join(3)
         assert "No element matches #nope" in str(box["error"])
+        assert box["error"].data == {"stage": "acceptance"}
 
 
 def test_ping_and_element_picked_event(bridge: BrowserBridge):

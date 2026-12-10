@@ -493,7 +493,7 @@ class BrowserBridge:
             pending.result = msg.get("result")
         else:
             pending.error = str(msg.get("error") or "The Chrome extension reported an unknown error.")
-            pending.data = {key: msg[key] for key in ("tab", "chat_path") if key in msg}
+            pending.data = {key: msg[key] for key in ("tab", "chat_path", "stage") if key in msg}
         pending.done.set()
 
     def _fail_all_pending(self, reason: str) -> None:

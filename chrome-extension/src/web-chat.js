@@ -35,7 +35,11 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     }
     return '';
   };
-  const fail = message => { throw new Error(message + obstacle()); };
+  const fail = (message, stage) => {
+    const error = new Error(message + obstacle());
+    if (stage) error.stage = stage;
+    throw error;
+  };
   try {
     const start = location.href;
     if (start !== url) throw new Error(`The ${site} tab changed address before the message was typed.`);
@@ -95,7 +99,7 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     // A complete tool batch may have been recovered before the stop indicator disappeared.
     // Wait for the composer to become available instead of immediately rejecting its next message.
     if (submit && busy() && !await waitFor(() => !busy() || location.href !== start, 25000)) {
-      fail(`${site} is still answering [stage=before-typing]. No new message was sent.`);
+      fail(`${site} is still answering. No new message was sent.`, 'before-typing');
     }
     // A chat just opened in a minimized window can take a while to draw its page.
     const editor = await waitFor(getEditor, 20_000);
@@ -289,7 +293,10 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
       return null;
     }, 30000);
     if (!accepted) {
-      fail(`${site} did not confirm submission after 30 seconds [stage=acceptance, method=${send === 'enter' ? 'enter' : 'button'}, draftCleared=${draftCleared()}, busy=${busy()}, newUserTurns=${userTurns().length}, newReplies=${Boolean(newReplies())}]. Check the chat before sending it again.`);
+      fail(send === 'enter'
+        ? `${site} did not show the message as sent: no send button was found, and Enter did not send it. Set the send button selector, or check the chat.`
+        : `${site} did not show the message as sent. Check the chat before sending it again.`,
+        'acceptance');
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
@@ -418,6 +425,6 @@ export async function deliverToChat({ url, text, selectors, submit, new_chat: ne
     // The leftover message that was replaced, for the terminal to mention.
     return { submitted: true, chat_path: location.href, ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
   } catch (error) {
-    return { error: error.message || String(error) };
+    return { error: error.message || String(error), ...(error?.stage ? { stage: error.stage } : {}) };
   }
 }

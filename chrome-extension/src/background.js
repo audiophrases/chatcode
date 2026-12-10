@@ -473,6 +473,7 @@ async function handleRequest(link, { id, method, params }) {
     reply = { type: 'response', id, ok: false, error: errorMessage(err) };
     // A message that could not be typed: the tab it was meant for, which is the terminal's chat all the same.
     if (err?.tab) Object.assign(reply, { tab: err.tab, chat_path: err.chat_path ?? null });
+    if (err?.stage) reply.stage = err.stage;
   }
   send(link, reply);
 }
@@ -690,7 +691,11 @@ async function webChatSend(params, link) {
       args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site,
         new_chat: Boolean(params.new_chat), delivery_id: delivery.id }],
     }), 90_000, stuck);
-    if (!injection?.result || injection.result.error) throw new Error(injection?.result?.error || `${site} returned no result. Try again.`);
+    if (!injection?.result || injection.result.error) {
+      const error = new Error(injection?.result?.error || `${site} returned no result. Try again.`);
+      if (injection?.result?.stage) error.stage = injection.result.stage;
+      throw error;
+    }
     delivery.documentId = injection.documentId;
     const current = await chrome.tabs.get(tab.id);
     setLinkChat(link, { tabId: tab.id, path: injection.result.chat_path, title: current.title || site, web: true });

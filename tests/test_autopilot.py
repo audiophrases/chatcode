@@ -529,11 +529,20 @@ def test_retrieve_is_offered_only_when_the_send_failed_or_the_page_went_quiet(tm
     assert during == [("chat.send", True, False)] and not offered()
     cli._handle_chat_reply(session, {**report, "delivery_id": ap.pending_delivery, "text": "Then this.", "code_blocks": []})
 
-    # Sending failed, so nothing watches for an answer: offered at once.
-    bridge.fail = "The page did not confirm the message (stage=acceptance)."
+    # Sending failed at acceptance, so nothing watches for an answer: offered at once and auto-recovery is scheduled.
+    bridge.fail = "ChatGPT did not show the message as sent. Check the chat before sending it again."
+    bridge.fail_data = {"stage": "acceptance"}
     session.chat_log.submit("and after that?")
     cli._deliver_web_messages(session)
-    assert ap.pending_delivery is None and not ap.sending and offered()
+    assert ap.pending_delivery is None and not ap.sending and offered() and ap.recover_after is not None
+
+    # A failure before typing does not schedule auto-recovery even if the text happens to mention acceptance.
+    ap.recover_after = None
+    bridge.fail = "ChatGPT is still answering. No new message was sent."
+    bridge.fail_data = {"stage": "before-typing"}
+    session.chat_log.submit("one more?")
+    cli._deliver_web_messages(session)
+    assert ap.recover_after is None
 
 
 def test_auto_recovery_retries_without_resending(tmp_path, clipboard_spy):

@@ -249,7 +249,7 @@ class ChatAutopilot:
             if isinstance(tab.get("id"), int):
                 self.tab_id, self.tab_title = tab["id"], str(tab.get("title") or "")
                 self.chat_path = str(exc.data.get("chat_path") or "") or None
-            if self.provider == "web" and submit and distinct_prompt and "stage=acceptance" in str(exc) and self.can_retrieve:
+            if self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") == "acceptance" and self.can_retrieve:
                 self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
             raise
         finally:

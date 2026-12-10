@@ -138,7 +138,9 @@ globalThis.chrome = {
         const [params] = args;
         calls.push(['deliver', target.tabId, params]);
         const tab = tabs.get(target.tabId);
-        if (deliverError) return [{ documentId: `doc${tab.id}`, result: { error: deliverError } }];
+        if (deliverError) {
+          return [{ documentId: `doc${tab.id}`, result: typeof deliverError === 'string' ? { error: deliverError } : deliverError }];
+        }
         if (params.new_chat && params.submit) tab.url = `${CHATGPT}/c/assigned${tab.id}`;
         if (params.submit) watching.set(tab.id, params.delivery_id);
         return [{ documentId: `doc${tab.id}`, result: { submitted: params.submit, chat_path: tab.url } }];
@@ -524,13 +526,13 @@ check(answer.chat?.owner_port === 17337, `the popup shows whose chat it is: ${JS
 
 // A message the page cannot take: its tab stays the terminal's chat, in its color, and the terminal hears which it is,
 // so sending again uses that window rather than opening another.
-deliverError = "ChatGPT's message box already holds text that chatcode did not type (\"my notes\").";
+deliverError = { error: "ChatGPT's message box already holds text that chatcode did not type (\"my notes\").", stage: 'acceptance' };
 reply = await webSend({ new_chat: true });
 deliverError = null;
 await settle();
 const failedTab = reply.tab?.id;
-check(!reply.ok && /my notes/.test(reply.error) && tabs.has(failedTab) && reply.chat_path === `${CHATGPT}/`,
-  `a message the page refused names its tab: ${JSON.stringify(reply)}`);
+check(!reply.ok && /my notes/.test(reply.error) && reply.stage === 'acceptance' && tabs.has(failedTab) && reply.chat_path === `${CHATGPT}/`,
+  `a message the page refused names its tab and stage: ${JSON.stringify(reply)}`);
 check(groupOf(failedTab)?.color === 'green', 'the tab of a refused message has the terminal\'s color');
 mark = calls.length;
 reply = await webSend({ new_chat: true, reuse_tab_id: failedTab });
