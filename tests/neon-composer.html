@@ -40,9 +40,19 @@
       if (mode === 'reject-image') return;
       for (const file of event.clipboardData.files) {
         files.push(file);
-        const img = document.createElement('img');
-        img.src = URL.createObjectURL(file);
-        form.append(img);
+        if ((file.type || '').startsWith('text/')) {
+          const preview = document.createElement('div');
+          preview.setAttribute('data-test-id', 'file-preview');
+          const chip = document.createElement('span');
+          chip.className = 'file-chip';
+          chip.textContent = file.name;
+          preview.append(chip);
+          form.append(preview);
+        } else {
+          const img = document.createElement('img');
+          img.src = URL.createObjectURL(file);
+          form.append(img);
+        }
       }
     } else {
       const text = event.clipboardData.getData('text/plain');
@@ -63,7 +73,7 @@
     query.innerText = editor.innerText;
     history.append(query);
     editor.innerText = '';
-    form.querySelectorAll('img').forEach((img) => img.remove());
+    form.querySelectorAll('img, [data-test-id="file-preview"], .file-chip').forEach((el) => el.remove());
   }
   button.onclick = () => {
     clicks++;
@@ -92,33 +102,37 @@
   const visual = await send({ text: 'Read this image', images });
   assert(visual.ok && visual.result.image_count === 1 && files[0]?.type === 'image/jpeg' &&
     files[0].name === 'lesson.jpg' && submissions === 2 && enters === 1, 'image and text in one turn');
+  const textDoc = [{ name: 'notes.txt', data: btoa('hello log'), mime: 'text/plain' }];
+  const attached = await send({ text: 'Read these notes', images: textDoc });
+  assert(attached.ok && attached.result.image_count === 1 && files[1]?.type === 'text/plain' &&
+    files[1].name === 'notes.txt' && submissions === 3 && enters === 1, 'text/plain attachment and text in one turn');
   mode = 'reject-image';
   const rejected = await send({ text: 'missing preview', images, timeout_ms: 1000 });
-  assert(!rejected.ok && clicks === 2 && !editor.innerText, 'ignored paste must not send text');
+  assert(!rejected.ok && clicks === 3 && !editor.innerText, 'ignored paste must not send text');
   mode = 'edit';
   const edited = await send({ text: 'original', timeout_ms: 4200 });
   assert(!edited.ok && editor.innerText === 'My changed draft' && enters === 1, 'changed draft must survive');
   const occupied = await send({ text: 'another result' });
-  assert(!occupied.ok && clicks === 3 && submissions === 2, 'existing draft must survive');
+  assert(!occupied.ok && clicks === 4 && submissions === 3, 'existing draft must survive');
   editor.innerText = '';
   mode = 'delayed';
   const delayed = await send({ text: 'Result long enough to collapse' });
-  assert(delayed.ok && clicks === 4 && submissions === 3 && enters === 1, 'delayed turn must be sent only once');
+  assert(delayed.ok && clicks === 5 && submissions === 4 && enters === 1, 'delayed turn must be sent only once');
   editor.innerText = '';
   mode = 'mangle';
   const mangled = await send({ text: 'Tool result from Windows', timeout_ms: 8000 });
-  assert(!mangled.ok && clicks === 4 && submissions === 3, 'a changed draft must not be sent');
+  assert(!mangled.ok && clicks === 5 && submissions === 4, 'a changed draft must not be sent');
   assert(mangled.error.includes('(24 characters, 24 expected) differs at character 21: ' +
     '"esult from Wind0ws" instead of "esult from Windows"'),
     `the error must say where the draft differs: ${mangled.error}`);
   editor.innerText = '';
   mode = 'lists';
   const typed = await send({ text: 'Saved Artifacts\n- `a.png`' });
-  assert(typed.ok && submissions === 4 && history.lastElementChild.innerText.includes('- `a.png`'),
+  assert(typed.ok && submissions === 5 && history.lastElementChild.innerText.includes('- `a.png`'),
     `Markdown must be typed as written, not pasted: ${JSON.stringify(typed)}`);
   mode = 'ignore-typing';
   const pasted = await send({ text: 'Saved Artifacts\n- `b.png`' });
-  assert(pasted.ok && submissions === 5 && history.lastElementChild.innerText.includes('b.png'),
+  assert(pasted.ok && submissions === 6 && history.lastElementChild.innerText.includes('b.png'),
     `a page that ignores typing gets the text pasted: ${JSON.stringify(pasted)}`);
   // A finished turn that loads above the posted message is history; the answer comes below it.
   const finishedResponse = (text) => {
