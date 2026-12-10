@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .overview import folder_overview
 from .models import (
@@ -124,15 +126,76 @@ _FENCED_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_-]*)\s*\n(.*?)```", re.DOTALL)
 _TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 
 
-def _truncate(text: str, limit: int) -> str:
+_SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def _safe_filename_part(value: str, fallback: str = "tool") -> str:
+    cleaned = _SAFE_FILENAME_RE.sub("_", value).strip("_")
+    return cleaned[:48] or fallback
+
+
+def _write_overflow_text(content: str, session_dir: Path | None, *, prefix: str) -> Path | None:
+    """Persist full un-truncated tool output to a .txt file in session_dir (or temp dir fallback)."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    token = uuid4().hex[:8]
+    filename = f"{prefix}_{stamp}_{token}.txt"
+
+    candidates: list[Path] = []
+    if session_dir is not None:
+        candidates.append(session_dir)
+    candidates.append(Path(tempfile.gettempdir()) / "chatcode_overflow")
+
+    for directory in candidates:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / filename
+            target.write_text(content, encoding="utf-8", errors="replace")
+            return target
+        except OSError:
+            continue
+    return None
+
+
+def _spill_or_truncate(
+    text: str,
+    limit: int,
+    *,
+    full_text: str | None = None,
+    session_dir: Path | None = None,
+    prefix: str = "tool_output",
+    close_fence_if_open: bool = False,
+) -> str:
+    """Keep ``text`` within ``limit`` chars, spilling full output to a .txt file on overflow."""
     if len(text) <= limit:
         return text
-    kept = text[:limit]
-    omitted = len(text) - limit
-    return (
-        f"{kept}\n\n[TRUNCATED: showed {limit} of {len(text)} chars ({omitted} omitted). "
-        "Use line ranges, filters, or narrower paths to inspect the rest.]"
-    )
+
+    raw_full = text if full_text is None else full_text
+    total_chars = len(raw_full)
+    total_lines = len(raw_full.splitlines())
+    overflow_path = _write_overflow_text(raw_full, session_dir, prefix=prefix)
+
+    def _build_notice(shown_chars: int) -> str:
+        omitted = max(0, total_chars - shown_chars)
+        fence = "\n```" if (close_fence_if_open and text[:shown_chars].count("```") % 2 == 1) else ""
+        if overflow_path is not None:
+            return (
+                f"{fence}\n\n[OUTPUT OVERFLOW: showed {shown_chars} of {total_chars} chars "
+                f"({omitted} omitted; {total_lines} lines total). Full output saved to "
+                f"`{overflow_path.as_posix()}`. Use fs_read (with start_line/end_line or offset/limit) "
+                "or fs_search to inspect the rest.]"
+            )
+        return (
+            f"{fence}\n\n[TRUNCATED: showed {shown_chars} of {total_chars} chars ({omitted} omitted). "
+            "Use line ranges, filters, or narrower paths to inspect the rest.]"
+        )
+
+    keep = max(0, limit - len(_build_notice(limit)))
+    notice = _build_notice(keep)
+    while keep > 0 and keep + len(notice) > limit:
+        keep = max(0, limit - len(notice))
+        notice = _build_notice(keep)
+
+    return f"{text[:keep]}{notice}"
 
 
 def _escape_invalid_backslashes(raw: str) -> str:
@@ -560,14 +623,15 @@ Tools
 
 def format_tool_results(
     outcomes: list[ToolCallOutcome],
-    ctx: ExecutionContext,
+    ctx: ExecutionContext | None,
     user_note: str | None = None,
 ) -> str:
     """Format one or more executed tool outcomes into a compact paste-back block for Neon."""
     now_str = datetime.now().strftime("%H:%M:%S")
-    cwd_posix = ctx.cwd.as_posix()
+    cwd_posix = ctx.cwd.as_posix() if ctx is not None else Path.cwd().as_posix()
+    session_dir = ctx.session_dir if ctx is not None else None
 
-    session = f" | session: {ctx.session_tag}" if ctx.session_tag else ""
+    session = f" | session: {ctx.session_tag}" if (ctx is not None and ctx.session_tag) else ""
     sections: list[str] = [
         TOOL_RESULT_HEADER,
         f"cwd: `{cwd_posix}`{session} | time: {now_str} | calls: {len(outcomes)}",
@@ -582,7 +646,16 @@ def format_tool_results(
     all_artifacts: list[str] = []
     for item in outcomes:
         status_label = item.status.upper()
-        body = _truncate(item.output.strip() or "(no output)", per_tool_limit)
+        raw_output = item.output.strip() or "(no output)"
+        full_output = item.output if item.output.strip() else raw_output
+        call_prefix = f"tool_output_{_safe_filename_part(item.call.id, 'call')}_{_safe_filename_part(item.call.tool, 'tool')}"
+        body = _spill_or_truncate(
+            raw_output,
+            per_tool_limit,
+            full_text=full_output,
+            session_dir=session_dir,
+            prefix=call_prefix,
+        )
         sections.append(
             f"### {item.call.id}: `{item.call.tool}` -> {status_label} ({item.duration_ms}ms)\n"
             f"```text\n{body}\n```"
@@ -596,7 +669,13 @@ def format_tool_results(
         sections.append(f"### Saved Artifacts\n{artifact_lines}\n{evidence}")
 
     joined = "\n\n".join(sections)
-    return _truncate(joined, MAX_TOTAL_RESULT_CHARS)
+    return _spill_or_truncate(
+        joined,
+        MAX_TOTAL_RESULT_CHARS,
+        session_dir=session_dir,
+        prefix="tool_results",
+        close_fence_if_open=True,
+    )
 
 
 def format_session_change(ctx: ExecutionContext) -> str:

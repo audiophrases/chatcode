@@ -1,11 +1,15 @@
 """Tests for relay prompt generation, JSON extraction/repair, and tool result formatting."""
 
 import json
+import re
 from pathlib import Path
 
 from win_gemini_cli.models import ExecutionContext, ToolCall, ToolCallOutcome
+
 from win_gemini_cli.protocol import (
     BOOTSTRAP_HEADER,
+    MAX_SINGLE_TOOL_CHARS,
+    MAX_TOTAL_RESULT_CHARS,
     PROMPT_TOOLS,
     PROTOCOL_VERSION,
     RECONNECT_HEADER,
@@ -321,3 +325,101 @@ def test_a_reply_that_quotes_a_chatcode_header_still_runs_its_calls():
     assert parse_relay_message(own).kind == "ignored"
     # ...but an answer read from the chat page is the chat's, whatever it quotes.
     assert _calls(own, from_chat=True)
+
+
+def _extract_overflow_path(formatted: str) -> Path:
+    match = re.search(r"Full output saved to `([^`]+\.txt)`", formatted)
+    assert match is not None, f"Expected overflow file path in:\n{formatted[-500:]}"
+    return Path(match.group(1))
+
+
+def test_oversized_single_tool_output_spills_full_text_to_session_dir(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    lines = [f"line {i:04d}: {'x' * 70}" for i in range(400)]
+    full_output = "\n".join(lines) + "\n"
+    assert len(full_output) > MAX_SINGLE_TOOL_CHARS
+
+    outcome = ToolCallOutcome(
+        call=ToolCall(id="call_7", tool="win_powershell", args={"command": "Get-Content big.log"}),
+        status="ok",
+        duration_ms=42,
+        output=full_output,
+    )
+    formatted = format_tool_results([outcome], ctx)
+
+    assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
+    assert "[OUTPUT OVERFLOW:" in formatted
+    assert "fs_read" in formatted and "fs_search" in formatted
+    assert parse_relay_message(formatted).kind == "ignored"
+
+    spill_path = _extract_overflow_path(formatted)
+    assert spill_path.parent == ctx.session_dir
+    assert spill_path.name.startswith("tool_output_call_7_win_powershell_")
+    assert spill_path.suffix == ".txt"
+    assert spill_path.read_text(encoding="utf-8") == full_output
+
+
+def test_batch_total_overflow_spills_combined_results_and_closes_fence(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    # Each output fits inside the 2,500-char per-tool floor, but 14 of them exceed MAX_TOTAL_RESULT_CHARS (28,000).
+    outcomes = [
+        ToolCallOutcome(
+            call=ToolCall(id=f"c{i}", tool="fs_read", args={}),
+            status="ok",
+            duration_ms=5,
+            output=f"chunk-{i}-" + ("a" * 2300),
+        )
+        for i in range(1, 15)
+    ]
+    formatted = format_tool_results(outcomes, ctx)
+
+    assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
+    assert "[OUTPUT OVERFLOW:" in formatted
+    # Every opening ```text fence must be closed even when sliced mid-block.
+    assert formatted.count("```") % 2 == 0
+
+    spill_path = _extract_overflow_path(formatted)
+    assert spill_path.parent == ctx.session_dir
+    assert spill_path.name.startswith("tool_results_")
+    spilled_text = spill_path.read_text(encoding="utf-8")
+    assert "chunk-14-" in spilled_text
+    assert len(spilled_text) > MAX_TOTAL_RESULT_CHARS
+
+
+def test_overflow_falls_back_to_temp_dir_when_session_dir_unwritable(tmp_path: Path):
+    blocker = tmp_path / "not_a_directory"
+    blocker.write_text("file blocking mkdir", encoding="utf-8")
+    ctx = ExecutionContext(cwd=tmp_path, captures_dir=tmp_path / "caps", session_dir=blocker)
+
+    full_output = "Z" * (MAX_SINGLE_TOOL_CHARS + 500)
+    outcome = ToolCallOutcome(
+        call=ToolCall(id="c1", tool="fs_search", args={}),
+        status="ok",
+        duration_ms=10,
+        output=full_output,
+    )
+    formatted = format_tool_results([outcome], ctx)
+    spill_path = _extract_overflow_path(formatted)
+    try:
+        assert spill_path.exists()
+        assert spill_path.parent.name == "chatcode_overflow"
+        assert spill_path.read_text(encoding="utf-8") == full_output
+    finally:
+        spill_path.unlink(missing_ok=True)
+
+
+def test_overflow_degrades_gracefully_if_all_writes_fail(tmp_path: Path, monkeypatch):
+    import win_gemini_cli.protocol as proto
+
+    monkeypatch.setattr(proto, "_write_overflow_text", lambda *a, **kw: None)
+    ctx = _ctx(tmp_path)
+    full_output = "Q" * (MAX_SINGLE_TOOL_CHARS + 500)
+    outcome = ToolCallOutcome(
+        call=ToolCall(id="c1", tool="win_powershell", args={}),
+        status="ok",
+        duration_ms=10,
+        output=full_output,
+    )
+    formatted = format_tool_results([outcome], ctx)
+    assert len(formatted) <= MAX_TOTAL_RESULT_CHARS
+    assert "[TRUNCATED:" in formatted
