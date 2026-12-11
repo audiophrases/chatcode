@@ -267,7 +267,10 @@ def test_welcome_names_the_terminal_and_folder_changes_are_sent():
             _wait_for_event(bridge, "connected")
             bridge.set_folder("D:/other")
             assert json.loads(ws.recv(timeout=3)) == {"type": "info", "folder": "D:/other", "session": "repo-3f9a", "color": "",
-                                                      "chat_provider": "gemini"}
+                                                      "chat_provider": "gemini", "ui_url": ""}
+            ui_url = "http:" + "//127.0.0.1:19000"
+            bridge.set_ui_url(ui_url)
+            assert json.loads(ws.recv(timeout=3))["ui_url"] == ui_url
     finally:
         bridge.stop()
 

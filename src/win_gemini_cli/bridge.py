@@ -69,7 +69,7 @@ on the page), neon_reply events name the terminal whose chat the tab shows ("own
 
 With "chat_window" (extension 0.9.1+):
   chat.show {"tab_id"?, "url"?, "origins"}  brings the terminal's chat window to the front (restoring it if
-      minimized), or opens the conversation at "url" again in a window of its own when its tab was closed:
+      minimized), or opens the conversation at "url" again in a browser tab when its tab was closed:
       {"tab", "opened", "chat_path"?}.
   chat.reload {"tab_id"?}  loads the chat's page again: {"tab"}. An answer it was writing is no longer watched.
 neon.send and chat.send also return "cleared_draft" when the message box held chatcode's own message, left unsent by
@@ -197,6 +197,8 @@ class BrowserBridge:
         self.allowed_origins = frozenset(allowed_origins or {extension_origin(DEFAULT_EXTENSION_ID)})
         self.server_name = server_name
         self.chat_provider = chat_provider
+        self.ui_url = ""
+        self._client_ui_url = ""
         self.last_picked: dict[str, Any] | None = None
         self._client_provider: str | None = None  # the chat provider the connected extension was told
 
@@ -291,6 +293,14 @@ class BrowserBridge:
         if conn is not None:
             self._send_info(conn)
 
+    def set_ui_url(self, url: str) -> None:
+        """Tell Chrome which local workspace tab belongs to this terminal."""
+        with self._lock:
+            self.ui_url = url
+            conn = self._conn if self._client_info is not None else None
+        if conn is not None:
+            self._send_info(conn)
+
     def set_chat_provider(self, provider: str) -> None:
         """Switch the chat whose replies this terminal takes ("gemini", "web" or "clipboard"), telling the extension."""
         with self._lock:
@@ -309,9 +319,10 @@ class BrowserBridge:
     def _send_info(self, conn: ServerConnection) -> None:
         with self._lock:
             provider = self.chat_provider
+            ui_url = self.ui_url
             follows = self._client_info is not None and TARGETS_FEATURE in self._client_info.get("features", ())
             payload = {"type": "info", "folder": self.folder, "session": self.session, "color": self.color,
-                       "chat_provider": provider}
+                       "chat_provider": provider, "ui_url": ui_url}
         try:
             self._send(conn, payload)
         except ConnectionClosed:
@@ -320,6 +331,7 @@ class BrowserBridge:
             with self._lock:
                 if self._conn is conn:
                     self._client_provider = provider
+                    self._client_ui_url = ui_url
 
     def poll_events(self) -> list[BridgeEvent]:
         """Drain events queued by the server thread (non-blocking)."""
@@ -394,11 +406,13 @@ class BrowserBridge:
                 self._conn = conn
                 self._client_info = None
                 self._client_provider = self.chat_provider
+                self._client_ui_url = self.ui_url
                 welcome = {
                     "type": "welcome",
                     "protocol": BRIDGE_PROTOCOL,
                     "server": self.server_name,
                     "chat_provider": self.chat_provider,
+                    "ui_url": self.ui_url,
                     "version": __version__,
                     "folder": self.folder,
                     "session": self.session,
@@ -475,7 +489,8 @@ class BrowserBridge:
                 return
             with self._lock:
                 self._client_info = info
-                stale = self._client_provider != self.chat_provider  # switched after the welcome went out
+                stale = (self._client_provider != self.chat_provider or self._client_ui_url != self.ui_url)
+                # The workspace or provider may have changed after the welcome went out.
             if stale:
                 self._send_info(conn)
             self._events.put(BridgeEvent("connected", info))

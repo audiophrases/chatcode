@@ -54,6 +54,11 @@ globalThis.chrome = {
   alarms: { get: async () => null, create: async () => {}, onAlarm: listener() },
   commands: { getAll: async () => [], onCommand: listener() },
   tabs: {
+    async create(props) {
+      calls.push(['tabs.create', props]);
+      const tab = addTab({ ...props, url: redirects.get(props.url) || props.url, title: 'Chat' });
+      return { ...tab };
+    },
     async query(filter) {
       return [...tabs.values()].filter((tab) =>
         (filter.windowId === undefined || tab.windowId === filter.windowId) &&
@@ -201,7 +206,7 @@ globalThis.WebSocket = class {
       }
       this.emit('open', {});
       this.emit('message', { data: JSON.stringify({ type: 'welcome', protocol: 'win-gemini-bridge/v1', server: 'chatcode',
-        version: 'test', chat_provider: 'gemini', folder: 'D:/demo', session: 'demo-1' }) });
+        version: 'test', chat_provider: 'gemini', folder: 'D:/demo', session: 'demo-1', ui_url: 'http://127.0.0.1:19000' }) });
     });
   }
   addEventListener(type, handler) { this.handlers[type] = handler; }
@@ -234,13 +239,16 @@ function check(ok, message) {
   if (!ok) failures.push(message);
 }
 const since = (mark) => calls.slice(mark);
-const created = (mark) => since(mark).filter(([api]) => api === 'windows.create').map(([, props]) => props);
+const created = (mark) => since(mark).filter(([api]) => api === 'tabs.create').map(([, props]) => props);
+const workspace = addTab({ url: 'http://127.0.0.1:19000/', title: 'chatcode', windowId: 2, index: 3 });
+addTab({ url: 'http://127.0.0.1:19001/', title: 'chatcode', windowId: 3, index: 0, active: true });
+const adjacent = (url, active = false) => ({ url, windowId: workspace.windowId, active, index: workspace.index + 1 });
 
 // A new relay chat opens in a minimized, unfocused window of its own, and is kept from being unloaded.
 let mark = calls.length;
 let reply = await neonSend({ new_chat: true });
 check(reply.ok, `new chat: ${reply.error}`);
-check(JSON.stringify(created(mark)) === JSON.stringify([{ url: `${GEMINI}/app`, focused: false, state: 'minimized' }]),
+check(JSON.stringify(created(mark)) === JSON.stringify([adjacent(`${GEMINI}/app`)]),
   `new chat window: ${JSON.stringify(created(mark))}`);
 const fresh = reply.result?.tab?.id;
 check(since(mark).some(([api, id, props]) => api === 'tabs.update' && id === fresh && props.autoDiscardable === false),
@@ -255,7 +263,7 @@ tabs.delete(fresh);
 mark = calls.length;
 reply = await neonSend({ tab_id: fresh, chat_path: '/app/abc123' });
 check(reply.ok && reply.result.tab.id !== fresh, `closed chat: ${JSON.stringify(reply)}`);
-check(created(mark)[0]?.url === `${GEMINI}/app/abc123` && created(mark)[0]?.state === 'minimized',
+check(JSON.stringify(created(mark)[0]) === JSON.stringify(adjacent(`${GEMINI}/app/abc123`)),
   `closed chat window: ${JSON.stringify(created(mark))}`);
 
 // Its tab now shows another chat: that chat is left alone and the relay chat opens again.
@@ -311,7 +319,7 @@ terminal.emit('message', { data: JSON.stringify({ type: 'info', folder: 'D:/demo
 mark = calls.length;
 reply = await webSend({ new_chat: true, reuse_tab_id: -1 });
 check(reply.ok && reply.result.submitted, `new ChatGPT chat: ${JSON.stringify(reply)}`);
-check(JSON.stringify(created(mark)) === JSON.stringify([{ url: `${CHATGPT}/`, focused: false, state: 'minimized' }]),
+check(JSON.stringify(created(mark)) === JSON.stringify([adjacent(`${CHATGPT}/`)]),
   `ChatGPT window: ${JSON.stringify(created(mark))}`);
 const registration = since(mark).find(([api]) => api === 'registerContentScripts')?.[1];
 check(registration?.world === 'MAIN' && registration.runAt === 'document_start' &&
@@ -348,7 +356,7 @@ const conversation = reply.result.chat_path;
 tabs.delete(chatTab);
 mark = calls.length;
 reply = await webSend({ tab_id: -1, chat_path: conversation });
-check(reply.ok && created(mark)[0]?.url === conversation && created(mark)[0]?.state === 'minimized',
+check(reply.ok && JSON.stringify(created(mark)[0]) === JSON.stringify(adjacent(conversation)),
   `closed ChatGPT chat: ${JSON.stringify(reply)} ${JSON.stringify(created(mark))}`);
 
 // The page reports that ChatGPT dropped the message (signed out, "Sign in to continue"): the terminal hears why.
@@ -449,7 +457,7 @@ check(events.length === heard + 1, 'a closed tab is reported once');
 redirects.set(`${CHATGPT}/`, 'https://auth.openai.com/log-in');
 mark = calls.length;
 reply = await webSend({ new_chat: true });
-check(!reply.ok && /ChatGPT sent its window to auth\.openai\.com: sign in/.test(reply.error) &&
+check(!reply.ok && /ChatGPT sent its tab to auth\.openai\.com: sign in/.test(reply.error) &&
   !since(mark).some(([api]) => api === 'deliver'), `sign-in page: ${JSON.stringify(reply)}`);
 redirects.clear();
 
@@ -569,6 +577,7 @@ check(!reply.ok && /draft/.test(reply.error) && tabs.has(reply.tab?.id) && /^(\/
 
 // chat.show brings the chat's minimized window back and to the front; chat.reload loads its page again.
 const geminiTab = reply.tab.id;
+windowStates.set(tabs.get(geminiTab).windowId, 'minimized'); // legacy window still restores correctly
 mark = calls.length;
 reply = await request('chat.show', { tab_id: geminiTab });
 check(reply.ok && reply.result.opened === false && reply.result.tab.id === geminiTab, `show: ${JSON.stringify(reply)}`);
@@ -585,7 +594,7 @@ mark = calls.length;
 reply = await request('chat.show', { tab_id: geminiTab, url: `${GEMINI}/app/again`, origins: [] });
 await settle();
 check(reply.ok && reply.result.opened && reply.result.chat_path === '/app/again' &&
-  JSON.stringify(created(mark)) === JSON.stringify([{ url: `${GEMINI}/app/again`, focused: true }]), `reopen: ${JSON.stringify(reply)}`);
+  JSON.stringify(created(mark)) === JSON.stringify([adjacent(`${GEMINI}/app/again`, true)]), `reopen: ${JSON.stringify(reply)}`);
 check(groupOf(reply.result.tab.id)?.color === 'green', 'the reopened chat has the terminal\'s color');
 tabs.delete(reply.result.tab.id);
 reply = await request('chat.show', { url: 'https://example.com/x' });
@@ -620,5 +629,6 @@ const takenRow = status.terminals.find((t) => t.port === 17337);
 check(takenRow?.state === 'connected' && !takenRow.busy, `connected here: ${JSON.stringify(takenRow)}`);
 busyServer = null;
 
+check(!calls.some(([api]) => api === 'windows.create'), 'chat launches must never create a browser window');
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);

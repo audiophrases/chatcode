@@ -491,6 +491,8 @@ def _open_web_ui(session: RelaySession, *, open_browser: bool = True) -> None:
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         console.print(f"[red]Could not start the web UI: {escape(str(exc))}[/red]")
         return
+    if session.runner.ctx.bridge is not None:
+        session.runner.ctx.bridge.set_ui_url(ui.url)
     if ui.workspace is None:
         console.print(f"[bold]Web UI (chat):[/bold] {ui.url} [dim]{escape(ui.git_error)} Source control is off.[/dim]")
     else:
@@ -1219,10 +1221,10 @@ def _adopt_chat(
     title = str(tab.get("title") or "").strip() or target.name
     if ap.closed:
         console.print(f"[cyan]Carrying on with the {escape(target.name)} chat \u201c{escape(title)}\u201d[/cyan] "
-                      f"[dim]({escape(how)}). Your next message opens it again in a minimized window and tells it how "
+                      f"[dim]({escape(how)}). Your next message opens it again in a new browser tab and tells it how "
                       "to reach this PC.[/dim]")
         chat_log.add("notice", f"Carrying on with the {target.name} chat \u201c{title}\u201d. Your next message opens "
-                               "it again in a minimized window and tells it how to reach this PC.", linked=True)
+                               "it again in a new browser tab and tells it how to reach this PC.", linked=True)
         return True
     console.print(f"[cyan]Linked the {escape(target.name)} chat \u201c{escape(title)}\u201d to this terminal[/cyan] "
                   f"[dim]({escape(how)}). Your next message also tells it how to reach this PC.[/dim]")
@@ -1361,13 +1363,13 @@ def _offer_last_chat(session: RelaySession) -> None:
     when = f", {_ago(last.at)}" if last.at else ""
     console.print(f"[cyan]Your last chat in this folder:[/cyan] {escape(last.target.name)} \u201c{escape(title)}\u201d"
                   f"{escape(when)}. [dim]To carry on there, choose Carry on in the web UI's chat. A task sent without it "
-                  "starts a new chat.[/dim]")
+                  "uses its open tab if available, or starts a new chat.[/dim]")
     session.chat_log.add("notice", f"Your last chat in this folder: {last.target.name} \u201c{title}\u201d{when}. "
-                                   "Carry on there, or send a task to start a new chat.",
+                                   "Carry on there, or send a task to reuse its open tab if available. Use New chat to start afresh.",
                          actions=["resume_last"], linked=True)
 
 
-def _resume_last_chat(session: RelaySession) -> None:
+def _resume_last_chat(session: RelaySession, *, open_only: bool = False) -> None:
     """Carry on with this folder's last conversation: link its tab if one shows it, or else have the next message
     open it again at its address."""
     ap, last, chat_log, ctx = session.autopilot, _last_chat(session), session.chat_log, session.runner.ctx
@@ -1407,8 +1409,9 @@ def _resume_last_chat(session: RelaySession) -> None:
             shown = linked.get("tab") if isinstance(linked, dict) and isinstance(linked.get("tab"), dict) else tab
             _adopt_chat(session, shown, str(linked.get("chat_path") or last.chat_path), how, target=last.target)
             return
-    _adopt_chat(session, {"id": CLOSED_TAB, "title": last.title, "url": last.url}, last.chat_path, how,
-                target=last.target)
+    if not open_only:
+        _adopt_chat(session, {"id": CLOSED_TAB, "title": last.title, "url": last.url}, last.chat_path, how,
+                    target=last.target)
 
 
 def _link_chat(session: RelaySession, tab_id: int) -> None:
@@ -1709,7 +1712,7 @@ def _show_chat(session: RelaySession) -> None:
         ap.tab_id = tab["id"]  # the window the extension knows as this terminal's chat
         ap.tab_title = str(tab.get("title") or "") or ap.tab_title
     if result.get("opened"):
-        chat_log.add("notice", f"Opened the {ap.name} chat again, in a window of its own.")
+        chat_log.add("notice", f"Opened the {ap.name} chat again, in a new browser tab.")
     else:
         chat_log.add("notice", f"The {ap.name} chat window is in front now. chatcode goes on typing into it there.")
 
@@ -2249,7 +2252,13 @@ def _run_relay_session(
 
         if not args.no_clipboard_init:
             _wait_for_autopilot(session)
-            # A chat linked in the web UI before the first task carries on there; otherwise a new chat starts.
+            # Reuse the folder's remembered conversation when it is already open. Never take another terminal's chat.
+            last = _resume_offer(session)
+            if (autopilot.active and last is not None and last.target == autopilot.target
+                    and not any(last_chats.folder_key(Path(other.folder)) == last_chats.folder_key(ctx.cwd)
+                                for other in _other_terminals(session))):
+                _resume_last_chat(session, open_only=True)
+            # A linked chat carries on there; otherwise a new tab starts.
             new_chat = not (session.relink and autopilot.linked)
             if new_chat:
                 bootstrap = build_bootstrap_prompt(tools, ctx, task=initial_task)
@@ -2318,7 +2327,10 @@ def _read_first_task(session: RelaySession) -> tuple[str | None, int | None, tup
             sys.stdout.flush()
             continue
         if queued := session.chat_log.take(limit=1):
-            entry_id, text, _, images = queued[0]
+            entry_id, text, new_chat, images = queued[0]
+            if new_chat:
+                session.resume_ok = False
+                session.relink = False
             if images:
                 session.runner.last_artifacts = [str(path) for path in images]
                 text = text or ("Look at the attached image." if len(images) == 1 else "Look at the attached images.")

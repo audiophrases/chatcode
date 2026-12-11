@@ -4,7 +4,7 @@ chatcode gives a web chat access to local Windows tools through a reviewed tool-
 
 ## Choose a chat
 
-Run `chatcode` and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. The chat runs in a minimized Chrome window of its own, so the web UI stays in front. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
+Run `chatcode` and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. The chat runs in an existing linked Chrome tab or a new background tab beside the chatcode web UI, so the web UI stays in front. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
 
 To use another chat, pick it in the web UI: the globe menu in the chat view's header, next to **New chat**.
 
@@ -19,7 +19,7 @@ To use another chat, pick it in the web UI: the globe menu in the chat view's he
 | Other website… | Asks for the chat's address and types into the chat there: any chatbot, such as Mistral or Perplexity. |
 | Clipboard | Copies each message for you to paste into any chat whose model can follow the tool-call format. Paste the startup prompt into the chat, copy its JSON tool calls, then paste each result back into the same conversation. |
 
-Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site gets a minimized Chrome window of its own, like Gemini, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension, and 0.8 for the chat view to show how an answer is coming along; the chat view asks you to reload an older one.
+Picking a chat starts a new relay chat there with the startup prompt. Messages you sent before the switch still go to the chat they were written for. Each site uses a Chrome tab rather than a separate browser window, and chatcode remembers the choice for its next run. Chat sites other than Gemini need version 0.7 of the Chrome extension, and 0.8 for the chat view to show how an answer is coming along; the chat view asks you to reload an older one.
 
 The startup prompt is short. It says how to send a tool call, and lists the few tools a shell can't replace: editing files so you can review the change, screenshots and images, and pages open in Chrome. For everything else, the chat uses the PowerShell commands it already knows. The prompt also lists the folder's top-level folders and files, so the chat knows where it is. In a Git checkout it adds the branch and the number of files in each folder, and leaves out the files Git ignores. Outside Git it leaves out hidden entries and folders such as `node_modules`. After 40 entries it gives only the number of the rest.
 
@@ -112,7 +112,7 @@ Chrome keeps running the old extension after an update until you click its reloa
 
 A green terminal's chat is green and a blue terminal's chat is blue. Red means something needs you, and grey means a chat no terminal uses.
 
-**Carrying on after a restart.** chatcode remembers the last conversation of each folder: its site, address and title, in `last-chats.json` in chatcode's data folder. A new chat counts once it has an address of its own, usually after its first answer. When you start chatcode again in that folder, the chat view names that conversation and the strip above it has a **Carry on** button in the terminal's color. Select it before sending your first task, and the task goes to that conversation with the reconnect prompt described below. If the conversation is open in Chrome, its tab is linked to the terminal right away. If not, your first message opens it again in a minimized window. A task sent without selecting **Carry on** starts a new chat as before. While another terminal is running in the same folder, chatcode doesn't offer the button, since that conversation is probably that terminal's chat. **Link a chat…** still lists it.
+**Carrying on after a restart.** chatcode remembers the last conversation of each folder: its site, address and title, in `last-chats.json` in chatcode's data folder. A new chat counts once it has an address of its own, usually after its first answer. When you start chatcode again in that folder, the chat view names that conversation and the strip above it has a **Carry on** button in the terminal's color. Select it before sending your first task, and the task goes to that conversation with the reconnect prompt described below. If the conversation is open in Chrome, its tab is linked to the terminal right away. If not, selecting **Carry on** reopens it in a tab beside chatcode. On startup, an available open tab showing the saved conversation is reused automatically; otherwise a new chat starts. Use **New chat** to explicitly start afresh. While another terminal is running in the same folder, chatcode doesn't offer the button, since that conversation is probably that terminal's chat. **Link a chat…** still lists it.
 
 **Linking an open conversation.** A conversation from an earlier run, or one you started yourself, can become this terminal's chat:
 
@@ -185,7 +185,7 @@ When the relay or the chat window gets stuck, use the **Fix or restart…** menu
 | Option | Terminal key | What it does |
 | --- | --- | --- |
 | **The chat** | | |
-| Show the chat window | | Brings the terminal's chat window to the front, restoring it if it is minimized. If the window was closed, it opens the conversation again in a window of its own. Needs extension 0.9.1 or later. |
+| Show the chat window | | Brings the terminal's chat window to the front, restoring it if it is minimized. If the chat tab was closed, it finds the conversation in another tab or reopens it beside the chatcode web UI. Needs extension 0.9.1 or later. |
 | Reload the chat page | | Loads the chat page again, for a page that stopped responding. If chatcode was waiting for an answer, the notice offers **Send again**. |
 | Start over in a new chat | **B** | Opens a new chat and sends it the startup prompt. Same as **New chat** with an empty box. |
 | Carry on with this folder's last chat | | While the terminal has no chat yet: makes the folder's last conversation its chat. |

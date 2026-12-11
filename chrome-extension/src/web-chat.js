@@ -31,10 +31,10 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     if (dialog) {
       const lines = dialog.innerText.split('\n').map(line => line.trim()).filter(Boolean);
       const title = (lines.find(line => line.split(/\s+/).length >= 3) || lines[0] || '').slice(0, 80);
-      return ` ${site} shows a dialog ("${title}"): answer it in the ${site} window (it is minimized), then send again.`;
+      return ` ${site} shows a dialog ("${title}"): answer it in the ${site} tab, then send again.`;
     }
     if (/log-?in|sign-?in|auth/i.test(location.pathname)) {
-      return ` ${site} shows a sign-in page: sign in in the ${site} window (it is minimized), then start a new chat.`;
+      return ` ${site} shows a sign-in page: sign in in the ${site} tab, then start a new chat.`;
     }
     return '';
   };

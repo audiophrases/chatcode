@@ -75,12 +75,12 @@ DEFAULT = BUILT_IN["gemini"]
 
 # What the web UI lists, in order: id, name, and a note shown as the option's tooltip.
 CHOICES = [
-    ("gemini", "Gemini", "Types into gemini.google.com in a minimized Chrome window."),
-    ("chatgpt", "ChatGPT", "Types into chatgpt.com in a minimized Chrome window."),
-    ("claude", "Claude", "Types into claude.ai in a minimized Chrome window. Sign in to Claude in Chrome first."),
-    ("grok", "Grok", "Types into grok.com in a minimized Chrome window. Sign in to Grok in Chrome first."),
-    ("deepseek", "DeepSeek", "Types into chat.deepseek.com in a minimized Chrome window. Sign in to DeepSeek in Chrome first."),
-    ("qwen", "Qwen", "Types into chat.qwen.ai in a minimized Chrome window. Sign in to Qwen in Chrome first."),
+    ("gemini", "Gemini", "Types into gemini.google.com in a Chrome tab beside chatcode."),
+    ("chatgpt", "ChatGPT", "Types into chatgpt.com in a Chrome tab beside chatcode."),
+    ("claude", "Claude", "Types into claude.ai in a Chrome tab beside chatcode. Sign in to Claude in Chrome first."),
+    ("grok", "Grok", "Types into grok.com in a Chrome tab beside chatcode. Sign in to Grok in Chrome first."),
+    ("deepseek", "DeepSeek", "Types into chat.deepseek.com in a Chrome tab beside chatcode. Sign in to DeepSeek in Chrome first."),
+    ("qwen", "Qwen", "Types into chat.qwen.ai in a Chrome tab beside chatcode. Sign in to Qwen in Chrome first."),
     ("custom", "Other website…", "Types into the chat at an address you choose. Page selectors are optional."),
     ("clipboard", "Clipboard", "Copies each message for you to paste into any chat."),
 ]

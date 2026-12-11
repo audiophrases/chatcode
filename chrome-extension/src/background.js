@@ -219,6 +219,7 @@ function onSocketMessage(link, socket, raw) {
       name: msg.server,
       version: msg.version,
       provider: msg.chat_provider ?? 'gemini',
+      uiUrl: String(msg.ui_url ?? ''),
       folder: String(msg.folder ?? ''),
       session: String(msg.session ?? ''),
       color: COLORS[msg.color] ? msg.color : '',
@@ -232,7 +233,8 @@ function onSocketMessage(link, socket, raw) {
     const before = link.server;
     const provider = msg.chat_provider ?? before.provider;
     const color = COLORS[msg.color] ? msg.color : before.color;
-    link.server = { ...before, folder: String(msg.folder ?? before.folder), provider, color };
+    link.server = { ...before, folder: String(msg.folder ?? before.folder), provider, color,
+      uiUrl: String(msg.ui_url ?? before.uiUrl ?? '') };
     if (provider !== before.provider) {
       link.pendingChat = null;
       // Its next message starts a chat on the new site, unless the chat it just linked is on that site already.
@@ -579,7 +581,7 @@ async function waitForChatPage(tabId, origin, site, { reloading = false, timeout
     if (tab.status !== 'complete') reloading = false;
     if (tab.status === 'complete' && !tab.discarded && /^https?:/.test(url) && (!reloading || Date.now() > settled)) {
       if (originOf(url) !== origin) {
-        throw new Error(`${site} sent its window to ${new URL(url).host}: sign in there (the window is minimized), then start a new chat.`);
+        throw new Error(`${site} sent its tab to ${new URL(url).host}: sign in there, then start a new chat.`);
       }
       return tab;
     }
@@ -617,25 +619,49 @@ function webChatOwner(tab, link) {
   return null;
 }
 
-async function openChatSite(url, origin, site) {
-  const created = await chrome.windows.create({ url, focused: false, state: 'minimized' });
-  return waitForChatPage(created.tabs[0].id, origin, site);
+// Open beside this terminal's workspace, not beside another terminal's UI or in a new window.
+async function openChatTab(url, link, active = false) {
+  const tabs = await chrome.tabs.query({});
+  const uiOrigin = originOf(link.server?.uiUrl);
+  const workspaces = tabs.filter((tab) => uiOrigin &&
+    (originOf(tab.url) === uiOrigin || originOf(tab.pendingUrl) === uiOrigin));
+  const anchor = workspaces.find((tab) => tab.active) || workspaces[0] ||
+    (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  if (!anchor) throw new Error('No Chrome tab is open. Open the chatcode web UI in Chrome first.');
+  // Inserting before a pinned tab is not allowed, and inserting into a group may join that group.
+  const props = { url, windowId: anchor.windowId, active };
+  if (Number.isInteger(anchor.index)) props.index = anchor.index + 1;
+  return chrome.tabs.create(props);
 }
 
-// Where a message goes on a chat site: like Gemini's (see neonTargetTab), a new chat opens in a minimized window of
-// its own, which the terminal's next new chat reuses; a chat whose window was closed, or whose tab went elsewhere,
-// opens again at its address.
+function availableTo(tab, link) {
+  const owner = tabOwner(tab.id);
+  return !owner || owner === link;
+}
+
+async function findChatByUrl(url, link) {
+  return (await chrome.tabs.query({})).find((tab) =>
+    withoutHash(tab.url || tab.pendingUrl) === withoutHash(url) && availableTo(tab, link));
+}
+
+async function openChatSite(url, origin, site, link) {
+  const created = await openChatTab(url, link);
+  return waitForChatPage(created.id, origin, site);
+}
+
+// A new chat uses the linked tab when suitable, or opens beside the workspace.
+// A saved conversation is found by address if its previous tab is gone.
 async function webChatTab(params, link, url, site) {
   if (params.new_chat) {
     await keepPageGoing(url.origin);
     const reuse = Number.isInteger(params.reuse_tab_id) && params.reuse_tab_id >= 0 ? await chrome.tabs.get(params.reuse_tab_id).catch(() => null) : null;
-    if (reuse && originOf(reuse.url) === url.origin && !webChatOwner(reuse, link) && await aloneInWindow(reuse)) {
+    if (reuse && originOf(reuse.url) === url.origin && availableTo(reuse, link)) {
       // Load the new-chat address afresh, even where the tab shows it already: some sites keep it for a conversation.
       const reloading = withoutHash(reuse.url) === withoutHash(url.href);
       await chrome.tabs.update(reuse.id, { url: url.href });
       return waitForChatPage(reuse.id, url.origin, site, { reloading });
     }
-    return openChatSite(url.href, url.origin, site);
+    return openChatSite(url.href, url.origin, site, link);
   }
   const path = String(params.chat_path || '');
   if (!Number.isInteger(params.tab_id) || originOf(path) !== url.origin) {
@@ -644,16 +670,18 @@ async function webChatTab(params, link, url, site) {
   // The relay uses -1 to represent a saved conversation whose tab is closed.
   // Chrome rejects negative IDs synchronously, before Promise.catch can handle them.
   const named = params.tab_id >= 0 ? await chrome.tabs.get(params.tab_id).catch(() => null) : null;
-  if (named && withoutHash(named.url) === withoutHash(path)) return named;
+  if (named && withoutHash(named.url) === withoutHash(path) && availableTo(named, link)) return named;
   // A new chat moves to an address of its own once its first message is in, perhaps after the terminal last heard.
   const sentFromNewChat = withoutHash(path) === withoutHash(url.href);
   if (named && sentFromNewChat && originOf(named.url) === url.origin && !webChatOwner(named, link)) {
     return named;
   }
   if (sentFromNewChat) throw new Error(`The ${site} chat this terminal was using has been closed: start a new chat.`);
-  // Its window was closed, or its tab went to another chat: open the conversation again at its address.
+  // The saved conversation may already be open under a different tab ID.
+  const moved = await findChatByUrl(path, link);
+  if (moved) return moved;
   await keepPageGoing(url.origin);
-  return openChatSite(path, url.origin, site);
+  return openChatSite(path, url.origin, site, link);
 }
 
 async function webChatSend(params, link) {
@@ -848,10 +876,10 @@ async function waitForTabLoaded(tabId, timeoutMs) {
   throw new Error('The Gemini tab did not finish loading in time. Check your connection and that Chrome is signed in to Gemini.');
 }
 
-// The relay chat in a minimized window of its own (see neonTargetTab), loaded and ready for neon.js.
-async function openChatWindow(path) {
-  const created = await chrome.windows.create({ url: `${GEMINI_ORIGIN}${path}`, focused: false, state: 'minimized' });
-  return waitForTabLoaded(created.tabs[0].id, 30_000);
+// Open a Gemini chat beside the workspace, loaded and ready for neon.js.
+async function openGeminiChat(path, link) {
+  const created = await openChatTab(`${GEMINI_ORIGIN}${path}`, link);
+  return waitForTabLoaded(created.id, 30_000);
 }
 
 // Memory Saver unloads tabs nobody looks at, and a minimized relay chat is one: keep it loaded, and reload
@@ -872,36 +900,32 @@ function chatOwner(tab, link) {
   return null;
 }
 
-async function aloneInWindow(tab) {
-  return (await chrome.tabs.query({ windowId: tab.windowId })).length === 1;
-}
 
 // Where a message from a terminal goes: the relay chat it names, a new chat, or else the Gemini tab the
 // user looked at last. Chats that other terminals use are never picked for it.
 //
-// A new relay chat opens in a minimized window of its own, so typing into it never covers the tab the user
-// is on, such as chatcode's web UI. src/neon-page.js keeps Gemini updating while the window is hidden.
+// A new relay chat opens in a background tab beside the workspace.
+// src/neon-page.js keeps Gemini updating while its tab is hidden.
 async function neonTargetTab({ tab_id: tabId, chat_path: expectedPath, new_chat: newChat }, link) {
   const tabs = await geminiTabs();
   if (newChat) {
     for (const tab of tabs) {
-      if (tab.status === 'complete' && isNewChatPath(chatPath(tab.url)) && !chatOwner(tab, link) &&
-          await aloneInWindow(tab)) return tab;
+      if (tab.status === 'complete' && isNewChatPath(chatPath(tab.url)) && tabOwner(tab.id) === link) return tab;
     }
     // Keep the account of the Gemini tab used last (…/u/1/app for a second signed-in account).
     const prefix = tabs.length ? chatPath(tabs[0].url).match(/^\/u\/\d+/)?.[0] || '' : '';
-    return openChatWindow(`${prefix}/app`);
+    return openGeminiChat(`${prefix}/app`, link);
   }
   if (tabId !== undefined && tabId !== null) {
     const named = tabs.find((tab) => tab.id === Number(tabId));
-    if (named && (!expectedPath || sameChat(expectedPath, chatPath(named.url)))) return named;
+    if (named && availableTo(named, link) && (!expectedPath || sameChat(expectedPath, chatPath(named.url)))) return named;
     // The chat may now be open in another tab. A blank /app path names no conversation and would match any.
     const moved = expectedPath && !isNewChatPath(expectedPath) &&
-      tabs.find((tab) => sameChat(expectedPath, chatPath(tab.url)));
+      tabs.find((tab) => availableTo(tab, link) && sameChat(expectedPath, chatPath(tab.url)));
     if (moved) return moved;
     // Its window was closed, or its tab went to another chat: open the conversation again at its address.
     if (expectedPath && !isNewChatPath(expectedPath) && expectedPath.startsWith('/')) {
-      return openChatWindow(expectedPath);
+      return openGeminiChat(expectedPath, link);
     }
     throw new Error(
       named
@@ -1213,14 +1237,17 @@ async function showChat(params, link) {
   const url = String(params.url || '');
   if (!url) throw new Error('The chat window has been closed. Start a new chat.');
   if (!chatOrigins(params.origins).has(originOf(url))) throw new Error(`chatcode cannot type into ${originOf(url) || 'that page'}.`);
-  const created = await chrome.windows.create({ url, focused: true });
-  const opened = created.tabs[0];
+  const existing = await findChatByUrl(url, link);
+  const opened = existing || await openChatTab(url, link, true);
+  const win = await chrome.windows.get(opened.windowId).catch(() => null);
+  await chrome.windows.update(opened.windowId, win?.state === 'minimized' ? { focused: true, state: 'normal' } : { focused: true });
+  await chrome.tabs.update(opened.id, { active: true });
   const web = !isGeminiUrl(url);
   if (web) await keepPageGoing(originOf(url), opened.id);
   await chrome.tabs.update(opened.id, { autoDiscardable: false }).catch(() => {});
   const path = web ? url : chatPath(url);
   setLinkChat(link, { tabId: opened.id, path, title: opened.title || '', ...(web ? { web: true } : {}) });
-  return { tab: tabSummary(opened), chat_path: path, opened: true };
+  return { tab: tabSummary(opened), chat_path: path, opened: !existing };
 }
 
 // chat.reload: load the chat's page again, as when it no longer responds. An answer it was writing is not watched

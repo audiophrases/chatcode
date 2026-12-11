@@ -67,6 +67,9 @@ class FakeNeonBridge:
     def supports(self, feature: str) -> bool:
         return feature in self.features
 
+    def set_ui_url(self, url: str) -> None:
+        self.ui_url = url
+
     def set_chat_provider(self, provider: str) -> None:
         self.providers.append(provider)
 
@@ -1754,7 +1757,7 @@ def test_the_chat_window_can_be_shown_reloaded_or_opened_again_from_the_web_ui(t
     cli._deliver_web_messages(session)
     assert bridge.sent[-1] == {"tab_id": None, "url": GEMINI_CHAT, "origins": []}
     assert ap.tab_id == 70 and not ap.closed
-    assert log.snapshot()["entries"][-1]["text"] == "Opened the Gemini chat again, in a window of its own."
+    assert log.snapshot()["entries"][-1]["text"] == "Opened the Gemini chat again, in a new browser tab."
     bridge.fail_link = "The chat window has been closed. Start a new chat."
     log.request_action("reload_chat")
     cli._deliver_web_messages(session)
@@ -1848,7 +1851,7 @@ def test_a_new_run_offers_the_folders_last_chat_and_carries_on_there(tmp_path, c
     notice, status = seen["notice"], seen["status"]
     assert notice["actions"] == ["resume_last"] and notice["linked"] and notice["text"] == (
         "Your last chat in this folder: Gemini “Neon chat - Gemini”, 3 hours ago. Carry on there, or send a task to "
-        "start a new chat.")
+        "reuse its open tab if available. Use New chat to start afresh.")
     assert status["pair"]["state"] == "none" and status["pair"]["resume"] == {
         "site": "Gemini", "title": "Neon chat - Gemini", "url": GEMINI_CHAT, "ago": "3 hours ago"}
     assert "resume_last" in [action for action, *_ in status["actions"]]
@@ -1860,8 +1863,23 @@ def test_a_new_run_offers_the_folders_last_chat_and_carries_on_there(tmp_path, c
     session = seen["session"]
     assert session.autopilot.tab_id == 55 and not session.autopilot.closed
     notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
-    assert ("Carrying on with the Gemini chat “Neon chat - Gemini”. Your next message opens it again in a minimized "
-            "window and tells it how to reach this PC.") in notices
+    assert ("Carrying on with the Gemini chat “Neon chat - Gemini”. Your next message opens it again in a new browser "
+            "tab and tells it how to reach this PC.") in notices
+
+
+def test_startup_reuses_the_folders_open_chat(tmp_path, clipboard_spy, monkeypatch):
+    _remembered(tmp_path)
+    tab = {"id": 63, "title": "Neon chat - Gemini", "url": GEMINI_CHAT, "owner": None}
+    bridge = FakeLinkBridge([tab])
+    args = cli.build_arg_parser().parse_args(["--no-open", "--task", "Continue working"])
+    ctx = ExecutionContext(tmp_path, tmp_path, tmp_path, bridge=bridge)
+    ctx.session_tag = "mine-0000"
+    monkeypatch.setattr(cli, "_relay_commands", lambda session: 0)
+    assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
+    assert bridge.methods == ["chat.tabs", "chat.link", "neon.send"]
+    assert bridge.sent[-1]["tab_id"] == 63
+    assert "new_chat" not in bridge.sent[-1]
+    assert bridge.sent[-1]["text"].startswith(RECONNECT_HEADER)
 
 
 def test_carrying_on_links_the_last_chat_where_it_is_open_unless_another_terminal_has_it(tmp_path, clipboard_spy):
