@@ -10,17 +10,15 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
+  <!-- Icons only: each name is a tooltip (data-tip) and, for screen readers, hidden text. -->
   <aside class="rail">
-    <div class="brand"><span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg></span>chatcode</div>
-    <div class="nav-group">
-      <div class="rail-label">Workspace</div>
-      <nav aria-label="Workspace">
-        <button id="nav-tree" class="nav-item active"><svg class="icon" aria-hidden="true"><use href="/icons.svg#tree"></use></svg> Working tree <span id="nav-count" class="nav-count">0</span></button>
-        <button id="nav-history" class="nav-item"><svg class="icon" aria-hidden="true"><use href="/icons.svg#history"></use></svg> Commit history</button>
-        <button id="nav-chat" class="nav-item"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg> Chat <span id="chat-unread" class="nav-count" hidden>0</span></button>
-      </nav>
-    </div>
-    <div class="rail-bottom"><button id="shortcuts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg> Shortcuts</button><div class="session" id="session"><span class="lamp"></span> <span id="session-name">Local workspace</span></div></div>
+    <div class="brand" data-tip="chatcode"><span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg></span><span class="sr-only">chatcode</span></div>
+    <nav aria-label="Workspace">
+      <button id="nav-tree" class="nav-item active" data-tip="Working tree"><svg class="icon" aria-hidden="true"><use href="/icons.svg#tree"></use></svg><span class="sr-only">Working tree</span> <span id="nav-count" class="nav-count">0</span></button>
+      <button id="nav-history" class="nav-item" data-tip="Commit history"><svg class="icon" aria-hidden="true"><use href="/icons.svg#history"></use></svg><span class="sr-only">Commit history</span></button>
+      <button id="nav-chat" class="nav-item" data-tip="Chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg><span class="sr-only">Chat</span> <span id="chat-unread" class="nav-count" hidden>0</span></button>
+    </nav>
+    <div class="rail-bottom"><button id="shortcuts" data-tip="Keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg><span class="sr-only">Keyboard shortcuts</span></button><div class="session" id="session" data-tip="Local workspace"><span class="lamp"></span><span id="session-name" class="sr-only">Local workspace</span></div></div>
   </aside>
   <main>
     <!-- The folder and its branch on the left, Git's actions on the right; the page itself starts below. -->

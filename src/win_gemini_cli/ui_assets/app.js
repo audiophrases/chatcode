@@ -224,7 +224,9 @@ function render() {
   $("staged-count").textContent = r.files.filter(f => f.index !== ".").length;
   $("ahead-count").textContent = r.upstream ? r.ahead + " / " + r.behind : "—";
   $("ahead-count").title = r.upstream ? "Compared with " + r.upstream + " as of the last fetch" : "No tracking branch";
-  $("nav-count").textContent = r.files.length;
+  const changed = r.files.length;
+  $("nav-count").textContent = changed > 99 ? "99+" : changed;
+  $("nav-tree").dataset.tip = "Working tree\n" + changed + (changed === 1 ? " changed file" : " changed files");
   $("page-title").textContent = view === "chat" ? "Chat" : history ? "Commit history" : "Source control";
   $("list-title").textContent = history ? "History" : "Changes";
   $("list-icon").replaceChildren(icon(history ? "history" : "layers"));
@@ -646,8 +648,9 @@ function renderChat(changed = []) {
   const unread = all.filter(e => e.id > chat.seen && e.role === "assistant").length;
   chat.waiting = all.filter(e => e.role === "approval" && e.state === "waiting").length;
   const badge = $("chat-unread");
-  badge.textContent = chat.waiting ? "!" : String(unread);
-  badge.title = chat.waiting ? "A tool call is waiting for your approval" : unread + (unread === 1 ? " new reply" : " new replies");
+  badge.textContent = chat.waiting ? "!" : unread > 99 ? "99+" : String(unread);
+  $("nav-chat").dataset.tip = "Chat" + (chat.waiting ? "\nA tool call is waiting for your approval"
+    : unread ? "\n" + unread + (unread === 1 ? " new reply" : " new replies") : "");
   badge.classList.toggle("attention", chat.waiting > 0);
   badge.hidden = !chat.waiting && !unread;
   document.title = (chat.waiting ? "Approval needed · " : "") + pageTitle;
@@ -794,12 +797,9 @@ function setSessionColor(color, pair) {
   document.documentElement.style.setProperty("--session", color || "");
   if (!color) document.documentElement.style.removeProperty("--session");
   $("favicon").href = chatcodeIcon(color || BRAND_COLOR);
-  const name = $("session-name");
-  if (color) {
-    const tag = node("code", "", pair.tag);
-    name.replaceChildren("Session ", tag);
-    $("session").title = "This terminal's color: its chat tab in Chrome has the same color.";
-  } else name.textContent = "Local workspace";
+  const label = color ? "Session " + pair.tag : "Local workspace";
+  $("session-name").textContent = label;
+  $("session").dataset.tip = color ? label + "\nThis terminal's color: its chat tab in Chrome has the same color." : label;
 }
 
 // The chats open in Chrome, each in the color of the terminal it works for, to link one to this terminal.
