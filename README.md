@@ -4,7 +4,7 @@ chatcode gives a web chat access to local Windows tools through a reviewed tool-
 
 ## Choose a chat
 
-Run `chatcode` and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. The chat runs in an existing linked Chrome tab or a new background tab beside the chatcode web UI, so the web UI stays in front. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
+Run `chatcode` in any folder (or run `chatcode --install-context-menu` once to add **Open with chatcode** to the Windows Explorer folder right-click menu) and it works with Gemini for you. It types the startup prompt, each tool result and your follow-up tasks into a Gemini chat in Chrome, and reads the replies back, so nothing needs copying. The chat runs in an existing linked Chrome tab or a new background tab beside the chatcode web UI, so the web UI stays in front. This needs the [Chrome extension](chrome-extension/README.md), loaded once and reloaded after each update, and Chrome signed in to Gemini. If the extension is not connected yet, `chatcode` waits for it at startup; press any key to use the clipboard instead. Whenever a message cannot be typed in, it goes to the clipboard and the terminal says why.
 
 To use another chat, pick it in the web UI: the globe menu in the chat view's header, next to **New chat**.
 

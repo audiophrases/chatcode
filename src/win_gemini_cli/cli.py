@@ -25,7 +25,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, chat_targets, clipboard, last_chats
+from . import __version__, chat_targets, clipboard, context_menu, last_chats
 from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, preview_mime, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
@@ -2326,6 +2326,20 @@ def _run_self_update(source_arg: str | None) -> int:
 
 
 def run_interactive_relay(args: argparse.Namespace) -> int:
+    if args.install_context_menu:
+        exe_path = context_menu.install_context_menu(get_app_data_dir())
+        console.print(
+            f"[green]Added '{context_menu.MENU_LABEL}' to the Windows Explorer folder right-click menu[/green] "
+            f"([bold]{exe_path}[/bold])."
+        )
+        return 0
+    if args.uninstall_context_menu:
+        removed = context_menu.uninstall_context_menu(get_app_data_dir())
+        if removed:
+            console.print(f"[green]Removed '{context_menu.MENU_LABEL}' from the Windows Explorer right-click menu.[/green]")
+        else:
+            console.print("[dim]No chatcode context menu entry was registered.[/dim]")
+        return 0
     if args.update:
         return _run_self_update(args.source)
 
@@ -2693,6 +2707,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--print-tools", action="store_true", help="Print available Windows tools and exit.")
     parser.add_argument("--print-prompt", action="store_true", help="Print the Turn-0 bootstrap prompt and exit.")
+    parser.add_argument(
+        "--install-context-menu",
+        action="store_true",
+        help="Add 'Open with chatcode' to the Windows Explorer folder right-click menu.",
+    )
+    parser.add_argument(
+        "--uninstall-context-menu",
+        action="store_true",
+        help="Remove 'Open with chatcode' from the Windows Explorer folder right-click menu.",
+    )
     parser.add_argument("--update", action="store_true", help="Pull and reinstall the latest chatcode via install.bat.")
     parser.add_argument("--source", default=None, help="Optional source directory for --update.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")

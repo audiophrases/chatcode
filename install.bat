@@ -174,6 +174,9 @@ if "%GLOBAL_INSTALL%"=="1" (
     echo     chatcode
     echo - Open source control in your browser from a Git repository:
     echo     chatcode --ui
+    echo - Add or remove 'Open with chatcode' in Windows Explorer right-click menu:
+    echo     chatcode --install-context-menu
+    echo     chatcode --uninstall-context-menu
     echo - Future one-command update from anywhere:
     echo     chatcode --update
     echo - Or double-click anytime:
