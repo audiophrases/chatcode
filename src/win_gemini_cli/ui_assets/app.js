@@ -726,7 +726,7 @@ async function answerApproval(id, decision, actions) {
 }
 
 const noticeActions = {retrieve: "Retry retrieving answer", resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
-  run_again: "Run them again",
+  run_again: "Run them again", clipboard: "Run the copied calls", copy: "Copy it again",
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
   resume_last: "Carry on there", show_chat: "Show the chat window", new_chat: "Start a new chat"};
 

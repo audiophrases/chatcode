@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -49,6 +50,7 @@ from .protocol import (
     format_parse_error,
     format_relay_reminder,
     format_session_change,
+    is_relay_prompt,
     prepare_tool_results,
     parse_relay_message,
     reinforce_gemini_relay,
@@ -442,6 +444,11 @@ class RelaySession:
     # The batch that ran here last, since the user's last message: its calls (without their ids), whether every one
     # succeeded, and when it ran. The same batch again straight after is held when it would change something.
     last_batch: tuple[str, bool, str] | None = None
+    # Every batch that ran here this run (its calls without ids), with when: a copy of one of them is of an old answer.
+    ran_batches: dict[str, str] = field(default_factory=dict)
+    # This terminal's last message for the chat waits on the clipboard for the user to paste: another terminal's
+    # message copied over it is worth a warning.
+    awaiting_paste: bool = False
     # Session tags this terminal answers to besides its own: those of chats whose calls the user ran here.
     accepted_tags: set[str] = field(default_factory=set)
     # The user linked a chat that is under way: their next message comes with the startup prompt.
@@ -564,6 +571,7 @@ def _deliver(
         else:
             ap.auto_turns = ap.auto_turns + 1 if automatic else 0
             session.relay_state.remember_outbound(text)
+            session.awaiting_paste = False
             if receipt.cleared_draft:
                 _note_cleared_draft(session, receipt.cleared_draft)
             where = escape(receipt.title or "the chat tab")
@@ -579,11 +587,13 @@ def _deliver(
         session.relay_state.publish_outbound(text)
     except clipboard.ClipboardError as exc:
         session.relay_state.remember_outbound(text)
+        session.awaiting_paste = False
         console.print(f"[red]Clipboard write failed: {escape(str(exc))}[/red]")
         console.print(Panel(Text(text), title="Copy Manually", border_style="yellow"))
         via = "failed"
     else:
         via = "clipboard"
+        session.awaiting_paste = True
         console.print(f"[bold green]✓ Copied {escape(what)} ({len(text)} chars) to clipboard.[/bold green]")
         if check_draft:
             console.print("Check the latest chat turn and draft. If the text is missing, paste it with Ctrl+V.")
@@ -715,6 +725,42 @@ def _repeats_last_batch(session: RelaySession, calls: list[ToolCall]) -> bool:
     last = session.last_batch
     return (last is not None and last[1] and last[0] == _batch_signature(calls)
             and any(_changes_something(call, session.runner.tool_map) for call in calls))
+
+
+def _copied_calls_refusal(session: RelaySession, parsed: Any) -> str:
+    """Why tool calls copied while the extension reads this terminal's chat do not run by themselves, or "".
+
+    The chat's answers come from its page then, so a copy is most likely the user's own, made for another reason: an
+    earlier answer, or relay JSON found elsewhere (chatcode's own tests have some). A new batch tagged for this
+    terminal still runs: the user copies it when the page could not be read."""
+    when = session.ran_batches.get(_batch_signature(parsed.tool_calls))
+    if when:
+        return f"The copied tool calls already ran here at {when}: the copy is of an earlier answer. They did not run again."
+    if not parsed.session and session.runner.ctx.session_tag:  # the startup prompt asked the chat for the tag
+        return ("The copied tool calls have no session tag, and this terminal reads its chat's answers from the chat "
+                "page, so they did not run.")
+    return ""
+
+
+_SESSION_IN_MESSAGE = re.compile(r"\bsession: `?([\w.-]+)")
+
+
+def _note_clipboard_replaced(session: RelaySession, text: str) -> None:
+    """Warn when another terminal's message for its chat was copied over this terminal's before the user pasted it.
+    Pasted into this terminal's chat, it would tell that chat about another folder's work."""
+    head = text.lstrip()[:400]
+    if not session.awaiting_paste or not (is_relay_prompt(head) or head.startswith(USER_TASK_HEADER)):
+        return
+    session.awaiting_paste = False  # say it once
+    match = _SESSION_IN_MESSAGE.search(head)
+    other = next((info for info in _other_terminals(session) if match and info.tag == match.group(1)), None)
+    who = f"The terminal in {other.folder} copied its message for its own chat" if other else \
+        "Another chatcode message was copied"
+    message = (f"{who} over this terminal's message, which was waiting on the clipboard for you to paste. Paste that "
+               "one only into its own chat. If this terminal's message is not in its chat yet, copy it again first: "
+               "press [r], or choose Copy the last message.")
+    console.print(f"[bold yellow]{escape(message)}[/bold yellow]")
+    session.chat_log.add("notice", message, actions=["copy"], alert=True)
 
 
 def _drop_held_repeat(session: RelaySession) -> None:
@@ -940,7 +986,11 @@ def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipbo
 
 def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown: str = "") -> None:
     runner, relay_state, chat_log = session.runner, session.relay_state, session.chat_log
+    if source == "clipboard":
+        _note_clipboard_replaced(session, text)
     parsed = parse_relay_message(text, from_chat=source == "browser")
+    if source == "browser" or parsed.kind != "ignored":
+        session.awaiting_paste = False  # the chat has answered
     if parsed.kind == "ignored":
         if source == "browser":
             _print_chat_answer(text, markdown=markdown)
@@ -1004,6 +1054,11 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         return
 
     # parsed.kind == "tool_calls"
+    refusal = _copied_calls_refusal(session, parsed) if source == "clipboard" and session.autopilot.active else ""
+    if refusal:
+        console.print(f"[yellow]{escape(refusal)}[/yellow] " + r"[dim]Press \[p] to run them anyway.[/dim]")
+        chat_log.add("notice", refusal, actions=["clipboard"])
+        return
     if source != "manual" and _repeats_last_batch(session, parsed.tool_calls):
         _hold_reply(session, text, parsed, "repeat")
         return
@@ -1035,8 +1090,9 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     outcomes = runner.execute_batch(parsed.tool_calls, confirm_fn=confirm, thought=parsed.thought,
                                     on_start=on_start, on_finish=on_finish)
     chat_log.update(tool_entry, state="done")
-    session.last_batch = (_batch_signature(parsed.tool_calls), all(out.status == "ok" for out in outcomes),
-                          time.strftime("%H:%M:%S"))
+    signature, ran_at = _batch_signature(parsed.tool_calls), time.strftime("%H:%M:%S")
+    session.last_batch = (signature, all(out.status == "ok" for out in outcomes), ran_at)
+    session.ran_batches[signature] = ran_at
 
     summary_table = Table(box=box.SIMPLE, show_header=True)
     summary_table.add_column("ID", style="dim")
@@ -1755,6 +1811,7 @@ def _web_action(session: RelaySession, action: str) -> None:
         except clipboard.ClipboardError as exc:
             chat_log.add("notice", f"Could not copy the last message: {exc}")
         else:
+            session.awaiting_paste = True
             console.print("[green]✓ Re-copied last outbound message to clipboard.[/green]")
             chat_log.add("notice", f"Copied the last message ({len(last):,} characters) to the clipboard.")
     elif action == "clipboard":
@@ -2034,6 +2091,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
             console.print("[yellow]Nothing outbound has been copied yet in this session.[/yellow]")
         else:
             relay_state.publish_outbound(relay_state.last_outbound_text)
+            session.awaiting_paste = True
             console.print("[green]✓ Re-copied last outbound message to clipboard.[/green]")
         return True
 

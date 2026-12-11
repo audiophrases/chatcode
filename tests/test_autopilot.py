@@ -1561,6 +1561,66 @@ def test_repeats_that_only_read_retry_a_failure_or_follow_the_users_message_stil
     assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "win-gemini-ok!!"
 
 
+def test_copies_made_while_the_page_is_read_run_only_when_new_and_tagged(tmp_path, clipboard_spy, capsys, monkeypatch):
+    monkeypatch.setattr("win_gemini_cli.autopilot.DUPLICATE_WINDOW_SEC", 0.0)  # as minutes after the answer
+    session = _session(tmp_path, FakeNeonBridge())
+    session.runner.mode = ApprovalMode.AUTO
+    session.runner.ctx.session_tag = "mine-0000"
+    session.autopilot.send("bootstrap", new_chat=True)
+    write = json.dumps({"protocol": "chatcode-relay/v1", "session": "mine-0000", "tool_calls": [
+        {"id": "call_1", "tool": "fs_write", "args": {"path": "log.txt", "content": "one", "overwrite": True}}]})
+    cli._handle_chat_reply(session, _reply("", write))  # the extension read the answer from the page: it ran
+    cli._deliver(session, cli._format_followup_task("Next one.", session.runner.ctx), "your task")
+    assert session.runner.total_calls == 1
+    capsys.readouterr()
+
+    # Later, the user copies that earlier answer from the page, Ctrl+C on the whole turn: it does not run again.
+    cli._handle_inbound_text(f"Here you go.\n\n```json\n{write}\n```", session, source="clipboard")
+    assert session.runner.total_calls == 1
+    out = _flat(capsys.readouterr().out)
+    assert "The copied tool calls already ran here at " in out and "Press [p] to run them anyway." in out
+    assert session.chat_log.snapshot()["entries"][-1]["actions"] == ["clipboard"]
+    # Nor does untagged relay JSON, as in chatcode's own tests.
+    cli._handle_inbound_text(CALL_JSON.replace("hello", "other"), session, source="clipboard")
+    assert session.runner.total_calls == 1 and "have no session tag" in _flat(capsys.readouterr().out)
+    # A new batch tagged for this terminal runs: the user copies it when the page could not be read.
+    cli._handle_inbound_text(_tagged("mine-0000", "x.txt"), session, source="clipboard")
+    assert session.runner.total_calls == 2
+    # [p] runs a copy anyway.
+    cli._handle_inbound_text(f"```json\n{write}\n```", session, source="manual")
+    assert session.runner.total_calls == 3
+
+
+def test_another_terminals_message_copied_over_this_ones_is_pointed_out(tmp_path, clipboard_spy, capsys):
+    session = _session(tmp_path, FakeNeonBridge(fail="Gemini did not confirm all image previews."))
+    session.runner.ctx.session_tag = "mine-0000"
+    session.registry = FakeRegistry(OTHER)
+    assert cli._deliver(session, cli._format_followup_task("Do it.", session.runner.ctx), "your task") == "clipboard"
+    assert session.awaiting_paste
+    # The user copies something of their own: nothing to say, they see what they paste.
+    cli._handle_inbound_text("some notes", session, source="clipboard")
+    assert session.awaiting_paste
+    capsys.readouterr()
+
+    # The other terminal could not type either, and copied its result over this terminal's message.
+    theirs = ("[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\ncwd: `D:/other` | session: other-1a2b | time: 20:09:55 | "
+              "calls: 1\n\n### call_1: `fs_read` -> OK (1ms)\n```text\nhi\n```")
+    cli._handle_inbound_text(theirs, session, source="clipboard")
+    out = _flat(capsys.readouterr().out)
+    assert "The terminal in D:/other copied its message for its own chat over this terminal's message" in out
+    assert "press [r], or choose Copy the last message" in out
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["actions"] == ["copy"] and not session.awaiting_paste
+    cli._handle_inbound_text(theirs.replace("20:09:55", "20:10:01"), session, source="clipboard")
+    assert "copied its message" not in capsys.readouterr().out  # said once
+
+    # [r] puts this terminal's message back, and the chat's answer ends the wait.
+    cli._handle_command_action("r", session)
+    assert session.awaiting_paste and clipboard_spy[-1] == clipboard_spy[0]
+    cli._handle_inbound_text('```json\n{"final_answer": "Done."}\n```', session, source="clipboard")
+    assert not session.awaiting_paste
+
+
 def test_a_chat_tagged_for_another_session_can_be_asked_to_use_this_ones(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
