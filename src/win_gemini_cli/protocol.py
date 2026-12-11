@@ -673,6 +673,31 @@ Tools
 {task_section}"""
 
 
+GEMINI_RELAY_REMINDER = (
+    "ChatCode relay reminder: Local Windows tools are provided by the external ChatCode runner, not your native "
+    "Gemini tool list. For local work, output one fenced JSON object with protocol, session and tool_calls; "
+    "ChatCode executes it and returns the results. Do not use Canvas, Google Docs or native media/cloud tools "
+    "for local work, or ask the user to run commands. Continue the current task from verified results. "
+    "Do not repeat completed operations or exceed the user's authorization. Answer normally when finished."
+)
+
+
+def reinforce_gemini_relay(text: str) -> str:
+    """Keep the relay instructions in each Gemini message, preserving its header and payload on resends."""
+    if GEMINI_RELAY_REMINDER in text:
+        return text
+    if text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER)):
+        # Keep the opening and the final task section intact; strengthen the initial tool instructions.
+        separator = "\n\nSend tool calls in a JSON block"
+        if separator in text:
+            return text.replace(separator, f"\n\n{GEMINI_RELAY_REMINDER}{separator}", 1)
+    header, newline, body = text.partition("\n")
+    if newline and (is_relay_prompt(header) or _USER_TASK_RE.match(header)):
+        return f"{header}\n\n{GEMINI_RELAY_REMINDER}\n{body}"
+    # Arbitrary clipboard text is not necessarily a relay message; leave it untouched.
+    return text
+
+
 def format_relay_reminder(ctx: ExecutionContext) -> str:
     """Restore the local relay workflow without restarting the task or repeating completed work."""
     session = f" | session: {ctx.session_tag}" if ctx.session_tag else ""

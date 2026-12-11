@@ -20,7 +20,8 @@ from win_gemini_cli.autopilot import CLOSED_TAB, ChatAutopilot, GeminiAutopilot,
 from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BridgeEvent, BrowserBridge
 from win_gemini_cli.last_chats import LastChat
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
-from win_gemini_cli.protocol import BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER, parse_relay_message
+from win_gemini_cli.protocol import (BOOTSTRAP_HEADER, GEMINI_RELAY_REMINDER, RECONNECT_HEADER, USER_TASK_HEADER,
+                                     parse_relay_message, reinforce_gemini_relay)
 from win_gemini_cli.runner import RelayRunner
 from win_gemini_cli.sessions import COLOR_HEX, SessionInfo
 
@@ -189,6 +190,8 @@ def test_default_watch_session_types_the_bootstrap_into_gemini(tmp_path, clipboa
     monkeypatch.setattr(cli, "_relay_commands", check_session)
     assert cli._run_relay_session(args, ctx, ApprovalMode.TIERED, [], True) == 0
     assert len(bridge.sent) == 1 and bridge.sent[0]["new_chat"] and "Check my files" in bridge.sent[0]["text"]
+    assert bridge.sent[0]["text"].count(GEMINI_RELAY_REMINDER) == 1
+    assert bridge.sent[0]["text"].endswith("## Task\nCheck my files")
     assert not clipboard_spy
 
 
@@ -351,6 +354,7 @@ def test_picking_a_chat_in_the_web_ui_starts_a_relay_chat_there(tmp_path, clipbo
     assert (ap.provider, ap.name, ap.chat_url) == ("web", "ChatGPT", "https://chatgpt.com/")
     assert bridge.providers == ["web"] and bridge.methods == ["chat.send"]
     sent = bridge.sent[-1]
+    assert GEMINI_RELAY_REMINDER not in sent["text"]
     assert sent["new_chat"] and sent["url"] == "https://chatgpt.com/" and sent["selectors"]["composer"]
     assert BOOTSTRAP_HEADER in sent["text"]
     assert ap.tab_id == 77 and not clipboard_spy
@@ -856,6 +860,8 @@ def test_reply_from_gemini_runs_tools_and_types_the_result_back(tmp_path: Path, 
     sent = bridge.sent[0]
     assert sent["text"].startswith("[WINDOWS TOOL RESULT | chatcode-relay/v1]")
     assert "win-gemini-ok" in sent["text"]
+    assert sent["text"].count(GEMINI_RELAY_REMINDER) == 1
+    assert reinforce_gemini_relay(sent["text"]) == sent["text"]
     assert sent["tab_id"] == 41 and sent["chat_path"] == "/app/abc123"  # back to the chat it came from
     assert clipboard_spy == []  # nothing to paste by hand
     assert session.relay_state.last_outbound_text == sent["text"]  # [r] can still copy it
@@ -1099,6 +1105,7 @@ def test_autopilot_pauses_after_max_turns_and_g_resumes(tmp_path: Path, clipboar
     assert cli._handle_command_action("g", session)
     assert session.autopilot.enabled and session.autopilot.auto_turns == 0
     assert len(bridge.sent) == 3 and session.held_outbound is None
+    assert bridge.sent[-1]["text"].count(GEMINI_RELAY_REMINDER) == 1
 
 
 def test_the_web_ui_can_turn_a_paused_autopilot_back_on(tmp_path: Path, clipboard_spy: list[str]):
@@ -1238,6 +1245,7 @@ def test_web_ui_chat_records_the_conversation_and_delivers_messages(tmp_path: Pa
     cli._deliver_web_messages(session)
     assert bridge.sent[-1]["text"].startswith("[USER TASK | chatcode-relay/v1]")
     assert bridge.sent[-1]["text"].endswith("read hello.txt")
+    assert bridge.sent[-1]["text"].count(GEMINI_RELAY_REMINDER) == 1
     cli._handle_chat_reply(session, _reply("Let me look.", CALL_JSON))
     cli._handle_chat_reply(session, _reply("It says win-gemini-ok."))
     session.chat_log.submit("", new_chat=True)
@@ -1259,6 +1267,7 @@ def test_web_ui_chat_records_the_conversation_and_delivers_messages(tmp_path: Pa
     session.chat_log.submit("now by clipboard")
     cli._deliver_web_messages(session)
     assert clipboard_spy[-1].endswith("now by clipboard")
+    assert clipboard_spy[-1].count(GEMINI_RELAY_REMINDER) == 1
     assert session.chat_log.snapshot()["entries"][-1]["state"] == "clipboard"
 
 

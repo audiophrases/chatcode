@@ -51,6 +51,7 @@ from .protocol import (
     format_session_change,
     prepare_tool_results,
     parse_relay_message,
+    reinforce_gemini_relay,
 )
 from .runner import RelayRunner
 from .safety import SafetyAssessment
@@ -529,6 +530,8 @@ def _deliver(
             session.testing_task = "\n## Task\n" in text
         elif text.startswith(USER_TASK_HEADER):
             session.testing_task = True
+    if ap.provider == "gemini":
+        text = reinforce_gemini_relay(text)
     check_draft = False
     browser_error = ""
     if ap.active and automatic and ap.auto_turns >= ap.max_auto_turns:
