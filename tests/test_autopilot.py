@@ -908,6 +908,7 @@ def test_a_bug_while_handling_a_message_is_reported_and_the_session_goes_on(tmp_
 @pytest.mark.parametrize("reply", [
     "I don't have direct access to run commands on your local Windows PC in this turn.",
     "I seem to be encountering an error. Can I try something else for you?",
+    "I encountered an error doing what you asked. Could you try again?",
     "I can’t access your local files.",
 ])
 def test_gemini_gets_one_local_relay_reminder_per_task(tmp_path, clipboard_spy, reply):
@@ -920,17 +921,41 @@ def test_gemini_gets_one_local_relay_reminder_per_task(tmp_path, clipboard_spy, 
     assert len(bridge.sent) == 1 and session.gemini_reminder_sent
     reminder = bridge.sent[-1]
     assert reminder["tab_id"] == 41 and "new_chat" not in reminder
-    assert '"session": "mine-0000"' in reminder["text"]
-    assert "Do not repeat completed operations" in reminder["text"]
-    assert "local Windows PC" in reminder["text"] and "tool_calls" in reminder["text"]
+    assert "session: mine-0000" in reminder["text"] and "Do not repeat completed operations" in reminder["text"]
+    if "error" in reply:  # what the user would type to get Gemini going again
+        assert reminder["text"].startswith(USER_TASK_HEADER) and reminder["text"].endswith("\n\ncontinue")
+        assert GEMINI_RELAY_REMINDER in reminder["text"]
+    else:
+        assert '"session": "mine-0000"' in reminder["text"]
+        assert "local Windows PC" in reminder["text"] and "tool_calls" in reminder["text"]
     cli._handle_chat_reply(session, _reply(reply, turn_id="error-2"))
     assert len(bridge.sent) == 1  # no endless automatic reminders
+    notice = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"][-1]
+    assert "again, after chatcode's automatic message. Nothing more was sent" in notice["text"]
+    assert notice["actions"] == ["resend"] and notice["alert"]
     cli._handle_chat_reply(session, _reply(code=CALL_JSON, turn_id="recovered"))
     assert session.runner.total_calls == 1 and len(bridge.sent) == 2
+    # Working again: a later error in the same task has its own reminder.
+    cli._handle_chat_reply(session, _reply(reply, turn_id="error-3"))
+    assert len(bridge.sent) == 3 and bridge.sent[-1]["text"] == reminder["text"]
     cli._deliver(session, cli._task_message(session, "Check another file"), "your task")
     assert not session.gemini_reminder_sent
     cli._handle_chat_reply(session, _reply(reply, turn_id="new-task-error"))
-    assert len(bridge.sent) == 4 and session.gemini_reminder_sent
+    assert len(bridge.sent) == 5 and session.gemini_reminder_sent
+
+
+@pytest.mark.parametrize("reply", [
+    "I ran the importer and it encountered an error on row 3.",
+    "Done. Try again with the new file if something else breaks.",
+    "The import encountered an error at first: the header row was missing. I added it, reran the script and all 24 "
+    "grades now match. Try again with the next file whenever you like.",
+])
+def test_an_answer_that_only_mentions_an_error_is_not_a_gemini_error(tmp_path, clipboard_spy, reply):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.autopilot.link(GEMINI_TAB, "/app/abc123")
+    cli._handle_chat_reply(session, _reply(reply))
+    assert not bridge.sent and not session.gemini_reminder_sent
 
 
 def test_gemini_does_not_send_reminder_for_an_unsolicited_reply(tmp_path, clipboard_spy):

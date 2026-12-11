@@ -424,7 +424,8 @@ class RelaySession:
     autopilot: ChatAutopilot
     auto_watch: bool
     parse_errors_in_row: int = 0
-    gemini_reminder_sent: bool = False  # at most one automatic protocol reminder per user task
+    # An automatic protocol reminder went to Gemini, and no tool call has run since: it sends no second one.
+    gemini_reminder_sent: bool = False
     # A message left on the clipboard when the autopilot paused itself; [g] sends it once resumed.
     held_outbound: tuple[str, str, tuple[Path, ...]] | None = None
     last_images: tuple[Path, ...] = ()
@@ -808,11 +809,24 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         _report_handler_error(session, "the chat's reply", exc)
 
 
+# Gemini's canned replies when its own tools fail, such as "I seem to be encountering an error. Can I try something
+# else for you?" and "I encountered an error doing what you asked. Could you try again?" (Dec 2026): a short reply
+# that names an error and offers to try again or try something else.
+_GEMINI_ERROR = re.compile(r"\b(?:encounter(?:ed|ing)? an error|ran into (?:an error|a problem)|something went wrong|"
+                           r"having a hard time fulfilling)\b")
+_GEMINI_ERROR_OFFER = re.compile(r"\b(?:try (?:it |that |this )?again|try your request again|something else)\b")
+
+
+def _gemini_generic_error(text: str) -> bool:
+    plain = " ".join(text.casefold().replace("’", "'").split())
+    return len(plain) <= 160 and bool(_GEMINI_ERROR.search(plain) and _GEMINI_ERROR_OFFER.search(plain))
+
+
 def _gemini_needs_relay_reminder(text: str) -> bool:
     """Recognize Gemini's explicit local-access denial or generic native error, not ordinary answers."""
-    plain = " ".join(text.casefold().replace("’", "'").split())
-    if plain.rstrip(".?!") == "i seem to be encountering an error. can i try something else for you":
+    if _gemini_generic_error(text):
         return True
+    plain = " ".join(text.casefold().replace("’", "'").split())
     denial = any(phrase in plain for phrase in (
         "i don't have direct access", "i do not have direct access", "i don't have access",
         "i do not have access", "i cannot access", "i can't access", "i cannot run commands",
@@ -868,15 +882,32 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     ap.note_reply(data)
     markdown = data.get("markdown") if isinstance(data.get("markdown"), str) else ""
     if (ap.provider == "gemini" and ap.active and mine and data.get("answered_send") is True
-            and parsed.kind == "ignored" and not session.gemini_reminder_sent
-            and _gemini_needs_relay_reminder(text)):
-        session.gemini_reminder_sent = True
+            and parsed.kind == "ignored" and _gemini_needs_relay_reminder(text)):
+        error = _gemini_generic_error(text)
+        if session.gemini_reminder_sent:
+            # Its answer to the reminder or "continue": one more would only loop. Shown as any answer, then the user
+            # decides.
+            _handle_inbound_text(text, session, source="browser", markdown=markdown)
+            if not session.testing_task:
+                notice = (f"Gemini {'replied with an error' if error else 'said it cannot reach this PC'} again, "
+                          "after chatcode's automatic message. Nothing more was sent: send Gemini a message, or send "
+                          "the last one again.")
+                console.print(f"[yellow]{escape(notice)}[/yellow]")
+                session.chat_log.add("notice", notice, actions=["resend"], alert=True)
+            return
         _print_chat_answer(text, markdown=markdown)
         session.chat_log.add("assistant", (markdown or text).strip(), markdown=bool(markdown.strip()))
-        notice = "Gemini appears to have lost the local relay context. Sending one automatic reminder."
+        session.gemini_reminder_sent = True
+        if error:
+            # What the user would type: "continue" gets Gemini going again, as a task with the relay reminder.
+            notice = "Gemini replied with an error instead of carrying on. Sending “continue” for you."
+            message, what = _format_followup_task("continue", ctx), "“continue”"
+        else:
+            notice = "Gemini appears to have lost the local relay context. Sending one automatic reminder."
+            message, what = format_relay_reminder(ctx), "the local relay reminder"
         console.print(f"[yellow]{notice}[/yellow]")
         session.chat_log.add("notice", notice)
-        _deliver(session, format_relay_reminder(ctx), "the local relay reminder", automatic=True)
+        _deliver(session, message, what, automatic=True)
         return
     _handle_inbound_text(text, session, source="browser", markdown=markdown)
 
@@ -1107,6 +1138,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     signature, ran_at = _batch_signature(parsed.tool_calls), time.strftime("%H:%M:%S")
     session.last_batch = (signature, all(out.status == "ok" for out in outcomes), ran_at)
     session.ran_batches[signature] = ran_at
+    session.gemini_reminder_sent = False  # the chat is working again: a later error may have its own reminder
 
     summary_table = Table(box=box.SIMPLE, show_header=True)
     summary_table.add_column("ID", style="dim")
