@@ -47,6 +47,7 @@ from .protocol import (
     USER_TASK_HEADER,
     build_bootstrap_prompt,
     format_parse_error,
+    format_relay_reminder,
     format_session_change,
     prepare_tool_results,
     parse_relay_message,
@@ -417,6 +418,7 @@ class RelaySession:
     autopilot: ChatAutopilot
     auto_watch: bool
     parse_errors_in_row: int = 0
+    gemini_reminder_sent: bool = False  # at most one automatic protocol reminder per user task
     # A message left on the clipboard when the autopilot paused itself; [g] sends it once resumed.
     held_outbound: tuple[str, str, tuple[Path, ...]] | None = None
     last_images: tuple[Path, ...] = ()
@@ -469,6 +471,7 @@ class RelaySession:
     def changed_conversation(self) -> None:
         """Stop automatic follow-ups for the old chat and keep its images out of a resend."""
         self.testing_task = False
+        self.gemini_reminder_sent = False
         self.held_outbound = None
         if self.last_images:
             self.last_images = ()
@@ -519,6 +522,8 @@ def _deliver(
     """
     ap = session.autopilot
     session.last_images = images
+    if new_chat or (not automatic and text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER))):
+        session.gemini_reminder_sent = False
     if session.runner.ctx.test_loop:
         if text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER)):
             session.testing_task = "\n## Task\n" in text
@@ -692,6 +697,23 @@ def _handle_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         _report_handler_error(session, "the chat's reply", exc)
 
 
+def _gemini_needs_relay_reminder(text: str) -> bool:
+    """Recognize Gemini's explicit local-access denial or generic native error, not ordinary answers."""
+    plain = " ".join(text.casefold().replace("’", "'").split())
+    if plain.rstrip(".?!") == "i seem to be encountering an error. can i try something else for you":
+        return True
+    denial = any(phrase in plain for phrase in (
+        "i don't have direct access", "i do not have direct access", "i don't have access",
+        "i do not have access", "i cannot access", "i can't access", "i cannot run commands",
+        "i can't run commands", "i cannot execute commands", "i can't execute commands",
+        "i'm unable to access", "i am unable to access", "i don't have the ability to",
+        "i do not have the ability to",
+    ))
+    local = any(phrase in plain for phrase in ("local windows", "local pc", "local computer", "your computer",
+                                                "your windows", "your local", "powershell", "local files"))
+    return denial and local
+
+
 def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     ap = session.autopilot
     if not ap.accepts_reply(data) or ap.is_stale(data):
@@ -734,6 +756,17 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         return
     ap.note_reply(data)
     markdown = data.get("markdown") if isinstance(data.get("markdown"), str) else ""
+    if (ap.provider == "gemini" and ap.active and mine and data.get("answered_send") is True
+            and parsed.kind == "ignored" and not session.gemini_reminder_sent
+            and _gemini_needs_relay_reminder(text)):
+        session.gemini_reminder_sent = True
+        _print_chat_answer(text, markdown=markdown)
+        session.chat_log.add("assistant", (markdown or text).strip(), markdown=bool(markdown.strip()))
+        notice = "Gemini appears to have lost the local relay context. Sending one automatic reminder."
+        console.print(f"[yellow]{notice}[/yellow]")
+        session.chat_log.add("notice", notice)
+        _deliver(session, format_relay_reminder(ctx), "the local relay reminder", automatic=True)
+        return
     _handle_inbound_text(text, session, source="browser", markdown=markdown)
 
 

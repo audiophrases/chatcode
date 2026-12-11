@@ -899,6 +899,42 @@ def test_a_bug_while_handling_a_message_is_reported_and_the_session_goes_on(tmp_
     assert session.runner.total_calls == 1 and len(bridge.sent) == 1
 
 
+@pytest.mark.parametrize("reply", [
+    "I don't have direct access to run commands on your local Windows PC in this turn.",
+    "I seem to be encountering an error. Can I try something else for you?",
+    "I can’t access your local files.",
+])
+def test_gemini_gets_one_local_relay_reminder_per_task(tmp_path, clipboard_spy, reply):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "mine-0000"
+    session.autopilot.link(GEMINI_TAB, "/app/abc123")
+    cli._handle_chat_reply(session, _reply(reply, turn_id="error-1"))
+    assert session.runner.total_calls == 0
+    assert len(bridge.sent) == 1 and session.gemini_reminder_sent
+    reminder = bridge.sent[-1]
+    assert reminder["tab_id"] == 41 and "new_chat" not in reminder
+    assert '"session": "mine-0000"' in reminder["text"]
+    assert "Do not repeat completed operations" in reminder["text"]
+    assert "local Windows PC" in reminder["text"] and "tool_calls" in reminder["text"]
+    cli._handle_chat_reply(session, _reply(reply, turn_id="error-2"))
+    assert len(bridge.sent) == 1  # no endless automatic reminders
+    cli._handle_chat_reply(session, _reply(code=CALL_JSON, turn_id="recovered"))
+    assert session.runner.total_calls == 1 and len(bridge.sent) == 2
+    cli._deliver(session, cli._task_message(session, "Check another file"), "your task")
+    assert not session.gemini_reminder_sent
+    cli._handle_chat_reply(session, _reply(reply, turn_id="new-task-error"))
+    assert len(bridge.sent) == 4 and session.gemini_reminder_sent
+
+
+def test_gemini_does_not_send_reminder_for_an_unsolicited_reply(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.autopilot.link(GEMINI_TAB, "/app/abc123")
+    cli._handle_chat_reply(session, _reply("I can't access your local files.", answered_send=False))
+    assert not bridge.sent
+
+
 def test_final_answer_is_shown_and_nothing_is_sent(tmp_path: Path, clipboard_spy: list[str], capsys):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)

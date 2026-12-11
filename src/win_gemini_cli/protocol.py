@@ -673,6 +673,24 @@ Tools
 {task_section}"""
 
 
+def format_relay_reminder(ctx: ExecutionContext) -> str:
+    """Restore the local relay workflow without restarting the task or repeating completed work."""
+    session = f" | session: {ctx.session_tag}" if ctx.session_tag else ""
+    return (
+        f"{USER_TASK_HEADER}\ncwd: `{ctx.cwd.as_posix()}`{session}\n\n"
+        "Quick ChatCode reminder: this conversation is connected to a local Windows PC through the relay. "
+        "You can request real PowerShell commands and local file operations by sending tool-call JSON; "
+        "ChatCode executes them and returns [WINDOWS TOOL RESULT] messages. No direct computer access is needed.\n"
+        "Use the relay for local work, not Gemini Canvas, Google Docs, image generation or other native tools. "
+        "Use shell(command, timeout_sec), fs_read, fs_edit or fs_write as appropriate. "
+        "Observe the current folder and session above. Send one fenced JSON block, then wait for its results. "
+        "Example format only (choose the actual next command yourself):\n"
+        f"{_tool_call_example(ctx.session_tag)}\n"
+        "Continue the user's existing task from the latest verified tool results. Do not repeat completed operations, "
+        "claim unverified changes or broaden the user's authorization. If no further tools are needed, answer normally."
+    )
+
+
 def prepare_tool_results(
     outcomes: list[ToolCallOutcome],
     ctx: ExecutionContext | None,
