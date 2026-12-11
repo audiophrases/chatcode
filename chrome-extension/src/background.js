@@ -730,45 +730,13 @@ async function webChatRetrieve(params, link) {
   }
   const pending = link.pendingChat;
   const [injection] = await withTimeout(chrome.scripting.executeScript({
-    target: { tabId: tab.id }, func: retrieveChatAnswer,
-    args: [{ text: params.text, selectors: params.selectors || {}, url: tab.url }],
+    target: { tabId: tab.id }, func: deliverToChat,
+    args: [{ retrieve: true, text: params.text, selectors: params.selectors || {}, url: tab.url }],
   }), 15000, 'The chat page did not respond. Open its window and try again.');
   const answer = injection?.result;
   if (!answer || answer.error) throw new Error(answer?.error || 'No answer could be retrieved.');
   if (link.pendingChat === pending) link.pendingChat = null;
   return { ...answer, tab: tabSummary(tab), chat_path: tab.url, finished_at: Date.now() };
-}
-
-// Executed in the linked page. Never retrieve a reply to an earlier or different user message.
-function retrieveChatAnswer({ text, selectors, url }) {
-  const fail = error => ({ error });
-  if (location.href !== url) return fail('The chat changed address. Try again in the correct conversation.');
-  const canonical = value => String(value || '').normalize('NFC').replace(/[\s\p{Cf}]+/gu, '');
-  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
-  const all = selector => [...document.querySelectorAll(selector)].filter(visible);
-  const outermost = elements => elements.filter(el => !elements.some(other => other !== el && other.contains(el)));
-  try {
-    const users = outermost(all(selectors.user || '[data-message-author-role="user"], [data-message-role="user"], [data-role="user"], [data-testid="user-message"]'));
-    const last = users.at(-1);
-    if (!last || !canonical(text) || canonical(last.innerText) !== canonical(text)) {
-      return fail('The latest user message does not exactly match the last relay message. Nothing was run.');
-    }
-    if (all(selectors.busy || 'button[aria-label^="stop" i], [data-testid^="stop" i], [aria-busy="true"]').length) {
-      return fail('The chat is still answering. Try again when it has finished.');
-    }
-    const replies = outermost(all(selectors.reply || '[data-message-author-role="assistant"], [data-message-role="assistant"], [data-role="assistant"], [data-testid="assistant-message"]'));
-    const parts = replies.filter(el => !el.contains(last) && !last.contains(el) && (last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
-    const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
-    if (!answer) return fail('There is no completed answer after the last relay message yet.');
-    const code_blocks = parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
-      const code = pre.querySelector('code');
-      return { lang: code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '', code: (code || pre).textContent };
-    });
-    globalThis.__webAIChatDelivery = null;
-    return { text: answer, code_blocks };
-  } catch (error) {
-    return fail(String(error.message || error));
-  }
 }
 
 // Runs in the chat page's isolated world: has its watch (src/web-chat.js) report the answer now. False if no watch

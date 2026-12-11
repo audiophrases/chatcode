@@ -7,6 +7,7 @@
 //   the user and does not send the message again;
 // - the tab went to another conversation;
 // - no answer could be found on the page within 3 minutes, or none finished within 10.
+// With retrieve=true it only reads a completed reply to the latest, exactly matching message.
 // While it waits it reports what it sees (wg:chat-progress). chatcode's "Use the answer so far" sets
 // __webAIChatFinish to the delivery's id (src/background.js), and the answer then on the page is reported as it is.
 //
@@ -19,7 +20,7 @@
 // - the answer is the rendered markdown (or the conversation turn) that comes after your message.
 // The chat usually sits in a minimized window: src/neon-page.js keeps the page going there, and waits here
 // use the service worker's clock, as in src/neon.js.
-export async function deliverToChat({ url, text, selectors, submit, images = [], new_chat: newChat, delivery_id: deliveryId, site }) {
+export async function deliverToChat({ url, text, selectors, submit, retrieve = false, images = [], new_chat: newChat, delivery_id: deliveryId, site }) {
   site = site || location.host;
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
   const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
@@ -44,7 +45,9 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
   };
   try {
     const start = location.href;
-    if (start !== url) throw new Error(`The ${site} tab changed address before the message was typed.`);
+    if (start !== url) throw new Error(retrieve ? 'The chat changed address. Try again in the correct conversation.' :
+      `The ${site} tab changed address before the message was typed.`);
+    const chatgpt = location.origin === 'https://chatgpt.com';
     if (images.length && location.origin !== 'https://chatgpt.com') throw new Error('The image destination changed.');
     // Chrome holds back a hidden tab's timers: wake on the service worker's clock instead, and let the page catch
     // up on the frames and timers it was owed (src/neon-page.js).
@@ -78,7 +81,54 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // Text as a page may show it: rendered markdown drops the #, *, _ and backticks.
     const loose = s => canonical(s).replace(/[#*_`>~|\\-]/g, '');
     const textOf = el => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : el.innerText;
-    const busy = () => all(busySelector).length > 0;
+    const busy = () => all(busySelector).length > 0 || (chatgpt &&
+      all('[data-composer-footer-responsive] button:is([aria-label="Stop" i], [aria-label^="Stop generating" i])').length > 0);
+    const outermost = list => list.filter(el => !list.some(other => other !== el && other.contains(el)));
+    const follows = (first, el) => first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !first.contains(el) && !el.contains(first);
+    // ChatGPT can switch from its home page to the Codex transcript after submitting. Each keyed turn there
+    // contains the user's bubble, intermediate activity and a separately marked final answer.
+    const localUserSelector = '[data-local-conversation-user-anchor] [data-user-message-bubble="true"]';
+    let sawLocalTranscript = false;
+    const localChat = () => sawLocalTranscript ||= chatgpt &&
+      (location.pathname.startsWith('/local/') || Boolean(document.querySelector(localUserSelector)));
+    const latestLocalUser = () => all(localUserSelector).at(-1);
+    const localId = el => el?.closest('[data-history-message-id]')?.dataset.historyMessageId ||
+      el?.closest('[data-content-search-turn-key]')?.dataset.contentSearchTurnKey;
+    let submittedLocalId;
+    const expected = canonical(text);
+    const exactPrompt = el => {
+      if (!el || !expected) return false;
+      const body = el.matches(localUserSelector) && el.querySelector('[data-markdown-text-tone="user-message"]');
+      return canonical((body || el).innerText) === expected;
+    };
+    const matchesLocalUser = el => exactPrompt(el) && (!submittedLocalId || localId(el) === submittedLocalId);
+    const markedReplies = user => {
+      if (localChat()) {
+        const turn = user?.closest('[data-content-search-turn-key]');
+        if (!turn || !matchesLocalUser(user)) return [];
+        return all('[data-local-conversation-final-assistant="true"] [data-markdown-text-style="assistant-message"]', turn)
+          .filter(el => el.closest('[data-content-search-turn-key]') === turn && follows(user, el));
+      }
+      return all(replySelector).filter(el => follows(user, el));
+    };
+    const codeBlocks = parts => {
+      const selector = localChat() ? 'pre, code[data-language]' : 'pre';
+      return parts.flatMap(el => outermost([...el.querySelectorAll(selector)])).map(block => {
+        const code = block.querySelector('code') || block;
+        const lang = code.dataset.codeLanguage || code.dataset.language || (code.className.match(/language-([\w-]+)/) || [])[1] || '';
+        return { lang, code: code.textContent };
+      });
+    };
+    if (retrieve) {
+      const last = localChat() ? latestLocalUser() : outermost(all(userSelector)).at(-1);
+      if (!exactPrompt(last)) return { error: 'The latest user message does not exactly match the last relay message. Nothing was run.' };
+      if (busy()) return { error: 'The chat is still answering. Try again when it has finished.' };
+      const parts = outermost(markedReplies(last));
+      const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
+      if (!answer) return { error: 'There is no completed answer after the last relay message yet.' };
+      globalThis.__webAIChatDelivery = null;
+      return { text: answer, code_blocks: codeBlocks(parts) };
+    }
     // Check every selector before touching the draft: a typo fails here, with nothing typed.
     for (const [name, selector] of [['message box', editorSelector], ['reply', replySelector], ['send button', sendSelector],
       ['busy', busySelector], ['your message', userSelector]]) {
@@ -94,6 +144,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     const lookingSince = Date.now();
     const getEditor = () => {
       let editors = editorsFor(editorSelector);
+      if (!editors.length && chatgpt) editors = editorsFor('[data-codex-composer="true"]');
       // The site's own message box selector gets a few seconds to match while the page draws, then the one text box.
       if (!editors.length && selectors.composer && Date.now() - lookingSince >= 5000) editors = editorsFor(anyEditor);
       if (editors.length > 1) throw new Error(`More than one message box matched on ${site}. Set the message box selector.`);
@@ -106,7 +157,8 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     }
     // A chat just opened in a minimized window can take a while to draw its page.
     const editor = await waitFor(getEditor, 20_000);
-    if (!editor || location.href !== start) {
+    if (location.href !== start) fail(`The ${site} tab changed address while waiting for the message box.`, 'before-typing');
+    if (!editor) {
       const why = obstacle();
       throw new Error(`No message box found on ${site}: its page is "${(document.title.trim() || location.host).slice(0, 80)}" ` +
         `(${location.host}${location.pathname}).` + (why || ` Open the ${site} window from the taskbar to see what it shows.`));
@@ -125,7 +177,8 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       throw new Error(`${site}'s message box already holds text that chatcode did not type ("${words.length > 60 ? words.slice(0, 59) + '…' : words}"). ` +
         `Send or clear it in the ${site} window, then send again.`);
     }
-    const form = editor.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
+    const codexComposer = chatgpt && editor.matches('[data-codex-composer="true"]') && editor.closest('[data-composer-footer-responsive]');
+    const form = codexComposer || editor.closest('form, [data-type="unified-composer"], [data-testid="composer"]');
     const composer = form || editor.parentElement || editor;
     const fileChipSelector = '[data-testid*="file"], [data-test-id*="file"], [class*="attachment"], ' +
       '[class*="file-chip"], [class~="group/file"], [aria-label^="File:" i], a[download]';
@@ -136,7 +189,6 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
         .some(label => label?.includes(name))));
     const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i]', composer);
     const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i]', composer);
-    const chatgpt = location.origin === 'https://chatgpt.com';
     if ((submit || images.length) && ([...composer.querySelectorAll('input[type=file]')].some(el => el.files.length) ||
         (chatgpt && (thumbnails().length || removeButtons().length)))) {
       throw new Error(`${site}'s message box already has an attachment. Send or remove it in the ${site} window, then send again.`);
@@ -147,7 +199,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // their opening identifies them.
     const opening = loose(text).slice(0, 60);
     const firstLine = loose(text.split('\n').find(line => line.trim()) || '').slice(0, 24);
-    const matchesPrompt = el => loose(el.innerText).includes(opening);
+    const matchesPrompt = el => localChat() ? matchesLocalUser(el) : loose(el.innerText).includes(opening);
     // Without the site's own marking: each place the page shows the message's first line, widened to the
     // element that holds its opening. The message box and the copy some sites keep beside it to size it do not
     // count, nor does navigation. (Hidden-from-screen-readers does not mean hidden: a modal dialog, such as a
@@ -167,9 +219,9 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       return found.filter(el => !found.some(other => other !== el && el.contains(other)));
     };
     // A site may mark both a turn and the message inside it (ChatGPT's own pages differ signed in and out).
-    const outermost = list => list.filter(el => !list.some(other => other !== el && other.contains(el)));
-    const oldReplies = all(replySelector).length, oldUsers = outermost(all(userSelector)).length;
-    const oldCopies = shownCopies().length;
+    const userCount = () => localChat() ? all(localUserSelector).length : outermost(all(userSelector)).length;
+    const oldReplies = all(replySelector).length, oldUsers = userCount();
+    const oldCopies = localChat() ? 0 : shownCopies().length;
     // A page may show the message twice, as in a list of chats titled by their first message: the copy in the
     // conversation is the one closest to the message box.
     const depth = el => { let d = 0; for (let a = el; a; a = a.parentElement) d++; return d; };
@@ -179,6 +231,10 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // count on the turns before it still being drawn.
     const whole = loose(text);
     const promptTurn = () => {
+      if (localChat()) {
+        const last = newLocalUser();
+        return matchesLocalUser(last) ? last : null;
+      }
       const marked = outermost(all(userSelector));
       const last = marked.at(-1) ||
         shownCopies().reduce((best, el) => !best || nearEditor(el) >= nearEditor(best) ? el : best, null);
@@ -192,6 +248,10 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     const userTurns = () => {
       if (seen && Date.now() - seenAt < 50) return seen;
       seenAt = Date.now();
+      if (localChat()) {
+        const last = newLocalUser();
+        return seen = last ? [last] : [];
+      }
       const marked = outermost(all(userSelector)).slice(oldUsers);
       if (marked.length) return seen = marked;
       const copies = shownCopies().slice(oldCopies);
@@ -246,6 +306,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // The send button: the site's own, else a submit or "Send" button around the message box, else Enter.
     const waitedFrom = Date.now();
     const sendButtons = () => {
+      if (codexComposer) return all(anySend, codexComposer);
       if (selectors.send) {
         const given = all(selectors.send);
         if (given.length || Date.now() - waitedFrom < 1000) return given;
@@ -263,12 +324,25 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       const buttons = sendButtons();
       if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
       // No send button at all: most chats send on Enter.
-      if (!images.length && !buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
+      if (!codexComposer && !images.length && !buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-    }, images.length ? 15_000 : 4000);
-    if (!send || !ownsDraft() || !imagesReady() || busy()) fail(`Could not confirm ${site}'s draft and send button for the message.`);
+    }, images.length || codexComposer ? 15_000 : 4000);
+    if (!ownsDraft()) fail(`Could not confirm the same message box still holds the full draft on ${site}.`);
+    if (!imagesReady()) fail(`${site} no longer shows all attachments ready to send.`);
+    if (busy()) fail(`${site} started answering before the draft could be sent.`);
+    if (!send) fail(`${site}'s send button did not become available for the draft.`);
     // A guessed answer is new: a footer that was already there is not one.
     const earlier = new WeakSet(document.body.querySelectorAll('*'));
+    // Virtualized history can remount an old bubble as a new DOM node. Keep the submitted message's identity, too.
+    const previousLocalIds = new Set(chatgpt ? Array.from(document.querySelectorAll(localUserSelector), localId).filter(Boolean) : []);
+    const newLocalUser = () => {
+      const last = latestLocalUser();
+      if (!last) return null;
+      const id = localId(last);
+      if (id ? previousLocalIds.has(id) : earlier.has(last)) return null;
+      if (!submittedLocalId && exactPrompt(last)) submittedLocalId = id;
+      return last;
+    };
     // Only watch the reply to this submission. History and unrelated conversations stay in the tab.
     globalThis.__webAIChatDelivery = deliveryId;
     if (send === 'enter') {
@@ -292,12 +366,13 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       if (other) return `it shows another message of yours ("${normalize(other.innerText).slice(0, 60)}")`;
       if (location.href === conversationUrl) return '';
       if (location.origin !== new URL(start).origin) return `the tab went to ${location.host}`;
+      const previousPath = new URL(conversationUrl).pathname;
+      if (chatgpt && previousPath.startsWith('/local/') && previousPath !== location.pathname) return `it went to ${location.pathname}`;
       if (!users.length) return `it went to ${location.pathname} without showing your message`;
       conversationUrl = location.href;
       return '';
     };
     const showsConversation = () => !away();
-    const follows = (first, el) => first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !first.contains(el) && !el.contains(first);
     const answerLike = el => !earlier.has(el) && visible(el) && el.innerText.trim() && !el.contains(editor) && !matchesPrompt(el);
     // A message's own caption, shown with it before any answer: "just now", "10:31 PM", "Edited", "Copy".
     const caption = el => /^(\d{1,2}:\d{2}(\s?[ap]\.?m\.?)?|just now|now|edited|today|yesterday|\d+\s?(s|sec|m|min|h|hr|d)s?( ago)?|copy|edit|retry)$/i
@@ -318,7 +393,8 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // Every reply below `user`, your message's turn (a turn may have several parts), and whether they were guessed
     // from the page rather than found by the site's reply selector. Without the turn: the replies new since sending.
     const repliesAfter = user => {
-      const marked = user ? all(replySelector).filter(el => follows(user, el)) : all(replySelector).slice(oldReplies);
+      if (localChat()) return { replies: markedReplies(user), guessed: false };
+      const marked = user ? markedReplies(user) : all(replySelector).slice(oldReplies);
       if (marked.length || !user) return { replies: marked, guessed: false };
       for (const guess of guessedReplies) {
         const replies = outermost(all(guess).filter(el => follows(user, el) && answerLike(el) &&
@@ -354,7 +430,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       const uploaded = 'img[src^="blob:"], img[src^="data:image/"], img[alt*="uploaded" i], ' +
         'img[alt*="image" i], img[alt*="attachment" i], img[src*="/estuary/"], img[src*="oaiusercontent.com/"]';
       const posted = await waitFor(() => showsConversation() && userTurns().filter(matchesPrompt).some(turn => {
-        const container = turn.closest('article, [data-testid^="conversation-turn-"]') || turn;
+        const container = turn.closest('[data-local-conversation-user-anchor], article, [data-testid^="conversation-turn-"]') || turn;
         const photos = all(uploaded, container).filter(img => img.complete && img.naturalWidth > 0);
         return hasTextFiles(all(fileChipSelector, container)) && (!imageCount || photos.length === imageCount);
       }), 10_000);
@@ -366,12 +442,6 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
     // site still shows that it is answering.
     const progress = data => chrome.runtime.sendMessage({ type: 'wg:chat-progress', delivery_id: deliveryId, chat_path: location.href, ...data })
       .catch(() => {});
-    // The code itself, without the language label and Copy button some sites put inside <pre>.
-    const codeBlocks = parts => parts.flatMap(el => [...el.querySelectorAll('pre')]).map(pre => {
-      const code = pre.querySelector('code');
-      const lang = code?.dataset.codeLanguage || (code?.className.match(/language-([\w-]+)/) || [])[1] || '';
-      return { lang, code: (code || pre).textContent };
-    });
     const noAnswerHint = selectors.reply ? ` Check its reply selector: ${selectors.reply}` :
       ' If it did answer, choose "Other website…" with its address, and set the reply selector under Page selectors.';
     // What the site says when it drops a turn, such as "Sign in to continue". Not the sidebar's own news, such as
@@ -403,7 +473,7 @@ export async function deliverToChat({ url, text, selectors, submit, images = [],
       return {
         prompt: Boolean(turn),
         reply: Boolean(turn) && repliesAfter(turn).replies.some(el => !earlier.has(el) && el.innerText.trim()),
-        here: !away(), busy: busy(), in_box: inBox, turns: outermost(all(userSelector)).length,
+        here: !away(), busy: busy(), in_box: inBox, turns: userCount(),
       };
     };
     // The conversation's scroll box: the tallest one that scrolls, outside the sidebar and the message box.

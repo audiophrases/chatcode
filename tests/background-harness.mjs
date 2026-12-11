@@ -136,6 +136,10 @@ globalThis.chrome = {
       if (func?.name === 'deliverToChat') {
         // Like a chat site, a new chat gets its own address once its message is in.
         const [params] = args;
+        if (params.retrieve) {
+          calls.push(['retrieve', target.tabId, params]);
+          return [{ documentId: `doc${target.tabId}`, result: { text: 'Recovered answer', code_blocks: [] } }];
+        }
         calls.push(['deliver', target.tabId, params]);
         const tab = tabs.get(target.tabId);
         if (deliverError) {
@@ -152,10 +156,6 @@ globalThis.chrome = {
       if (func?.name === 'readSessionTag') {
         calls.push(['readTag', target.tabId]);
         return [{ result: pageTags.get(target.tabId) ?? null }];
-      }
-      if (func?.name === 'retrieveChatAnswer') {
-        calls.push(['retrieve', target.tabId, args[0]]);
-        return [{ documentId: `doc${target.tabId}`, result: { text: 'Recovered answer', code_blocks: [] } }];
       }
       if (func?.name === 'finishWatch') {
         calls.push(['finish', target.tabId, ...args]);

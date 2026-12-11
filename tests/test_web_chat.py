@@ -308,6 +308,92 @@ def test_chatgpt_adapter_confirms_sent_images_and_text_files(tmp_path):
         bridge.stop()
 
 
+def test_codex_local_chat_reads_only_the_submitted_turns_final_answer(tmp_path):
+    """The /local/ transcript has separate user paragraphs, commentary and a final answer with no <pre>."""
+    url = "https://chatgpt.com/local/test-conversation"
+    prompt = "[USER TASK | chatcode-relay/v1]\ncwd: `C:/fixture` | session: test-session\n\ncan the app handle csv?"
+    batch = '{"protocol":"chatcode-relay/v1","session":"test-session","tool_calls":[{"tool":"fs_read","args":{"path":"example.csv"}}]}'
+    html = """<main></main><textarea aria-label="Unrelated editor">Keep this draft</textarea><div data-composer-footer-responsive>
+      <div data-composer-input-layout><div data-codex-composer="true" role="textbox" contenteditable="true"></div></div>
+      <button type="button" aria-label="Send" aria-disabled="true">Send</button></div><script>
+      const editor = document.querySelector('[contenteditable]'), send = document.querySelector('button');
+      window.submissions = 0;
+      editor.oninput = () => setTimeout(() => send.setAttribute('aria-disabled', 'false'), 5000);
+      send.onclick = () => {
+        submissions++;
+        const text = editor.innerText.trim(); editor.replaceChildren();
+        const turn = document.createElement('section'); turn.dataset.contentSearchTurnKey = 'turn-' + submissions;
+        turn.innerHTML = '<div data-local-conversation-user-anchor="true"><div data-user-message-bubble="true">' +
+          '<div data-markdown-text-tone="user-message"></div></div></div>';
+        const body = turn.querySelector('[data-markdown-text-tone]');
+        const lines = text.split('\\n').filter(Boolean);
+        for (const part of [lines.slice(0, -1).join('\\n'), lines.at(-1)]) {
+          const p = document.createElement('p'), span = document.createElement('span');
+          span.innerText = part; p.append(span); body.append(p);
+        }
+        document.querySelector('main').append(turn);
+        const commentary = document.createElement('div');
+        commentary.dataset.markdownTextStyle = 'assistant-message'; commentary.textContent = 'I will check.';
+        turn.append(commentary);
+        const other = document.createElement('section'); other.dataset.contentSearchTurnKey = 'another-turn';
+        other.innerHTML = '<div data-local-conversation-final-assistant="true"><div data-markdown-text-style="assistant-message">Unrelated answer</div></div>';
+        turn.after(other);
+        setTimeout(() => {
+          const answer = document.createElement('div'); answer.dataset.localConversationFinalAssistant = 'true';
+          const message = document.createElement('div'); message.dataset.markdownTextStyle = 'assistant-message';
+          if (text.startsWith('# CHATCODE')) message.textContent = 'What would you like to do?';
+          else {
+            message.innerHTML = 'JSON <code data-language="json"></code>';
+            message.querySelector('code').textContent = window.batch;
+          }
+          answer.append(message); turn.append(answer);
+        }, 5200);
+      };
+      editor.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); send.click(); } };
+      </script>"""
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(str(tmp_path / "profile"), executable_path=_chromium(),
+                headless=True, ignore_default_args=["--disable-extensions"],
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            ctx.route("https://chatgpt.com/**", lambda route: route.fulfill(content_type="text/html", body=html))
+            page = ctx.pages[0]
+            page.goto(url)
+            page.evaluate("batch => window.batch = batch", batch)
+            ap = ChatAutopilot(bridge, target=BUILT_IN["chatgpt"])
+            _wait_until(lambda: ap.active, 15)
+            tab, = [t for t in bridge.request("tabs.list", {})["tabs"] if t["url"] == url]
+            ap.link(tab, url)
+            assert ap.send(prompt).submitted
+            params = {"tab_id": tab["id"], "text": prompt, "selectors": ap.target.selectors}
+            with pytest.raises(BridgeError, match="no completed answer"):
+                bridge.request("chat.retrieve", params)
+            events = []
+            _wait_until(lambda: events.extend(bridge.poll_events()) or any(e.kind == "chat_reply" for e in events), 15)
+            reply, = [e.data for e in events if e.kind == "chat_reply"]
+            assert reply["code_blocks"] == [{"lang": "json", "code": batch}], reply.get("text")
+            assert all(e.data["text"] == reply["text"] for e in events if e.kind == "chat_progress" and e.data.get("text"))
+            retrieved = bridge.request("chat.retrieve", params)
+            assert retrieved["code_blocks"] == reply["code_blocks"]
+            assert retrieved["text"] == reply["text"]
+            with pytest.raises(BridgeError, match="does not exactly match"):
+                bridge.request("chat.retrieve", {**params, "text": prompt.replace("csv?", "tsv?")})
+            assert page.evaluate("submissions") == 1
+            ap.note_reply({**reply, "provider": "web"})
+            assert ap.send("# CHATCODE RELAY BOOTSTRAP (v1)\n\n```json\n" + batch + "\n```").submitted
+            replies = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+            answer, = replies
+            assert answer["text"] == "What would you like to do?" and answer["code_blocks"] == []
+            assert page.evaluate("submissions") == 2 and page.locator("textarea").input_value() == "Keep this draft"
+            ctx.close()
+    finally:
+        bridge.stop()
+
+
 def test_extension_routes_two_turns_after_chat_url_changes(tmp_path):
     bridge = BrowserBridge(port=0, chat_provider="web")
     bridge.start()
