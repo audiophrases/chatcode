@@ -45,8 +45,19 @@
           preview.setAttribute('data-test-id', 'file-preview');
           const chip = document.createElement('span');
           chip.className = 'file-chip';
-          chip.textContent = file.name;
+          // A long file name shows shortened in the chip.
+          chip.textContent = file.name.length > 24 ? `${file.name.slice(0, 12)}…${file.name.slice(-12)}` : file.name;
           preview.append(chip);
+          if (mode === 'stuck-upload') {
+            const bar = preview.appendChild(document.createElement('div'));
+            bar.setAttribute('role', 'progressbar');
+            bar.textContent = 'Uploading';
+          }
+          const remove = preview.appendChild(document.createElement('button'));
+          remove.type = 'button';
+          remove.setAttribute('aria-label', `Remove file ${file.name}`);
+          remove.textContent = 'x';
+          remove.onclick = () => preview.remove();
           form.append(preview);
         } else {
           const img = document.createElement('img');
@@ -153,6 +164,19 @@
   const replies = reported.filter((m) => m.type === 'wg:neon-reply');
   assert(replies.length === 1 && replies[0].reply.text === 'README.md changed.' && replies[0].reply.answered_send,
     `the turn below the posted message is the answer: ${JSON.stringify(replies)}`);
+  // A tool result's full output, attached under its long name: its chip counts though it shortens the name.
+  const log = [{ name: 'tool_output_call_1_win_powershell_20261211_191728_7ea8238f.txt', data: btoa('long log'), mime: 'text/plain' }];
+  let before = submissions;
+  const shortened = await send({ text: 'Read the long log', images: log });
+  assert(shortened.ok && shortened.result.image_count === 1 && submissions === before + 1,
+    `a text file whose chip shortens its name is sent: ${JSON.stringify(shortened)}`);
+  // A file that never finishes uploading is taken back out of the box, and nothing is sent.
+  mode = 'stuck-upload';
+  before = submissions;
+  const stuck = await send({ text: 'Read the stuck log', images: log, timeout_ms: 3000 });
+  assert(!stuck.ok && stuck.stage === 'attachments' && submissions === before && !editor.innerText.trim() &&
+    !form.querySelector('[data-test-id="file-preview"]') && stuck.error.includes('it shows 1 of 1, still uploading'),
+    `a stuck upload is taken back out: ${JSON.stringify(stuck)}`);
   document.querySelector('output').textContent = 'passed';
 })().catch(err => { document.querySelector('output').textContent = err.message; });
 </script>

@@ -1043,6 +1043,39 @@ def test_full_output_travels_with_the_first_result_when_supported(tmp_path, clip
         assert not files and not session.last_images
 
 
+@pytest.mark.parametrize("stage,retried", [("attachments", True), (None, False)])
+def test_a_txt_the_chat_page_would_not_take_is_left_out_on_one_retry(tmp_path, clipboard_spy, stage, retried):
+    bridge = FakeNeonBridge(features=("neon", "neon_images", "text_attachments"))
+    session = _session(tmp_path, bridge)
+    (tmp_path / "hello.txt").write_text("x" * 30000, encoding="utf-8")
+    send = bridge.request
+
+    def refuse_first(method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
+        if not bridge.sent:
+            bridge.sent.append(dict(params or {}))
+            raise BridgeError("Gemini did not confirm the attachments: it shows 1 of 1, still uploading",
+                              {"stage": stage} if stage else None)
+        return send(method, params, timeout)
+
+    bridge.request = refuse_first
+    cli._handle_inbound_text(CALL_JSON, session, source="browser")
+    first = bridge.sent[0]
+    assert "Read the accompanying .txt." in first["text"] and first["images"][0]["mime"] == "text/plain"
+    log = Path(first["text"].split("Full output saved to `")[1].split("`")[0])
+    if retried:
+        _, second = bridge.sent
+        assert not second.get("images") and session.last_images == ()
+        assert "accompanying .txt" not in second["text"]
+        assert f"Full output saved to `{log.as_posix()}`" in second["text"] and "fs_read" in second["text"]
+        assert not clipboard_spy
+    else:
+        # Not about the attachment (the box may still hold the message): the usual clipboard fallback, file and all.
+        assert len(bridge.sent) == 1 and session.last_images == (log,)
+        assert "accompanying .txt" in clipboard_spy[-1]
+        notes = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+        assert any(str(log) in note for note in notes), notes
+
+
 def test_batch_preserves_requested_attachments_when_overflow_log_would_exceed_budget(tmp_path, clipboard_spy, monkeypatch):
     bridge = FakeNeonBridge(features=("neon", "neon_images", "text_attachments"))
     session = _session(tmp_path, bridge)

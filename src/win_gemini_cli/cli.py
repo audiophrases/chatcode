@@ -54,6 +54,7 @@ from .protocol import (
     prepare_tool_results,
     parse_relay_message,
     reinforce_gemini_relay,
+    without_attachment,
 )
 from .runner import RelayRunner
 from .safety import SafetyAssessment, is_read_only_command
@@ -526,11 +527,14 @@ def _deliver(
     submit: bool = True,
     automatic: bool = False,
     images: tuple[Path, ...] = (),
+    plain: str | None = None,
 ) -> str:
     """Hand an outbound message to the chat: typed into the chat by the extension when possible, else the clipboard.
 
     ``automatic`` marks messages sent without the user stepping in (tool results, JSON corrections); they
     count toward the autopilot's limit of turns in a row. ``submit=False`` only fills the chat's prompt box.
+    ``plain`` is the message as it reads without its text attachments: sent instead, once, when the chat page could
+    not attach them and took the message back out of its box.
     Returns "browser", "clipboard" or "failed".
     """
     ap = session.autopilot
@@ -563,7 +567,17 @@ def _deliver(
         )
     elif ap.active:
         try:
-            receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
+            try:
+                receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
+            except BridgeError as exc:
+                files = tuple(path for path in images if preview_mime(path) == "text/plain")
+                if plain is None or not files or exc.data.get("stage") != "attachments":
+                    raise
+                console.print(f"[yellow]{escape(ap.name)} did not take the attached .txt: {escape(str(exc))}[/yellow]")
+                console.print("[dim]Sending the result without it. The chat can read the saved file with fs_read.[/dim]")
+                text = reinforce_gemini_relay(plain) if ap.provider == "gemini" else plain
+                images = session.last_images = tuple(path for path in images if path not in files)
+                receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
         except BridgeError as exc:
             check_draft = True
             browser_error = str(exc)
@@ -1117,9 +1131,12 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     result_block, full_output = prepare_tool_results(
         outcomes, runner.ctx, attachment_budget=session.autopilot.text_attachment_budget(images),
     )
+    plain = None
     if full_output is not None:
         images += (full_output,)
-    via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images)
+        plain = without_attachment(result_block)
+    via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images,
+                   plain=plain)
     chat_log.update(tool_entry, delivery=via)
 
     if any(out.call.tool == "win_screenshot" and out.artifacts and not out.previews for out in outcomes):

@@ -862,7 +862,8 @@ async function callNeon(tab, command, params = {}, timeoutMs = 10_000) {
   }), timeoutMs, stuck);
   const reply = injection?.result;
   if (!reply) throw new Error('The Gemini tab returned no result (it may have navigated away). Try again.');
-  if (!reply.ok) throw new Error(reply.error);
+  // The stage a failed send reached, such as "attachments" (the box is empty again), goes back to the terminal.
+  if (!reply.ok) throw Object.assign(new Error(reply.error), reply.stage ? { stage: reply.stage } : {});
   return reply.result;
 }
 

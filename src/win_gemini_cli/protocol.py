@@ -716,6 +716,15 @@ def format_relay_reminder(ctx: ExecutionContext) -> str:
     )
 
 
+ATTACHMENT_HINT = "Read the accompanying .txt. "
+
+
+def without_attachment(message: str) -> str:
+    """A tool result prepared with its full output attached, as it reads without the attachment: the saved file's
+    path stays, for fs_read."""
+    return message.replace(ATTACHMENT_HINT, "", 1)
+
+
 def prepare_tool_results(
     outcomes: list[ToolCallOutcome],
     ctx: ExecutionContext | None,
@@ -773,7 +782,7 @@ def prepare_tool_results(
         path, size = spill
         if size <= min(MAX_TEXT_ATTACH_BYTES, attachment_budget) and "\x00" not in full_text:
             attachment = path
-        hint = "Read the accompanying .txt. " if attachment else ""
+        hint = ATTACHMENT_HINT if attachment else ""
         notice = (f"[OUTPUT OVERFLOW: Full output saved to `{path.as_posix()}`. {hint}"
                   "Use fs_read for a range or fs_search for a match.]")
 

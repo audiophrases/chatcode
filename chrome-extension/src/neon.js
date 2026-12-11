@@ -410,22 +410,61 @@
     return nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
   }
 
+  const isTextFile = ({ mime }) => (mime || '').startsWith('text/');
+
+  function uploading(editor) {
+    return [...(composer(editor)?.querySelectorAll('[aria-busy="true"], [role="progressbar"], mat-progress-spinner') || [])]
+      .some(visible);
+  }
+
+  // Every attachment shows in the box, none still uploading, and each picture with its thumbnail (or name). A text
+  // file shows as a chip, which may shorten a long name such as tool_output_call_1_win_powershell_…_7ea8238f.txt
+  // (Dec 2026): a chip counts without its name, since the box held no attachment before chatcode pasted.
   function imagesReady(editor, images) {
     const items = previews(editor);
-    if (items.length !== images.length) return false;
-    const uploading = [...composer(editor).querySelectorAll('[aria-busy="true"], [role="progressbar"], mat-progress-spinner')]
-      .some(visible);
-    if (uploading) return false;
-    return images.every(({ name, mime }) => {
-      const isText = (mime || '').startsWith('text/');
-      return items.some((node) => {
-        const img = node.matches('img') ? node : node.querySelector('img');
-        const thumbOk = Boolean(img?.complete && img.naturalWidth > 0);
-        const nameOk = [node.textContent, node.title, node.getAttribute('aria-label')]
-          .some((value) => value?.includes(name));
-        return isText ? (nameOk || thumbOk) : (thumbOk || nameOk);
-      });
-    });
+    if (items.length < images.length || uploading(editor)) return false;
+    return images.filter((image) => !isTextFile(image)).every(({ name }) => items.some((node) => {
+      const img = node.matches('img') ? node : node.querySelector('img');
+      return Boolean(img?.complete && img.naturalWidth > 0) ||
+        [node.textContent, node.title, node.getAttribute('aria-label')].some((value) => value?.includes(name));
+    }));
+  }
+
+  // What the box shows of the attachments, for an error that says why they were not confirmed.
+  function attachmentState(editor, images) {
+    if (!editor) return "Gemini's prompt box is gone";
+    const shown = previews(editor).map((node) => JSON.stringify(
+      (node.innerText || node.getAttribute('aria-label') || node.tagName.toLowerCase()).replace(/\s+/g, ' ').trim().slice(0, 60)));
+    return `it shows ${shown.length} of ${images.length}${uploading(editor) ? ', still uploading' : ''}` +
+      (shown.length ? `: ${shown.join(', ')}` : '');
+  }
+
+  // Click each attachment's remove button. Returns whether the box shows none any more.
+  async function removeAttachments(editor) {
+    const label = /\b(remove|delete|cancel|close)\b/i;
+    for (const node of previews(editor)) {
+      const button = [...node.querySelectorAll('button, [role="button"]')].find((el) => label.test(
+        [el.getAttribute('aria-label'), el.title, el.getAttribute('data-test-id'), el.getAttribute('mattooltip')]
+          .filter(Boolean).join(' ')));
+      button?.click();
+    }
+    return Boolean(await waitFor(() => !previews(findEditor() || editor).length, 3000, null));
+  }
+
+  // A message that cannot go with its attachments is taken back out of the box, the files chatcode pasted and the
+  // text it typed (`typed`, when the box shows exactly that), so the box does not keep half a message nobody sends.
+  // Stage "attachments" tells chatcode the box is empty again: it may send the message without the files.
+  async function takeBack(why, text = '', typed = false) {
+    const live = findEditor();
+    let cleared = false;
+    if (live && !hasModal()) {
+      if (typed && editorText(live) && sameText(editorText(live), text, true)) clearDraft(live);
+      cleared = await removeAttachments(live) && !editorText(findEditor() || live);
+    }
+    const error = new Error(`${why}. ${cleared ? 'chatcode took its message back out of the prompt box.'
+      : 'Check the prompt box in the Gemini window, remove what chatcode left there, then send again.'}`);
+    if (cleared) error.stage = 'attachments';
+    return error;
   }
 
   function pasteImages(editor, images) {
@@ -473,7 +512,7 @@
       notes.push(`the box text (${actual.length} characters, ${expected.length} expected) differs at ` +
         `character ${e}: ${near(actual, a)} instead of ${near(expected, e)}`);
     } else if (images.length && !imagesReady(live, images)) {
-      notes.push(`${previews(live).length} of ${images.length} image previews are ready`);
+      notes.push(`the attachments are not ready: ${attachmentState(live, images)}`);
     }
     if (live !== typedInto) notes.push('Gemini replaced the prompt box after typing');
     const boxes = [...document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"], textarea')]
@@ -526,13 +565,17 @@
     editor = findEditor();
     const problem = composerProblem(editor);
     if (problem) throw new Error(problem);
+    // A text file is uploaded and read by Gemini before it enables Send: it may take longer than a picture.
+    const texts = images.some(isTextFile);
     if (images.length) {
       pasteImages(editor, images);
-      await waitFor(() => imagesReady(findEditor(), images), remaining(20_000),
-        'Gemini did not confirm all image previews. Check the attachments in the draft.');
+      const ready = await waitFor(() => imagesReady(findEditor(), images), remaining(texts ? 45_000 : 20_000), null);
       checkChat();
+      if (!ready) {
+        throw await takeBack(`Gemini did not confirm the attachments: ${attachmentState(findEditor(), images)}`);
+      }
       editor = findEditor();
-      if (!editor || editorText(editor) || hasModal()) throw new Error("Gemini's draft changed during image upload.");
+      if (!editor || editorText(editor) || hasModal()) throw await takeBack("Gemini's draft changed during the upload");
     }
     scan(); // settle anything that just finished, then treat the rest of the page as history
     for (const response of responses()) {
@@ -556,14 +599,20 @@
       }
       if (!pasted || !await waitFor(ownsDraft, remaining(4000), null)) {
         const detail = draftMismatch(editor, text, images, pasted);
-        throw new Error(`Gemini did not accept the complete draft${detail ? `: ${detail}` : ''}.`);
+        const why = `Gemini did not accept the complete draft${detail ? `: ${detail}` : ''}`;
+        if (images.length) throw await takeBack(why, text, true);
+        throw new Error(`${why}.`);
       }
     }
 
     const sendButton = () => inputButtons(findEditor()).find((b) => isSendButton(b) && !isDisabled(b));
-    const button = await waitFor(sendButton, remaining(images.length ? 15_000 : 5000), null);
+    const button = await waitFor(sendButton, remaining(images.length ? (texts ? 45_000 : 15_000) : 5000), null);
     const live = ownsDraft();
     if (!live || Date.now() >= deadline || (!button && (images.length || inputButtons(live).some(isSendButton)))) {
+      if (images.length) {
+        throw await takeBack(`The draft changed or Gemini has not enabled Send (${attachmentState(findEditor(), images)})`,
+          text, true);
+      }
       throw new Error('The draft changed or Gemini has not enabled Send. Check the draft before sending.');
     }
     const submittedDraft = editorText(live);
@@ -619,7 +668,7 @@
       if (command === 'status') return { ok: true, result: status() };
       return { ok: false, error: `Unknown Gemini page command '${command}'.` };
     } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+      return { ok: false, error: err?.message || String(err), ...(err?.stage ? { stage: err.stage } : {}) };
     }
   }
 
