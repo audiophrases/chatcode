@@ -52,6 +52,9 @@ follows the chat_provider of info messages, so the terminal can switch chats whi
 chat_progress events: {"tab", "chat_path", "delivery_id", "chars", "busy", "guessed"}, plus "text" and
 "code_blocks" (the answer so far) whenever the answer changed since the last one. And chat.finish
 {"delivery_id"} has the page send the answer it shows now, finished or not, as the usual chat_reply event.
+Newer extensions add "markdown" wherever it sends an answer's "text" (neon_reply, chat_reply, chat_progress and
+chat.retrieve's result): the same answer as Markdown, with its headings, lists, tables and code blocks, or "" if the
+page could not be converted. "text" stays the page's plain text, which the relay parser reads.
 
 With "chat_link" (extension 0.9+), a terminal's chat tab is shown in the terminal's color (a tab group, and a stripe
 on the page), neon_reply events name the terminal whose chat the tab shows ("owner_session"), and:

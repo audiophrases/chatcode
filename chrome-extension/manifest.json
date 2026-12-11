@@ -14,7 +14,7 @@
   },
   "content_scripts": [
     { "matches": ["https://gemini.google.com/*"], "js": ["src/neon-page.js"], "run_at": "document_start", "world": "MAIN" },
-    { "matches": ["https://gemini.google.com/*"], "js": ["src/neon.js"], "run_at": "document_idle" }
+    { "matches": ["https://gemini.google.com/*"], "js": ["src/markdown.js", "src/neon.js"], "run_at": "document_idle" }
   ],
   "action": {
     "default_title": "chatcode bridge",

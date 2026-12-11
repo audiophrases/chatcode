@@ -152,7 +152,10 @@
       lang: (pre.closest('code-block')?.querySelector('.code-block-decoration > span')?.textContent || '').trim().toLowerCase(),
       code: pre.textContent,
     }));
-    return { text: markdown.innerText.trim(), code_blocks: codeBlocks };
+    // The answer as Markdown too (src/markdown.js, loaded before this), for chatcode's chat view.
+    const convert = globalThis.__chatcodeMarkdown;
+    return { text: markdown.innerText.trim(), code_blocks: codeBlocks,
+      markdown: typeof convert === 'function' ? convert(markdown) : '' };
   }
 
   // ------------------------------------------------------------------ watching for finished replies

@@ -135,6 +135,13 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         return { lang, code: code.textContent };
       });
     };
+    // The answer as chatcode reports it: the page's text, its code blocks, and the same answer as Markdown (by
+    // src/markdown.js, which src/background.js loads before this) for chatcode's chat view; '' without it.
+    const replyOf = (text, parts) => {
+      const convert = globalThis.__chatcodeMarkdown;
+      const markdown = typeof convert === 'function' ? parts.map(convert).filter(Boolean).join('\n\n') : '';
+      return { text, code_blocks: codeBlocks(parts), markdown };
+    };
     // Keep the tail of this relay turn visible, including in a nested transcript with a pinned composer.
     // Remember its scroll pane in case ChatGPT temporarily removes the turn from the DOM.
     let transcript, followedTurn;
@@ -175,7 +182,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       if (!answer) return { error: 'There is no completed answer after the last relay message yet.' };
       followTurn(parts.findLast(el => el.innerText.trim()), all(editorSelector)[0]);
       globalThis.__webAIChatDelivery = null;
-      return { text: answer, code_blocks: codeBlocks(parts) };
+      return replyOf(answer, parts);
     }
     // Check every selector before touching the draft: a typo fails here, with nothing typed.
     for (const [name, selector] of [['message box', editorSelector], ['reply', replySelector], ['send button', sendSelector],
@@ -635,7 +642,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         const working = busy();
         // "Use the answer so far" in chatcode's chat view: take what the page shows now, finished or not.
         if (globalThis.__webAIChatFinish === deliveryId && (here || !answer)) {
-          await report(answer ? { text: answer, code_blocks: codeBlocks(parts) }
+          await report(answer ? replyOf(answer, parts)
             : { error: `Found no answer from ${site} on its page.${noAnswerHint}${alerts()}${obstacle()}` });
           return;
         }
@@ -654,7 +661,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         const batch = batches.length === 1 && codeBlocks(parts).length === 1 ? batches[0].code : '';
         if (batch !== completeBatch || answer !== previous) { completeBatch = batch; completeSince = Date.now(); }
         if (working && batch && Date.now() - completeSince >= 8000) {
-          await report({ text: answer, code_blocks: codeBlocks(parts) });
+          await report(replyOf(answer, parts));
           return;
         }
         if (answer !== previous || working) { previous = answer; since = Date.now(); }
@@ -673,7 +680,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
               `sign in to ${site} in Chrome, then start a new chat.` });
             return;
           }
-          await report({ text: answer, code_blocks: codeBlocks(parts) });
+          await report(replyOf(answer, parts));
           return;
         }
         // Tell chatcode what the page shows: at once when that changes, the answer so far at most every second, and
@@ -685,7 +692,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
           toldAt = Date.now();
           toldText = answer;
           progress({ chars: answer.length, busy: working, guessed: guessed && Boolean(answer),
-            ...(changed ? { text: answer, code_blocks: codeBlocks(parts) } : {}) });
+            ...(changed ? replyOf(answer, parts) : {}) });
         }
         await sleep(300);
       }

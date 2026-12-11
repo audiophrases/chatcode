@@ -179,6 +179,29 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .msg.assistant { align-self: flex-start }
 .msg.assistant .msg-body { background: white; border: 1px solid var(--line); border-bottom-left-radius: 4px }
 .msg.assistant.final .msg-body { border-color: #a9d8bf; background: #f3fbf6 }
+/* An answer formatted from the chat's Markdown: headings, lists, tables and code as the chat page showed them. */
+.msg-body.markdown { white-space: normal }
+.msg-body.markdown > :first-child { margin-top: 0 }
+.msg-body.markdown > :last-child { margin-bottom: 0 }
+.msg-body.markdown :is(p, ul, ol, pre, table, blockquote) { margin: 0 0 .7em }
+.msg-body.markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1.05em 0 .45em; line-height: 1.3; color: var(--ink-strong) }
+.msg-body.markdown h1 { font-size: 1.22rem }
+.msg-body.markdown h2 { font-size: 1.1rem }
+.msg-body.markdown h3 { font-size: 1rem }
+.msg-body.markdown :is(h4, h5, h6) { font-size: .92rem }
+.msg-body.markdown :is(ul, ol) { padding-left: 1.4em }
+.msg-body.markdown li > :is(p, ul, ol) { margin: .2em 0 }
+.msg-body.markdown code { font: .84em var(--mono); background: var(--surface-soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 .3em }
+.msg-body.markdown pre { overflow: auto; white-space: pre; overflow-wrap: normal; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px }
+.msg-body.markdown pre code { font-size: .78rem; background: none; border: 0; padding: 0 }
+.msg-body.markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .85rem }
+.msg-body.markdown :is(th, td) { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; overflow-wrap: break-word }
+.msg-body.markdown th { background: var(--surface-soft); font-weight: 600 }
+.msg-body.markdown .align-right { text-align: right }
+.msg-body.markdown .align-center { text-align: center }
+.msg-body.markdown blockquote { margin-left: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted) }
+.msg-body.markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0 }
+.msg-body.markdown a { color: var(--blue) }
 .msg.tool { align-self: flex-start; width: min(780px, 88%) }
 .msg.tool .msg-body { background: white; border: 1px dashed #c4cede; padding: 9px 12px }
 .tool-head { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: .82rem; color: #3d4b63 }
@@ -305,6 +328,7 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 :root[data-theme="dark"] .diff-line.meta { background: #141d2d; color: #94a4bd }
 :root[data-theme="dark"] .side-cell.gap { background: #121927 }
 :root[data-theme="dark"] #chat-log { background: #101725 }
+:root[data-theme="dark"] .msg.assistant .msg-body { background: var(--surface) }
 :root[data-theme="dark"] .msg.assistant.final .msg-body { border-color: #275842; background: #132820 }
 :root[data-theme="dark"] .msg.approval.waiting .msg-body { border-color: #7c5d22; border-left-color: #d39a2c; background: #262012 }
 :root[data-theme="dark"] .approval-preview, :root[data-theme="dark"] .approval-args { background: #111827; color: #dce5f4 }

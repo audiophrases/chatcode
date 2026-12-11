@@ -21,6 +21,8 @@ import { deliverToChat } from './web-chat.js';
 
 const INSPECTOR_FILE = 'src/inspector.js';
 const NEON_FILE = 'src/neon.js';
+// Turns an answer on the page into Markdown: loaded before src/neon.js and before deliverToChat (src/web-chat.js).
+const MARKDOWN_FILE = 'src/markdown.js';
 const PAGE_SHIM_FILE = 'src/neon-page.js'; // keeps a hidden chat page going; the manifest loads it on Gemini
 const PAGE_SHIM_ID = 'wg-page-shim'; // its registration for the other chat sites terminals picked
 const GEMINI_ORIGIN = 'https://gemini.google.com';
@@ -689,6 +691,7 @@ async function webChatSend(params, link) {
   if (submit) link.pendingChat = delivery;
   try {
     const stuck = `${site} did not answer in time. Chrome may have paused its window to save power: open it once, then send again.`;
+    await loadMarkdown(tab.id);
     const [injection] = await withTimeout(chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: deliverToChat,
       args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site, images,
@@ -729,6 +732,7 @@ async function webChatRetrieve(params, link) {
     throw new Error('The linked tab changed conversation. Open the correct conversation first.');
   }
   const pending = link.pendingChat;
+  await loadMarkdown(tab.id);
   const [injection] = await withTimeout(chrome.scripting.executeScript({
     target: { tabId: tab.id }, func: deliverToChat,
     args: [{ retrieve: true, text: params.text, selectors: params.selectors || {}, url: tab.url }],
@@ -737,6 +741,13 @@ async function webChatRetrieve(params, link) {
   if (!answer || answer.error) throw new Error(answer?.error || 'No answer could be retrieved.');
   if (link.pendingChat === pending) link.pendingChat = null;
   return { ...answer, tab: tabSummary(tab), chat_path: tab.url, finished_at: Date.now() };
+}
+
+// The Markdown converter, in the chat page's isolated world where deliverToChat runs. Without it the answer still
+// comes, as the page's text only.
+function loadMarkdown(tabId) {
+  return withTimeout(chrome.scripting.executeScript({ target: { tabId }, files: [MARKDOWN_FILE] }), 10_000, 'timed out')
+    .catch(() => {});
 }
 
 // Runs in the chat page's isolated world: has its watch (src/web-chat.js) report the answer now. False if no watch
@@ -812,7 +823,7 @@ async function callNeon(tab, command, params = {}, timeoutMs = 10_000) {
   const stuck = 'The Gemini tab did not answer in time. Chrome may have paused it to save power: ' +
     'open its window once, then send again.';
   try {
-    await withTimeout(chrome.scripting.executeScript({ target, files: [NEON_FILE] }), 10_000, stuck);
+    await withTimeout(chrome.scripting.executeScript({ target, files: [MARKDOWN_FILE, NEON_FILE] }), 10_000, stuck);
   } catch (err) {
     throw new Error(`Cannot reach the Gemini tab ${tab.id}: ${errorMessage(err)}`);
   }
@@ -967,6 +978,7 @@ function forwardReply(tab, reply) {
     chat_path: String(reply?.chat_path ?? ''),
     text: String(reply?.text ?? ''),
     code_blocks: Array.isArray(reply?.code_blocks) ? reply.code_blocks : [],
+    markdown: typeof reply?.markdown === 'string' ? reply.markdown : '',
     prompt_is_relay: Boolean(reply?.prompt_is_relay),
     answered_send: Boolean(reply?.answered_send),
     finished_at: Date.now(),
@@ -1002,7 +1014,7 @@ function flushHeldReplies(link) {
 // Tabs that were open before the extension was installed or reloaded get the content script now.
 async function injectNeonIntoOpenTabs() {
   for (const tab of await geminiTabs()) {
-    chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [NEON_FILE] }).catch(() => {});
+    chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [MARKDOWN_FILE, NEON_FILE] }).catch(() => {});
   }
 }
 
@@ -1477,7 +1489,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
         chars: Math.max(0, Number(msg.chars) || 0), busy: msg.busy === true, guessed: msg.guessed === true,
         // The answer so far, when it changed since the last report.
-        ...(typeof msg.text === 'string' ? { text: msg.text, code_blocks: Array.isArray(msg.code_blocks) ? msg.code_blocks : [] } : {}),
+        ...(typeof msg.text === 'string' ? { text: msg.text, code_blocks: Array.isArray(msg.code_blocks) ? msg.code_blocks : [],
+          markdown: typeof msg.markdown === 'string' ? msg.markdown : '' } : {}),
       } });
     }
     return undefined;
@@ -1508,7 +1521,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       send(link, { type: 'event', event: 'chat_reply', data: {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id, finished_at: Date.now(),
         // paused: the page could not find the message again, and nothing is to be sent again without the user.
-        ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}) } : { text: msg.text, code_blocks: msg.code_blocks }),
+        ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}) }
+          : { text: msg.text, code_blocks: msg.code_blocks, markdown: typeof msg.markdown === 'string' ? msg.markdown : '' }),
       } });
     }
     return undefined;

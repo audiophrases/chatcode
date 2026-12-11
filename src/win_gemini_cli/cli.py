@@ -18,6 +18,7 @@ from typing import Any
 
 from rich import box
 from rich.console import Console
+from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
@@ -600,8 +601,10 @@ def _note_cleared_draft(session: RelaySession, draft: str) -> None:
                                    f"(\u201c{words}\u201d). chatcode replaced it with this one.")
 
 
-def _print_chat_answer(text: str, title: str = "Chat reply") -> None:
-    console.print(Panel(Text(text.strip() or "(empty reply)"), title=title, border_style="green", box=box.ROUNDED))
+def _print_chat_answer(text: str, title: str = "Chat reply", markdown: str = "") -> None:
+    """Show the chat's answer in the terminal: formatted when the page gave it as Markdown, else as it is."""
+    body = Markdown(markdown.strip()) if markdown.strip() else Text(text.strip() or "(empty reply)")
+    console.print(Panel(body, title=title, border_style="green", box=box.ROUNDED))
 
 
 def _other_terminals(session: RelaySession) -> list[SessionInfo]:
@@ -728,7 +731,8 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         _hold_reply(session, text, parsed, "tag", data)
         return
     ap.note_reply(data)
-    _handle_inbound_text(text, session, source="browser")
+    markdown = data.get("markdown") if isinstance(data.get("markdown"), str) else ""
+    _handle_inbound_text(text, session, source="browser", markdown=markdown)
 
 
 def _try_auto_recovery(session: RelaySession) -> None:
@@ -834,26 +838,30 @@ def _note_recheck(session: RelaySession, data: dict[str, Any]) -> None:
     )
 
 
-def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard") -> None:
+def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard", markdown: str = "") -> None:
     """Act on a message from the chat.
 
     ``source`` is "clipboard" (the watcher), "browser" (the extension read it from the chat) or "manual"
-    ([p] and [m], which always run even if the same JSON was handled moments ago).
+    ([p] and [m], which always run even if the same JSON was handled moments ago). ``markdown`` is the same message
+    as the chat page showed it, formatted (extension's "markdown"), for showing an answer that has no tool calls.
     """
     try:
-        _act_on_inbound_text(text, session, source)
+        _act_on_inbound_text(text, session, source, markdown)
     except Exception as exc:  # copied text can be anything: a bug costs this message, not the session
         what = {"clipboard": "the copied text", "browser": "the chat's reply"}.get(source, "the pasted text")
         _report_handler_error(session, what, exc)
 
 
-def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
+def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown: str = "") -> None:
     runner, relay_state, chat_log = session.runner, session.relay_state, session.chat_log
     parsed = parse_relay_message(text, from_chat=source == "browser")
     if parsed.kind == "ignored":
         if source == "browser":
-            _print_chat_answer(text)
-            chat_log.add("assistant", text.strip())
+            _print_chat_answer(text, markdown=markdown)
+            if markdown.strip():
+                chat_log.add("assistant", markdown.strip(), markdown=True)
+            else:
+                chat_log.add("assistant", text.strip())
             if session.testing_task and session.autopilot.active:
                 followup = _format_followup_task(
                     "Send the next tool calls, or return JSON with final_answer and the evidence or blocker.", runner.ctx)
@@ -905,7 +913,8 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str) -> None:
     if parsed.kind == "final_answer":
         session.testing_task = False
         _print_chat_answer(parsed.final_answer or "", title="Final answer")
-        chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True)
+        # The chat writes its final answer in Markdown, as it would on its page.
+        chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True, markdown=True)
         return
 
     # parsed.kind == "tool_calls"

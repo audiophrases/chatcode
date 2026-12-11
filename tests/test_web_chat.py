@@ -444,7 +444,7 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
         const scroller = make('div', undefined, { style: 'overflow-x: auto' }), pre = make('pre'), lines = make('code');
         lines.append(make('span', code.slice(0, 1)), make('span', code.slice(1)));
         pre.append(lines); scroller.append(pre);
-        block.append(make('div', 'JSON', { contenteditable: 'false' }), scroller);
+        block.append(make('div', 'JSON', { contenteditable: 'false', 'data-markdown-copy': 'exclude' }), scroller);
         content.append(block);
       }
       el.querySelector('[data-talvt-turn-state]').append(unit);
@@ -529,10 +529,13 @@ def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_re
                 reply, = replies
                 assert reply["code_blocks"] == [{"lang": "", "code": batch}], reply
                 assert "Planned the reply" not in reply["text"]
+                # The same answer as Markdown, for the chat view: the code block keeps the language its header names.
+                assert reply["markdown"] == f"Reading the file.\n\n```json\n{batch}\n```"
                 ap.note_reply(reply)
                 params = {"tab_id": tab["id"], "text": text, "selectors": ap.target.selectors}
                 retrieved = bridge.request("chat.retrieve", params)
                 assert retrieved["code_blocks"] == reply["code_blocks"] and retrieved["text"] == reply["text"]
+                assert retrieved["markdown"] == reply["markdown"]
             with pytest.raises(BridgeError, match="does not exactly match"):
                 bridge.request("chat.retrieve", {**params, "text": prompt})
             assert page.evaluate("submissions") == 2 and page.locator("[data-turn-key]").count() == 3
@@ -926,3 +929,94 @@ def test_a_message_shown_twice_is_still_this_conversation_and_a_left_one_says_wh
                                           'message of yours ("a question about something else").'), reply
     finally:
         bridge.stop()
+
+
+# A rich answer as ChatGPT draws it (Dec 2026): semantic tags, plus data-d-component layout for cards. Made-up content.
+RICH_ANSWER = r"""<div id="answer" data-markdown-text-style="assistant-message">
+  <h2>1. What are these files?</h2>
+  <p>They are <strong>exports</strong> from the <em>grading</em> tool: see <a href="https://example.com/docs">the docs</a>
+     and <a href="javascript:alert(1)">this</a>.<span style="display: none">hidden</span><span class="sr-only">(opens)</span></p>
+  <table><tbody>
+    <tr><th>File</th><th data-d-align="end">Records</th><th>What to do</th></tr>
+    <tr><td><code>a.csv</code></td><td data-d-align="end">12</td><td>Keep | merge</td></tr>
+    <tr><td><code>b.csv</code></td><td data-d-align="end">3</td><td><p>Check</p><p>first</p></td></tr>
+  </tbody></table>
+  <div data-d-component="card">
+    <div data-d-component="row"><span data-d-component="title">Pending grades</span><div data-d-component="spacer"></div>
+      <span data-d-component="badge">36</span></div>
+    <div data-d-component="box" data-d-has-width="true" style="width: 40%; height: 6px"></div>
+    <div data-d-component="row"><span data-d-component="text">Unit 1</span><span data-d-component="text">20</span></div>
+  </div>
+  <ul><li>First <strong>point</strong><ul><li>nested</li></ul></li><li><p>Second</p></li></ul>
+  <ol start="3"><li>three</li><li>four</li></ol>
+  <blockquote><p>Quoted</p></blockquote>
+  <p>Literal *stars* and [brackets]</p>
+  <p>2. not a list</p>
+  <p>Area <span class="katex"><span class="katex-mathml"><math><semantics><mrow></mrow>
+     <annotation encoding="application/x-tex">\pi r^2</annotation></semantics></math></span>
+     <span class="katex-html" aria-hidden="true">πr2</span></span> units</p>
+  <div data-code-block="true" data-markdown-copy="code-block">
+    <div data-markdown-copy="exclude" contenteditable="false"><svg aria-hidden="true"></svg><div>Python</div>
+      <div data-code-block-controls="true"><button aria-label="Copy code"><svg></svg></button></div></div>
+    <div><pre><code><span>print("a `tick`")</span>
+<span>x = 1</span></code></pre></div>
+  </div>
+  <hr>
+  <p>Done<button>Copy</button></p>
+</div>"""
+
+RICH_MARKDOWN = """## 1. What are these files?
+
+They are **exports** from the *grading* tool: see [the docs](https://example.com/docs) and this.
+
+| File | Records | What to do |
+| --- | ---: | --- |
+| `a.csv` | 12 | Keep \\| merge |
+| `b.csv` | 3 | Check first |
+
+Pending grades · 36
+
+Unit 1 · 20
+
+- First **point**
+  - nested
+- Second
+
+3. three
+4. four
+
+> Quoted
+
+Literal \\*stars\\* and \\[brackets\\]
+
+2\\. not a list
+
+Area $\\pi r^2$ units
+
+```python
+print("a `tick`")
+x = 1
+```
+
+---
+
+Done"""
+
+
+def test_a_rich_answer_on_the_page_becomes_markdown():
+    """src/markdown.js: headings, tables, cards, lists, math and code come out as Markdown; buttons and hidden text not."""
+    script = Path(__file__).resolve().parents[1] / "chrome-extension/src/markdown.js"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content(RICH_ANSWER)
+            page.add_script_tag(path=str(script))
+            markdown = page.evaluate("__chatcodeMarkdown(document.getElementById('answer'))")
+            untouched = page.evaluate("document.getElementById('answer').outerHTML")
+            empty = page.evaluate("[__chatcodeMarkdown(null), __chatcodeMarkdown(document.createElement('div'))]")
+        finally:
+            browser.close()
+    assert markdown == RICH_MARKDOWN
+    assert untouched == RICH_ANSWER  # the page is only read
+    assert empty == ["", ""]

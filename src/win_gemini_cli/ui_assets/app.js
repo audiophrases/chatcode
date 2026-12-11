@@ -536,6 +536,17 @@ function chatEntry(e) {
     }
     body.append(list);
     if (e.delivery) meta.push(resultStates[e.delivery] || "");
+  } else if (e.role === "assistant" && typeof e.html === "string") {
+    // An answer the relay formatted from the chat's Markdown (src/win_gemini_cli/markdown_view.py): HTML written in
+    // it was turned into text there, and links go only to web and mail addresses. They open outside this page.
+    body.classList.add("markdown");
+    body.innerHTML = e.html;
+    for (const link of body.querySelectorAll("a[href]")) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    meta.unshift(e.final ? "Final answer" : "Assistant");
+    wrap.classList.toggle("final", Boolean(e.final));
   } else {
     body.textContent = e.text;
     if (e.images?.length) {

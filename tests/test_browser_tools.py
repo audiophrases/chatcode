@@ -277,8 +277,12 @@ def test_manifest_references_existing_files():
     assert (EXT_DIR / inspector).is_file()
     neon = re.search(r"NEON_FILE = '([^']+)'", background).group(1)
     assert (EXT_DIR / neon).is_file()
-    # The manifest loads the same Gemini content script that the worker injects into already-open tabs.
-    (gemini_script,) = [s for s in manifest["content_scripts"] if s["js"] == [neon]]
+    markdown = re.search(r"MARKDOWN_FILE = '([^']+)'", background).group(1)
+    assert (EXT_DIR / markdown).is_file()
+    # The manifest loads the same Gemini content scripts that the worker injects into already-open tabs: the Markdown
+    # converter first, for neon.js to use.
+    assert f"files: [MARKDOWN_FILE, NEON_FILE]" in background
+    (gemini_script,) = [s for s in manifest["content_scripts"] if s["js"] == [markdown, neon]]
     assert gemini_script["matches"] == ["https://gemini.google.com/*"]
     # The frame-timer shim must run in the page's own world before Gemini's scripts load.
     (page_script,) = [s for s in manifest["content_scripts"] if s.get("world") == "MAIN"]

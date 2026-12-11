@@ -21,6 +21,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .markdown_view import markdown_html
+
 MAX_ENTRIES = 200
 MAX_TEXT = 20_000
 MAX_QUEUED = 10
@@ -69,7 +71,15 @@ class ChatLog:
         return entry["id"]
 
     def add(self, role: str, text: str = "", **fields: Any) -> int:
-        """Record a "user", "assistant", "tool" or "notice" entry and return its id."""
+        """Record a "user", "assistant", "tool" or "notice" entry and return its id.
+
+        With ``markdown=True`` the text is Markdown, and the entry carries it as HTML too ("html") for the web UI.
+        """
+        if fields.pop("markdown", False):
+            try:
+                fields["html"] = markdown_html(text[:MAX_TEXT])
+            except Exception:  # an answer that cannot be shown formatted is shown as it is
+                pass
         with self._lock:
             return self._add(role, text, fields)
 

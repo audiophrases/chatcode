@@ -905,6 +905,24 @@ def test_final_answer_is_shown_and_nothing_is_sent(tmp_path: Path, clipboard_spy
     assert bridge.sent == [] and clipboard_spy == []
 
 
+def test_an_answer_the_page_gave_as_markdown_is_shown_formatted(tmp_path: Path, clipboard_spy: list[str], capsys):
+    session = _session(tmp_path, FakeNeonBridge())
+    markdown = "## Files\n\n| File | Records |\n| --- | ---: |\n| `a.csv` | 12 |\n\nNot <b>bold</b>"
+    # The page's own text puts every table cell on a line of its own.
+    cli._handle_chat_reply(session, _reply("Files\nFile\nRecords\na.csv\n12\nNot bold", markdown=markdown))
+    cli._handle_chat_reply(session, _reply("An older extension's *answer*", turn_id="t2"))  # no Markdown with it
+    cli._handle_chat_reply(session, _reply(code='{"final_answer": "**Done**: 2 files.\\nNo errors."}', turn_id="t3"))
+    first, older, final = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"]
+    assert first["text"] == markdown
+    html = first["html"]
+    assert "<h2>Files</h2>" in html and '<th class="align-right">Records</th>' in html and "style=" not in html
+    assert "<td><code>a.csv</code></td>" in html and "Not &lt;b&gt;bold&lt;/b&gt;" in html  # the page's HTML is text
+    assert older["text"] == "An older extension's *answer*" and "html" not in older
+    assert final["final"] is True and final["html"] == "<p><strong>Done</strong>: 2 files.<br />\nNo errors.</p>\n"
+    out = capsys.readouterr().out
+    assert "a.csv" in out and "---:" not in out and "## Files" not in out  # the terminal draws the table and heading
+
+
 @pytest.mark.parametrize("feature,approve", [(True, True), (False, True), (True, False)])
 def test_image_view_approval_delivery_and_clipboard(tmp_path, clipboard_spy, monkeypatch, feature, approve):
     bridge = FakeNeonBridge(features=("neon", "neon_images") if feature else ("neon",))
