@@ -448,6 +448,10 @@ class RelaySession:
     last_batch: tuple[str, bool, str] | None = None
     # Every batch that ran here this run (its calls without ids), with when: a copy of one of them is of an old answer.
     ran_batches: dict[str, str] = field(default_factory=dict)
+    # The last batch's results as sent (message, attachments, the message without its .txt), for Gemini to get them
+    # again when it asks for that batch again after an error; and whether it has since then.
+    last_results: tuple[str, tuple[Path, ...], str | None] | None = None
+    results_resent: bool = False
     # This terminal's last message for the chat waits on the clipboard for the user to paste: another terminal's
     # message copied over it is worth a warning.
     awaiting_paste: bool = False
@@ -487,6 +491,7 @@ class RelaySession:
         """Stop automatic follow-ups for the old chat and keep its images out of a resend."""
         self.testing_task = False
         self.gemini_reminder_sent = False
+        self.last_results = None
         self.held_outbound = None
         if self.last_images:
             self.last_images = ()
@@ -740,6 +745,19 @@ def _repeats_last_batch(session: RelaySession, calls: list[ToolCall]) -> bool:
     last = session.last_batch
     return (last is not None and last[1] and last[0] == _batch_signature(calls)
             and any(_changes_something(call, session.runner.tool_map) for call in calls))
+
+
+def _resend_results(session: RelaySession) -> None:
+    """Gemini asked again for the batch that just ran, after its error and chatcode's "continue" or reminder: it lost
+    their results to the error. It gets them again, once, rather than the calls running twice."""
+    text, images, plain = session.last_results
+    session.results_resent = True
+    when = session.last_batch[2] if session.last_batch else "just now"
+    notice = (f"After its error, Gemini asked again for the tool calls that ran here at {when}. They did not run a "
+              "second time: Gemini gets their results again instead.")
+    console.print(f"[yellow]{escape(notice)}[/yellow]")
+    session.chat_log.add("notice", notice)
+    _deliver(session, text, "the last results again", automatic=True, images=images, plain=plain)
 
 
 def _copied_calls_refusal(session: RelaySession, parsed: Any) -> str:
@@ -1105,7 +1123,11 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         chat_log.add("notice", refusal, actions=["clipboard"])
         return
     if source != "manual" and _repeats_last_batch(session, parsed.tool_calls):
-        _hold_reply(session, text, parsed, "repeat")
+        if (source == "browser" and session.gemini_reminder_sent and session.last_results is not None
+                and not session.results_resent):
+            _resend_results(session)
+        else:
+            _hold_reply(session, text, parsed, "repeat")
         return
     if parsed.thought:
         console.print(f"[bold cyan]Tool note:[/bold cyan] {escape(parsed.thought)}")
@@ -1138,7 +1160,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     signature, ran_at = _batch_signature(parsed.tool_calls), time.strftime("%H:%M:%S")
     session.last_batch = (signature, all(out.status == "ok" for out in outcomes), ran_at)
     session.ran_batches[signature] = ran_at
-    session.gemini_reminder_sent = False  # the chat is working again: a later error may have its own reminder
+    session.gemini_reminder_sent = session.results_resent = False  # working again: a later error is handled anew
 
     summary_table = Table(box=box.SIMPLE, show_header=True)
     summary_table.add_column("ID", style="dim")
@@ -1167,6 +1189,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     if full_output is not None:
         images += (full_output,)
         plain = without_attachment(result_block)
+    session.last_results = (result_block, images, plain)
     via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images,
                    plain=plain)
     chat_log.update(tool_entry, delivery=via)

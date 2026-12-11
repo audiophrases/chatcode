@@ -944,6 +944,31 @@ def test_gemini_gets_one_local_relay_reminder_per_task(tmp_path, clipboard_spy, 
     assert len(bridge.sent) == 5 and session.gemini_reminder_sent
 
 
+def test_calls_gemini_asks_for_again_after_its_error_get_their_results_again_once(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.mode = ApprovalMode.AUTO
+    session.autopilot.link(GEMINI_TAB, "/app/abc123")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("def b():\n", encoding="utf-8")
+    edit = _edit_batch("def b():", "def a():\n\n\ndef b():")
+    cli._handle_chat_reply(session, _reply("", edit))
+    results = bridge.sent[-1]["text"]
+    cli._handle_chat_reply(session, _reply("I encountered an error doing what you asked. Could you try again?",
+                                           turn_id="error"))
+    assert bridge.sent[-1]["text"].endswith("\n\ncontinue")
+    # It lost the results to its error and asks for the same edit: the edit does not run twice.
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="again"))
+    assert session.runner.total_calls == 1 and notes.read_text(encoding="utf-8") == "def a():\n\n\ndef b():\n"
+    assert len(bridge.sent) == 3 and bridge.sent[-1]["text"] == results and session.held_reply is None
+    notes_shown = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert "Gemini gets their results again instead" in notes_shown[-1]
+    # Once: the same batch yet again waits for the user, as any repeat.
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="again-2"))
+    assert len(bridge.sent) == 3 and session.held_reply.reason == "repeat"
+    assert session.runner.total_calls == 1
+
+
 @pytest.mark.parametrize("reply", [
     "I ran the importer and it encountered an error on row 3.",
     "Done. Try again with the new file if something else breaks.",
