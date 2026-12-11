@@ -54,7 +54,7 @@ from .protocol import (
     reinforce_gemini_relay,
 )
 from .runner import RelayRunner
-from .safety import SafetyAssessment
+from .safety import SafetyAssessment, is_read_only_command
 from .sessions import COLOR_HEX, SessionInfo, SessionRegistry, session_color, session_tag
 from .tools import get_all_tools
 from .tools.browser import format_picked_element_message
@@ -404,7 +404,9 @@ class HeldReply:
     """Tool calls held back until the user says whether this terminal should run them."""
 
     text: str
-    reason: str  # "unlinked": from a chat not linked to this terminal; "tag": tagged for a session no terminal has
+    # "unlinked": from a chat not linked to this terminal; "tag": tagged for a session no terminal has; "repeat": the
+    # batch that just ran here, sent again
+    reason: str
     tag: str | None
     calls: int
     data: dict[str, Any] | None = None  # the extension's report, for a reply read from a chat tab
@@ -437,6 +439,9 @@ class RelaySession:
     target_file: Path | None = None
     # Tool calls from a chat not linked here, or tagged for another session, until the user decides.
     held_reply: HeldReply | None = None
+    # The batch that ran here last, since the user's last message: its calls (without their ids), whether every one
+    # succeeded, and when it ran. The same batch again straight after is held when it would change something.
+    last_batch: tuple[str, bool, str] | None = None
     # Session tags this terminal answers to besides its own: those of chats whose calls the user ran here.
     accepted_tags: set[str] = field(default_factory=set)
     # The user linked a chat that is under way: their next message comes with the startup prompt.
@@ -525,6 +530,8 @@ def _deliver(
     session.last_images = images
     if new_chat or (not automatic and text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER))):
         session.gemini_reminder_sent = False
+        session.last_batch = None  # the user may well ask for the same thing again
+        _drop_held_repeat(session)
     if session.runner.ctx.test_loop:
         if text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER)):
             session.testing_task = "\n## Task\n" in text
@@ -666,6 +673,12 @@ def _hold_reply(session: RelaySession, text: str, parsed: Any, reason: str, data
         chat = f"The {ap.name} chat \u201c{title}\u201d" if title else f"A {ap.name} chat"
         message = f"{chat} is not linked to this terminal, but it sent {calls}. They did not run."
         actions = ["link_held"]
+    elif reason == "repeat":
+        when = session.last_batch[2] if session.last_batch is not None else "just now"
+        message = (f"The chat sent the same {calls} that ran here at {when} again. They change things, so they did not "
+                   "run a second time. Run them again only if the chat means to repeat them; if it may not have seen "
+                   "their results, send it the last message again.")
+        actions = ["run_again", "resend"]
     else:
         message = (f"The chat sent {calls} for session `{parsed.session}`, not this terminal's `{ctx.session_tag}`: it "
                    "was set up for another folder or an earlier run. They did not run.")
@@ -673,6 +686,41 @@ def _hold_reply(session: RelaySession, text: str, parsed: Any, reason: str, data
     console.print(f"[bold red]{escape(message)}[/bold red]")
     console.print(r"[dim]Decide in the web UI's chat view (\[w] opens it), or copy the calls and press \[p] to run them here.[/dim]")
     session.chat_log.add("notice", message, actions=actions, alert=True)
+
+
+# Desktop tools that only look, or hand the chat a file: running them twice changes nothing.
+_LOOK_ONLY_DESKTOP_TOOLS = frozenset({"file_attach", "image_view", "win_screenshot"})
+
+
+def _batch_signature(calls: list[ToolCall]) -> str:
+    """A batch's calls without their ids: a chat that sends the same batch again may number it afresh."""
+    return json.dumps([[call.tool, call.args] for call in calls], sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _changes_something(call: ToolCall, tool_map: dict[str, ToolSpec]) -> bool:
+    """Whether running the call again could change something: edit a file again, commit again, click again."""
+    spec = tool_map.get(call.tool)
+    if spec is None or spec.risk == RiskLevel.READ or call.tool in _LOOK_ONLY_DESKTOP_TOOLS:
+        return False  # an unknown tool only fails
+    if call.tool == "win_powershell":
+        return not is_read_only_command(str(call.args.get("command", "")))
+    return True
+
+
+def _repeats_last_batch(session: RelaySession, calls: list[ToolCall]) -> bool:
+    """The batch that just ran here, every call of it successfully, sent again with nothing from the user in between,
+    and it changes something. A chat does that when it did not see the results (an attachment it could not read), or
+    a page reported the same answer twice. Running it again could apply the same edits twice. A batch whose run failed
+    in part may be a retry, and one that only reads does no harm, so those run."""
+    last = session.last_batch
+    return (last is not None and last[1] and last[0] == _batch_signature(calls)
+            and any(_changes_something(call, session.runner.tool_map) for call in calls))
+
+
+def _drop_held_repeat(session: RelaySession) -> None:
+    """Forget a repeated batch held back: the user answered the chat another way."""
+    if session.held_reply is not None and session.held_reply.reason == "repeat":
+        session.held_reply = None
 
 
 def _report_handler_error(session: RelaySession, what: str, exc: Exception) -> None:
@@ -956,6 +1004,9 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         return
 
     # parsed.kind == "tool_calls"
+    if source != "manual" and _repeats_last_batch(session, parsed.tool_calls):
+        _hold_reply(session, text, parsed, "repeat")
+        return
     if parsed.thought:
         console.print(f"[bold cyan]Tool note:[/bold cyan] {escape(parsed.thought)}")
     for warn in parsed.warnings:
@@ -984,6 +1035,8 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     outcomes = runner.execute_batch(parsed.tool_calls, confirm_fn=confirm, thought=parsed.thought,
                                     on_start=on_start, on_finish=on_finish)
     chat_log.update(tool_entry, state="done")
+    session.last_batch = (_batch_signature(parsed.tool_calls), all(out.status == "ok" for out in outcomes),
+                          time.strftime("%H:%M:%S"))
 
     summary_table = Table(box=box.SIMPLE, show_header=True)
     summary_table.add_column("ID", style="dim")
@@ -1629,6 +1682,7 @@ WEB_ACTIONS = {
     "copy": ("Copy the last message to the clipboard", "Messages"),
     "clipboard": ("Run the tool calls on the clipboard", "Messages"),
     "run_held": ("Run the held tool calls here", "Held tool calls"),
+    "run_again": ("Run the repeated tool calls again", "Held tool calls"),
     "retag": ("Ask the chat to use this terminal's session tag", "Held tool calls"),
     "link_held": ("Link the chat that sent the held tool calls, and run them", "Held tool calls"),
     "resume": ("Turn the browser autopilot on", "Browser autopilot"),
@@ -1658,6 +1712,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "resume": not ap.enabled and _can_switch_autopilot(session) is None,
         "pause": ap.enabled and _can_switch_autopilot(session) is None,
         "run_held": held is not None and held.reason == "tag",
+        "run_again": held is not None and held.reason == "repeat",
         "retag": held is not None and held.reason == "tag",
         "link_held": held is not None and held.reason == "unlinked",
         "resume_last": _resume_offer(session) is not None,
@@ -1682,6 +1737,7 @@ def _web_action(session: RelaySession, action: str) -> None:
             _handle_chat_reply(session, answer)
     elif action == "resend":
         # A startup prompt starts a new chat again; anything else goes to the chat it was meant for.
+        _drop_held_repeat(session)  # the chat gets the results again rather than running its calls twice
         typing = ap.active
         via = _deliver(session, last, "the last message again", new_chat=last.lstrip().startswith(BOOTSTRAP_HEADER),
                        images=session.last_images)
@@ -1713,7 +1769,7 @@ def _web_action(session: RelaySession, action: str) -> None:
         _handle_inbound_text(text, session, source="manual")
     elif action in ("resume", "pause"):
         chat_log.add("notice", _switch_autopilot(session, action == "resume"))
-    elif action in ("run_held", "retag", "link_held"):
+    elif action in ("run_held", "run_again", "retag", "link_held"):
         _decide_held(session, action)
     elif action == "resume_last":
         _resume_last_chat(session)
@@ -1788,6 +1844,8 @@ def _decide_held(session: RelaySession, action: str) -> None:
         session.accepted_tags.add(held.tag)  # the user says this chat works for this terminal
     if action == "link_held" and held.data is not None:
         _link_from_reply(session, held.data, "you chose to run its tool calls here")
+    elif held.reason == "repeat":
+        chat_log.add("notice", "Running them again, as you chose.")
     elif held.tag:
         chat_log.add("notice", f"Running them here. Tool calls tagged `{held.tag}` run here from now on.")
     _handle_inbound_text(held.text, session, source="manual")

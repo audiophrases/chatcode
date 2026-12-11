@@ -726,6 +726,7 @@ async function answerApproval(id, decision, actions) {
 }
 
 const noticeActions = {retrieve: "Retry retrieving answer", resend: "Send again", resume: "Turn the autopilot on", run_held: "Run them here",
+  run_again: "Run them again",
   retag: "Ask the chat to use this terminal's tag", link_held: "Link that chat and run them", pick_chat: "Link a chat…",
   resume_last: "Carry on there", show_chat: "Show the chat window", new_chat: "Start a new chat"};
 
@@ -756,7 +757,8 @@ function renderPair(status) {
     linked: pair.site + (title ? " \u00b7 \u201c" + title + "\u201d" : ""),
     none: "No chat yet",
     clipboard: "Clipboard",
-    held: pair.held?.reason === "unlinked" ? "Another chat sent tool calls" : "Chat set up for another session",
+    held: pair.held?.reason === "unlinked" ? "Another chat sent tool calls"
+      : pair.held?.reason === "repeat" ? "The same tool calls again" : "Chat set up for another session",
   }[pair.state];
   const sub = {
     linked: pair.closed ? (pair.relink ? "Your next message opens it again and tells it how to reach this PC" : "Your next message opens it again")
@@ -764,11 +766,13 @@ function renderPair(status) {
     none: pair.resume ? "Carry on with your last chat here, or start a new one"
       : pair.can_link ? "New chat opens one, or link one that is open" : "New chat opens one",
     clipboard: "Paste each message into any chat",
-    held: pair.held?.tag ? "session " + pair.held.tag : "decide below",
+    held: pair.held?.reason !== "repeat" && pair.held?.tag ? "session " + pair.held.tag : "decide below",
   }[pair.state];
   $("pair-chat-name").textContent = name || "";
   const about = pair.state === "held"
-    ? "The chat's tool calls did not run: they may be meant for another terminal. Decide in the red notice below."
+    ? (pair.held?.reason === "repeat"
+      ? "The chat sent the tool calls that just ran again. They did not run a second time. Decide in the red notice below."
+      : "The chat's tool calls did not run: they may be meant for another terminal. Decide in the red notice below.")
     : pair.state === "linked" ? "This terminal's chat. Its tab in Chrome has this terminal's color." : "";
   const page = pair.state === "linked" ? [pair.title, pair.path].filter(Boolean).join("\n") : "";
   $("pair-chat").title = [page, sub, about].filter(Boolean).join("\n\n");

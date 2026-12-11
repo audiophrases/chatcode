@@ -94,6 +94,7 @@ You can run `chatcode` in several folders at once, each in its own terminal with
 
 - **One Chrome extension for all of them.** Each terminal listens on the first free port from 17337 to 17346, and the extension connects to every terminal it finds there. Its popup lists the terminals by folder. Each terminal types into its own chat tab and never into another terminal's.
 - **Each terminal runs only its own tool calls.** Every terminal gets a session tag from its folder name, for example `my-repo-3f9a`. The startup prompt asks the chat to put it in every tool-call block. All terminals watch the same clipboard and receive every reply the extension reads, so each one runs only the calls tagged for it. An untagged reply runs only in the terminal whose chat tab it came from. With other terminals running, an untagged reply that you copy runs nowhere. Press **P** in the terminal that should run it.
+- **A batch that just ran does not run twice by accident.** Sometimes a chat sends the same tool calls again right after they ran, with no message from you in between. It may not have seen the results, for example an attached file it could not read, or the page may have reported the same answer twice. If those calls change something, such as file edits, commits or most commands, the terminal holds them. The web UI then offers **Run them again** or **Send again**, which sends the chat the last results instead. Calls that only read run again as usual. So does a batch that failed in part, since the chat may be retrying it.
 - **The banner and S list the other terminals,** with their tags and ports.
 
 A terminal keeps its tag after **C** and after a restart in the same folder, so a chat that already uses the tag keeps working. A second terminal in the same folder gets a numbered tag, such as `my-repo-3f9a-2`.
@@ -195,6 +196,7 @@ When the relay or the chat window gets stuck, use the **Fix or restart…** menu
 | Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |
 | **Held tool calls** | | |
 | Run the held tool calls here / Ask the chat to use this terminal's session tag / Link the chat that sent them, and run them | | When a chat's tool calls were held back (see [Colors and linked chats](#colors-and-linked-chats)). |
+| Run the repeated tool calls again | | When the chat sent the batch that just ran again, and it changes something (see [Several terminals](#several-terminals)). |
 | **Browser autopilot** | | |
 | Turn the browser autopilot on / off | **G** | Turning it on sends any message that was waiting for it. |
 

@@ -1488,6 +1488,79 @@ def test_copied_tool_calls_run_only_in_the_terminal_they_are_for(tmp_path, clipb
     assert session.runner.total_calls == 5
 
 
+def _edit_batch(old: str, new: str, path: str = "notes.txt") -> str:
+    return json.dumps({"protocol": "chatcode-relay/v1", "tool_calls": [
+        {"id": "call_1", "tool": "fs_edit", "args": {"path": path, "old_text": old, "new_text": new}}]})
+
+
+def test_the_same_edits_sent_again_straight_after_wait_for_the_user(tmp_path, clipboard_spy, capsys):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.mode = ApprovalMode.AUTO
+    notes = tmp_path / "notes.txt"
+    notes.write_text("def b():\n", encoding="utf-8")
+    session.autopilot.send("bootstrap", new_chat=True)
+    # An edit that keeps its old text: run twice, it adds the same lines twice (as on 2026-12-11, in protocol.py).
+    edit = _edit_batch("def b():", "def a():\n\n\ndef b():")
+    cli._handle_chat_reply(session, _reply("", edit))
+    assert session.runner.total_calls == 1 and notes.read_text(encoding="utf-8") == "def a():\n\n\ndef b():\n"
+    results = bridge.sent[-1]["text"]
+    assert "[WINDOWS TOOL RESULT" in results
+
+    # The chat sends the same batch again: it may not have seen the results, or the page reported its answer twice.
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="t2"))
+    assert session.runner.total_calls == 1 and notes.read_text(encoding="utf-8") == "def a():\n\n\ndef b():\n"
+    assert session.held_reply.reason == "repeat" and bridge.sent[-1]["text"] == results
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["actions"] == ["run_again", "resend"]
+    assert _flat(notice["text"]).startswith("The chat sent the same 1 tool call that ran here at ")
+    assert "did not run a second time" in _flat(capsys.readouterr().out)
+    status = session.chat_log.snapshot()["status"]
+    assert status["pair"]["state"] == "held" and status["pair"]["held"]["reason"] == "repeat"
+    assert "run_again" in {action for action, *_ in status["actions"]}
+
+    # Sending it the results again answers the chat without running anything twice.
+    session.chat_log.request_action("resend")
+    cli._deliver_web_messages(session)
+    assert session.held_reply is None and session.runner.total_calls == 1 and bridge.sent[-1]["text"] == results
+
+    # It sends the batch once more, and the user says it means to: it runs.
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="t3"))
+    assert session.held_reply.reason == "repeat"
+    session.chat_log.request_action("run_again")
+    cli._deliver_web_messages(session)
+    assert session.runner.total_calls == 2 and session.held_reply is None
+    assert notes.read_text(encoding="utf-8").count("def a():") == 2
+
+
+def test_repeats_that_only_read_retry_a_failure_or_follow_the_users_message_still_run(tmp_path, clipboard_spy):
+    session = _session(tmp_path, FakeNeonBridge())
+    session.runner.mode = ApprovalMode.AUTO
+    session.autopilot.send("bootstrap", new_chat=True)
+    # Reading again does no harm.
+    cli._handle_chat_reply(session, _reply("", CALL_JSON))
+    cli._handle_chat_reply(session, _reply("", CALL_JSON, turn_id="t2"))
+    assert session.runner.total_calls == 2 and session.held_reply is None
+    # So is a PowerShell command made only of reading commands.
+    listing = json.dumps({"protocol": "chatcode-relay/v1", "tool_calls": [
+        {"id": "call_1", "tool": "win_powershell", "args": {"command": "Get-ChildItem -Name"}}]})
+    cli._handle_chat_reply(session, _reply("", listing, turn_id="t3"))
+    cli._handle_chat_reply(session, _reply("", listing, turn_id="t4"))
+    assert session.runner.total_calls == 4 and session.held_reply is None
+    # An edit that failed may be tried again as it was.
+    failing = _edit_batch("not in the file", "x", path="hello.txt")
+    cli._handle_chat_reply(session, _reply("", failing, turn_id="t5"))
+    cli._handle_chat_reply(session, _reply("", failing, turn_id="t6"))
+    assert session.runner.total_calls == 6 and session.held_reply is None
+    # After the user's next message, the chat may have been asked to do the same again.
+    edit = _edit_batch("win-gemini-ok", "win-gemini-ok!", path="hello.txt")
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="t7"))
+    cli._deliver(session, cli._format_followup_task("Add another one.", session.runner.ctx), "your task")
+    cli._handle_chat_reply(session, _reply("", edit, turn_id="t8"))
+    assert session.runner.total_calls == 8 and session.held_reply is None
+    assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "win-gemini-ok!!"
+
+
 def test_a_chat_tagged_for_another_session_can_be_asked_to_use_this_ones(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
