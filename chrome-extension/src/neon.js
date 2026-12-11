@@ -198,6 +198,9 @@
       }
       if (busy && response === last) entry.sawGenerating = true;
       const text = markdownOf(response)?.textContent || '';
+      if (expectReply && response === last && text && belowSentPrompt(response)) {
+        markdownOf(response).scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' });
+      }
       if (text !== entry.text) {
         entry.text = text;
         entry.since = Date.now();

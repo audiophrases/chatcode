@@ -35,12 +35,15 @@ BUILT_IN: dict[str, ChatTarget] = {
     "gemini": ChatTarget("gemini", "Gemini", "gemini"),
     # Checked on chatgpt.com, signed out, in Dec 2026: a textarea, one button that turns from "Send message" into
     # "Stop generating", and turns marked with data-message-role. The data-message-author-role and data-testid
-    # names are those of the signed-in page in 2025.
+    # names are those of the signed-in page in 2025. Signed in, in Dec 2026: a ProseMirror message box, turns keyed by
+    # prompt id with the user's bubble and the answer marked inside each (src/web-chat.js follows those turns by key).
     "chatgpt": ChatTarget("chatgpt", "ChatGPT", "web", "https://chatgpt.com/", {
-        "composer": '#prompt-textarea, textarea[name="prompt"]',
+        "composer": '#prompt-textarea, textarea[name="prompt"], div.ProseMirror[contenteditable="true"]',
         "send": 'button[data-composer-submit], button[data-testid="send-button"], #composer-submit-button',
-        "reply": '[data-message-role="assistant"], [data-message-author-role="assistant"]',
-        "user": '[data-message-role="user"], [data-message-author-role="user"]',
+        "reply": '[data-message-role="assistant"], [data-message-author-role="assistant"], '
+                 '[data-chatgpt-assistant-response] [data-markdown-text-style="assistant-message"]',
+        "user": '[data-message-role="user"], [data-message-author-role="user"], '
+                '[data-accepted-prompt-id] [data-user-message-bubble="true"]',
         "busy": 'button[data-stop-generating], button[data-testid="stop-button"], '
                 '[data-message-role="assistant"] [aria-busy="true"]',
     }),

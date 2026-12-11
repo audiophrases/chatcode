@@ -394,6 +394,153 @@ def test_codex_local_chat_reads_only_the_submitted_turns_final_answer(tmp_path):
         bridge.stop()
 
 
+# ChatGPT signed in, as checked on chatgpt.com/c/... in Dec 2026: turns keyed by prompt id, three of them on the page at
+# a time; a ProseMirror message box whose last button reads "Start Voice", "Send prompt" or "Stop"; your message drawn
+# as markdown (inline code and code blocks, "Show more" on a long one), with a sent file as a card beside its bubble;
+# the answer marked as the final response, after a thought summary that is marked as assistant text too.
+KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
+    <style>#thread { height: 300px; overflow-y: auto } .clamped { max-height: 4lh; overflow: hidden }</style>
+    <main><div id="thread"></div>
+    <form><div data-composer-footer-responsive><div id="cards"></div>
+      <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Ask ChatGPT"></div>
+      <button type="button" aria-label="Dictate">Mic</button>
+      <button type="button" id="action" aria-label="Start Voice">Voice</button></div></form></main>
+    <script>
+    window.submissions = 0;
+    const thread = document.getElementById('thread'), editor = document.querySelector('.ProseMirror');
+    const action = document.getElementById('action'), cards = document.getElementById('cards');
+    const make = (tag, text, attrs = {}) => {
+      const el = document.createElement(tag);
+      if (text !== undefined) el.textContent = text;
+      for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+      return el;
+    };
+    const bubble = text => {
+      const body = make('div', undefined, { style: 'white-space: pre-wrap' });
+      text.split(/^```[^\n]*\n([\s\S]*?)\n```[ \t]*$/m).forEach((part, i) => {
+        if (i % 2) {
+          const pre = make('pre', undefined, { 'data-markdown-copy': 'code-block' });
+          pre.append(make('code', part, { 'data-language': 'text' }));
+          return body.append(pre);
+        }
+        part.split(/`([^`\n]+)`/).forEach((piece, j) => body.append(j % 2 ? make('code', piece) : piece));
+      });
+      const box = make('div', undefined, { 'data-user-message-bubble': 'true', 'data-user-message-has-prompt': 'true' });
+      const long = text.length > 300, clamp = make('div', undefined, long ? { class: 'clamped' } : {});
+      clamp.append(body);
+      box.append(clamp);
+      if (long) box.append(make('button', 'Show more', { type: 'button', 'data-markdown-copy': 'exclude' }));
+      return box;
+    };
+    const answer = (el, key, words, code) => {
+      const unit = make('div', undefined, { 'data-chatgpt-assistant-response': '', 'data-final-response': '',
+        'data-content-search-unit-key': key + ':2:assistant' });
+      unit.innerHTML = '<h4 data-conversation-role="assistant">ChatGPT said:</h4><div data-response-body>' +
+        '<div data-markdown-text-style="assistant-message"><div data-markdown-copy="contents"></div></div></div>';
+      const content = unit.querySelector('[data-markdown-copy]');
+      content.append(make('p', words));
+      if (code) {
+        const block = make('div', undefined, { 'data-markdown-copy': 'code-block' });
+        const scroller = make('div', undefined, { style: 'overflow-x: auto' }), pre = make('pre'), lines = make('code');
+        lines.append(make('span', code.slice(0, 1)), make('span', code.slice(1)));
+        pre.append(lines); scroller.append(pre);
+        block.append(make('div', 'JSON', { contenteditable: 'false' }), scroller);
+        content.append(block);
+      }
+      el.querySelector('[data-talvt-turn-state]').append(unit);
+    };
+    const turn = (key, text, words) => {
+      const el = make('div', undefined, { 'data-turn-key': key });
+      el.innerHTML = '<div data-content-search-turn-key="' + key + '"><div data-talvt-turn-state="complete">' +
+        '<h4 data-conversation-role="user">You said:</h4><div data-accepted-prompt-id="' + key + '">' +
+        '<div class="cards"></div><div data-content-search-unit-key="' + key + ':0:user"></div></div></div></div>';
+      el.querySelector('[data-content-search-unit-key]').append(bubble(text));
+      if (words) answer(el, key, words);
+      return el;
+    };
+    for (let i = 1; i <= 3; i++) thread.append(turn('earlier-' + i, 'Earlier question ' + i, 'Earlier answer ' + i));
+    const ready = () => action.setAttribute('aria-label', editor.innerText.trim() ? 'Send prompt' : 'Start Voice');
+    editor.addEventListener('input', ready);
+    editor.addEventListener('paste', event => {
+      event.preventDefault();
+      for (const file of event.clipboardData.files) {
+        const card = make('span', undefined, { class: 'group/resource-card' });
+        card.append(make('button', '', { type: 'button', 'aria-label': file.name }), make('span', file.name, { title: file.name }),
+          make('button', 'x', { type: 'button', 'aria-label': 'Remove file' }));
+        cards.append(card);
+      }
+    });
+    action.onclick = () => {
+      if (action.getAttribute('aria-label') !== 'Send prompt') return;
+      const key = 'prompt-' + ++submissions, el = turn(key, editor.innerText.trim());
+      editor.replaceChildren();
+      for (const card of Array.from(cards.children)) {
+        card.querySelector('[aria-label="Remove file"]').remove();
+        el.querySelector('.cards').append(card);
+      }
+      const state = el.querySelector('[data-talvt-turn-state]');
+      state.dataset.talvtTurnState = 'streaming';
+      const thought = make('div', undefined, { 'data-chatgpt-assistant-response': '', 'data-content-search-unit-key': key + ':1:assistant' });
+      thought.append(make('div', 'Planned the reply', { 'data-markdown-text-style': 'assistant-message', 'data-markdown-text-tone': 'secondary' }));
+      state.append(thought);
+      thread.append(el);
+      const kept = thread.querySelectorAll('[data-turn-key]');
+      if (kept.length > 3) kept[0].remove();
+      action.setAttribute('aria-label', 'Stop');
+      setTimeout(() => {
+        answer(el, key, 'Reading the file.', window.batch);
+        state.dataset.talvtTurnState = 'complete';
+        ready();
+      }, 1500);
+    };
+    </script>"""
+
+
+def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_retrieved(tmp_path):
+    """The user turns stay three, so only their keys tell the new one; the page draws the message's markdown."""
+    url = "https://chatgpt.com/c/test-chat"
+    prompt = "[USER TASK | chatcode-relay/v1]\ncwd: `C:/fixture` | session: test-session\n\nok please do"
+    batch = '{"protocol":"chatcode-relay/v1","session":"test-session","tool_calls":[{"tool":"fs_read","args":{"path":"a.gs"}}]}'
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(str(tmp_path / "profile"), executable_path=_chromium(),
+                headless=True, ignore_default_args=["--disable-extensions"],
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            ctx.route("https://chatgpt.com/**", lambda route: route.fulfill(content_type="text/html", body=KEYED_CHATGPT_PAGE))
+            page = ctx.pages[0]
+            page.goto(url)
+            page.evaluate("batch => window.batch = batch", batch)
+            ap = ChatAutopilot(bridge, target=BUILT_IN["chatgpt"])
+            _wait_until(lambda: ap.active, 15)
+            tab, = [t for t in bridge.request("tabs.list", {})["tabs"] if t["url"] == url]
+            ap.link(tab, url)
+            # A tool result too long to show whole goes with its full output as a file, shown beside the bubble.
+            relay = ExecutionContext(tmp_path, tmp_path / "caps", tmp_path / "logs")
+            outcome = ToolCallOutcome(ToolCall("c1", "fs_read"), "ok", 1, "start\r\n" + "é" * 14000 + "\nend")
+            tool_result, log = prepare_tool_results([outcome], relay, attachment_budget=ap.text_attachment_budget(()))
+            assert log is not None
+            for text, files in ((prompt, ()), (tool_result, (log,))):
+                assert ap.send(text, images=files).submitted
+                replies = []
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 20)
+                reply, = replies
+                assert reply["code_blocks"] == [{"lang": "", "code": batch}], reply
+                assert "Planned the reply" not in reply["text"]
+                ap.note_reply(reply)
+                params = {"tab_id": tab["id"], "text": text, "selectors": ap.target.selectors}
+                retrieved = bridge.request("chat.retrieve", params)
+                assert retrieved["code_blocks"] == reply["code_blocks"] and retrieved["text"] == reply["text"]
+            with pytest.raises(BridgeError, match="does not exactly match"):
+                bridge.request("chat.retrieve", {**params, "text": prompt})
+            assert page.evaluate("submissions") == 2 and page.locator("[data-turn-key]").count() == 3
+            ctx.close()
+    finally:
+        bridge.stop()
+
+
 def test_extension_routes_two_turns_after_chat_url_changes(tmp_path):
     bridge = BrowserBridge(port=0, chat_provider="web")
     bridge.start()
@@ -502,14 +649,15 @@ def test_a_chat_site_that_takes_the_message_back_is_reported(tmp_path):
 
 # Like ChatGPT in a minimized window (Dec 2026): once sent, the message is drawn, then the conversation stops being
 # drawn while nobody looks, until it is scrolled to its end. Then it shows the message again, with its answer
-# ("redraw": "never" keeps it gone). The test sets whether the tab is on screen ("hidden"), and counts the messages
-# sent and the scrolls made by script.
+# ("redraw": "late" only when that scroll comes a second or more after the message went, "never" keeps it gone). The
+# test sets whether the tab is on screen ("hidden"), and counts the messages sent and the scrolls made by setting
+# the conversation's scrollTop (as the watch does when it looks again; following a turn scrolls it into view).
 LOST_TURN_PAGE = """<!doctype html><meta charset="utf-8">
     <style>#thread { height: 120px; overflow-y: auto } .turn { min-height: 80px; white-space: pre-wrap }</style>
     <main><div id="thread"></div>
     <form id="composer"><textarea id="prompt-textarea"></textarea><button type="submit" data-testid="send-button">Send</button></form></main>
     <script>
-    window.state = { hidden: true, redraw: 'on-scroll', sent: 0, scrolls: 0 };
+    window.state = { hidden: true, redraw: 'on-scroll', sent: 0, scrolls: 0, goneAt: 0 };
     Object.defineProperty(document, 'hidden', { get: () => state.hidden });
     const thread = document.getElementById('thread'), editor = document.getElementById('prompt-textarea');
     for (let i = 0; i < 6; i++) {
@@ -525,10 +673,11 @@ LOST_TURN_PAGE = """<!doctype html><meta charset="utf-8">
         const mine = document.createElement('article'); mine.className = 'turn';
         mine.innerHTML = '<div data-message-author-role="user"></div>'; mine.firstChild.textContent = text;
         thread.append(mine);
-        setTimeout(() => mine.remove(), 300);
+        setTimeout(() => { mine.remove(); state.goneAt = Date.now(); }, 300);
         thread.addEventListener('scroll', () => {
             const end = thread.scrollTop + thread.clientHeight >= thread.scrollHeight - 2;
-            if (state.redraw !== 'on-scroll' || !end || mine.isConnected) return;
+            if (state.redraw === 'never' || !end || mine.isConnected) return;
+            if (state.redraw === 'late' && Date.now() - state.goneAt < 1000) return;
             const theirs = document.createElement('article'); theirs.className = 'turn';
             theirs.innerHTML = '<div data-message-author-role="assistant"></div>';
             theirs.firstChild.textContent = 'Answer to ' + text;
@@ -539,9 +688,12 @@ LOST_TURN_PAGE = """<!doctype html><meta charset="utf-8">
 
 
 @pytest.mark.parametrize("hidden, redraw, scrolls, outcome", [
-    (True, "on-scroll", 1, "resumed"),  # minimized: scrolled once, and the message and its answer come back
-    (False, "on-scroll", 0, "paused"),  # on screen: the user's place in the conversation is left alone
-    (True, "never", 1, "paused"),  # minimized, and still gone after one scroll
+    # Following the newest turn keeps the conversation at its end, so the page draws it again at once: no need to look.
+    (True, "on-scroll", 0, "answered"),
+    (False, "on-scroll", 0, "answered"),
+    (True, "late", 1, "resumed"),  # minimized: scrolled once on looking again, and the message and its answer come back
+    (False, "late", 1, "resumed"),  # on screen too: the newest answer is kept in view
+    (True, "never", 1, "paused"),  # still gone after one scroll
 ])
 def test_a_message_gone_from_a_chatgpt_page_is_looked_for_again_before_anything_is_said(hidden, redraw, scrolls, outcome):
     """src/web-chat.js itself, on a stand-in chatgpt.com page, with chrome.runtime stubbed (no extension)."""
@@ -571,23 +723,29 @@ def test_a_message_gone_from_a_chatgpt_page_is_looked_for_again_before_anything_
             page.wait_for_function("messages.some(m => m.type === 'wg:chat-reply')", timeout=20_000)
             messages = page.evaluate("messages")
             state = page.evaluate("state")
-            scroll_top = page.evaluate("document.getElementById('thread').scrollTop")
+            in_view = page.evaluate("""() => {
+                const thread = document.getElementById('thread'), answer = thread.querySelector('[data-message-author-role="assistant"]');
+                const box = thread.getBoundingClientRect(), rect = answer?.getBoundingClientRect();
+                return Boolean(rect) && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+            }""")
         finally:
             browser.close()
-    recheck, = [m for m in messages if m["type"] == "wg:chat-recheck"]
+    rechecks = [m for m in messages if m["type"] == "wg:chat-recheck"]
     reply, = [m for m in messages if m["type"] == "wg:chat-reply"]
     assert state["sent"] == 1 and state["scrolls"] == scrolls  # never sent again, and scrolled at most once
-    assert recheck["outcome"] == outcome and recheck["hidden"] is hidden and recheck["scrolled"] is bool(scrolls)
-    assert recheck["before"]["prompt"] is False and recheck["before"]["reply"] is False
-    assert recheck["after"]["prompt"] is recheck["after"]["reply"] is (outcome == "resumed")
-    if outcome == "resumed":
-        assert reply["text"] == "Answer to " + text and "error" not in reply
-    elif hidden:
+    if outcome == "answered":
+        assert not rechecks
+    else:
+        recheck, = rechecks
+        assert recheck["outcome"] == outcome and recheck["hidden"] is hidden and recheck["scrolled"] is True
+        assert recheck["before"]["prompt"] is False and recheck["before"]["reply"] is False
+        assert recheck["after"]["prompt"] is recheck["after"]["reply"] is (outcome == "resumed")
+    if outcome == "paused":
         assert reply["paused"] is True and "text" not in reply
         assert reply["error"] == "ChatGPT no longer shows the message, even scrolled to the end of the conversation."
     else:
-        assert reply["paused"] is True and reply["error"] == "ChatGPT no longer shows the message."
-        assert scroll_top == 40
+        assert reply["text"] == "Answer to " + text and "error" not in reply
+        assert in_view  # the user's earlier place gave way to the answer
 
 
 @pytest.mark.parametrize("path, expected", [("/plain/new", "Got {} characters."),
