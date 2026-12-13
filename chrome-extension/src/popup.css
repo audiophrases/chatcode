@@ -159,3 +159,6 @@ kbd {
 .hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
 .hint code { white-space: nowrap; }
 code { font-family: ui-monospace, Consolas, monospace; }
+
+#range-warning { padding: 10px; margin-bottom: 10px; border: 1px solid #d99b24; border-radius: 8px; background: #d99b241a; }
+#range-detail { margin: 0 0 8px; }

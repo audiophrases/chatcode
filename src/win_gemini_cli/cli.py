@@ -25,7 +25,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, chat_targets, clipboard, context_menu, last_chats
+from . import __version__, chat_targets, clipboard, context_menu, diagnostics, last_chats
 from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, preview_mime, reply_to_relay_text
 from .bridge import (
     BRIDGE_PORT_COUNT,
@@ -430,6 +430,8 @@ class RelaySession:
     held_outbound: tuple[str, str, tuple[Path, ...]] | None = None
     last_images: tuple[Path, ...] = ()
     testing_task: bool = False
+    active_goal: str = ""
+    compact_results: bool = False
     told_autopilot_off: bool = False
     workspace_ui: WorkspaceServer | None = None
     ui_port: int = 0
@@ -489,6 +491,7 @@ class RelaySession:
 
     def changed_conversation(self) -> None:
         """Stop automatic follow-ups for the old chat and keep its images out of a resend."""
+        self.active_goal = ""
         self.testing_task = False
         self.gemini_reminder_sent = False
         self.last_results = None
@@ -534,6 +537,7 @@ def _deliver(
     automatic: bool = False,
     images: tuple[Path, ...] = (),
     plain: str | None = None,
+    compact: bool = False,
 ) -> str:
     """Hand an outbound message to the chat: typed into the chat by the extension when possible, else the clipboard.
 
@@ -545,6 +549,9 @@ def _deliver(
     """
     ap = session.autopilot
     session.last_images = images
+    if new_chat:
+        task = text.partition("\n## Task\n")[2]
+        session.active_goal = " ".join(task.split())[:240]
     if new_chat or (not automatic and text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER))):
         session.gemini_reminder_sent = False
         session.last_batch = None  # the user may well ask for the same thing again
@@ -555,7 +562,7 @@ def _deliver(
         elif text.startswith(USER_TASK_HEADER):
             session.testing_task = True
     if ap.provider == "gemini":
-        text = reinforce_gemini_relay(text)
+        text = reinforce_gemini_relay(text, compact=compact, goal=session.active_goal)
     check_draft = False
     browser_error = ""
     if ap.active and automatic and ap.auto_turns >= ap.max_auto_turns:
@@ -581,7 +588,9 @@ def _deliver(
                     raise
                 console.print(f"[yellow]{escape(ap.name)} did not take the attached .txt: {escape(str(exc))}[/yellow]")
                 console.print("[dim]Sending the result without it. The chat can read the saved file with fs_read.[/dim]")
-                text = reinforce_gemini_relay(plain) if ap.provider == "gemini" else plain
+                text = plain
+                if ap.provider == "gemini":
+                    text = reinforce_gemini_relay(plain, compact=compact, goal=session.active_goal)
                 images = session.last_images = tuple(path for path in images if path not in files)
                 receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
         except BridgeError as exc:
@@ -1191,7 +1200,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         plain = without_attachment(result_block)
     session.last_results = (result_block, images, plain)
     via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images,
-                   plain=plain)
+                   plain=plain, compact=session.compact_results and all(out.status == "ok" for out in outcomes))
     chat_log.update(tool_entry, delivery=via)
 
     if any(out.call.tool == "win_screenshot" and out.artifacts and not out.previews for out in outcomes):
@@ -1206,8 +1215,13 @@ def _format_followup_task(task: str, ctx: ExecutionContext) -> str:
 def _task_message(session: RelaySession, task: str) -> str:
     """A task for the chat. The first one after the user linked a chat that is under way brings the startup prompt,
     so that chat learns how to reach this PC and this terminal's session tag."""
+    previous = session.active_goal
+    if task.strip() and task.strip().casefold() not in {"continue", "go on", "keep going", "continue."}:
+        session.active_goal = " ".join(task.split())[:240]
     if session.relink:
         session.relink = False
+        if previous and previous != task.strip():
+            task = f"Previous goal (context only): {previous}\nCurrent instruction: {task or 'Await user input.'}"
         return build_bootstrap_prompt(get_all_tools(), session.runner.ctx, task=task or None, relink=True)
     return _format_followup_task(task, session.runner.ctx)
 
@@ -1302,7 +1316,9 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     elif ap.extension_too_old:
         label = f"Reload the chatcode bridge extension in chrome://extensions to type into {ap.name}. {until}"
     elif not ap.available:
-        label = f"Waiting for the chatcode bridge extension to connect. {until}"
+        port = getattr(ap.bridge, "port", None)
+        hint = f" Check that Connection includes port {port}." if port else ""
+        label = f"Waiting for the chatcode bridge extension to connect.{hint} {until}"
     elif ap.provider == "web" and ap.tab_id is None:
         label = f"Until a {ap.name} chat is open, messages are copied to the clipboard."
     else:
@@ -1334,6 +1350,9 @@ def _pair_status(session: RelaySession) -> dict[str, Any]:
     else:
         state = "linked" if ap.linked else "none"
     return {
+        "port": getattr(bridge, "port", None), "first_port": (getattr(bridge, "client_info", None) or {}).get("first_port"),
+        "connected": bool(bridge and bridge.is_connected),
+        "browser": session.browser_id[:8] if bridge and bridge.is_connected else "",
         "tag": ctx.session_tag or "", "color": ctx.session_color or "", "folder": ctx.cwd.name or ctx.cwd.as_posix(),
         "state": state, "site": ap.name, "title": ap.tab_title, "path": ap.chat_path or "",
         "relink": session.relink and ap.linked, "closed": ap.closed,
@@ -1426,7 +1445,12 @@ def _adopt_chat(
                                "in the chat picker first.", alert=True)
         return False
     if target != ap.target or tab.get("id") != ap.tab_id or chat_path != ap.chat_path:
+        same_chat = target == ap.target and chat_path and chat_path == ap.chat_path and bool(
+            last_chats.conversation_url(target, chat_path))
+        previous = session.active_goal
         session.changed_conversation()
+        if same_chat:
+            session.active_goal = previous
     if target != ap.target:
         ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
         if ctx.bridge is not None:
@@ -1532,6 +1556,14 @@ def _check_extension(session: RelaySession) -> None:
     notice another Chrome profile taking the terminal over."""
     bridge = session.runner.ctx.bridge
     info = bridge.client_info if bridge is not None else None
+    registry = session.registry
+    if registry and registry.info:
+        browser = (info or {}).get("browser_id", "")
+        first = (info or {}).get("first_port")
+        if (registry.info.browser_id, registry.info.first_port) != (browser, first):
+            registry.update(browser_id=browser, first_port=first)
+            if info:
+                diagnostics.remember(registry.directory.parent, session.runner.ctx.cwd, info)
     _switched_browser(session, info)
     theirs = str((info or {}).get("extension_version") or "")
     ours, other = _version_tuple(__version__), _version_tuple(theirs)
@@ -2244,6 +2276,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
             if p.is_dir():
                 if p != runner.ctx.cwd:
                     close_test_apps(runner.ctx)
+                    session.active_goal = ""
                 runner.ctx.cwd = p
                 console.print(f"[green]✓ Changed active cwd to: {p.as_posix()}[/green]")
                 # The session tag stays: the chat already uses it. Only the folder shown to others changes.
@@ -2400,6 +2433,7 @@ def _start_bridge(args: argparse.Namespace, ctx: ExecutionContext) -> BrowserBri
         port=args.bridge_port if fixed else DEFAULT_BRIDGE_PORT, allowed_origins=origins,
         chat_provider=chat_targets.load(_target_file()).provider, port_count=1 if fixed else BRIDGE_PORT_COUNT,
         folder=ctx.cwd.as_posix(), session=ctx.session_tag or "", color=ctx.session_color or "",
+        preferred_browser=diagnostics.profile(get_app_data_dir(), ctx.cwd).get("preferred", ""),
     )
     try:
         bridge.start()
@@ -2439,6 +2473,7 @@ def _wait_for_autopilot(session: RelaySession, timeout: float = 45.0) -> bool:
                 _flush_keyboard_buffer()
                 return False
             time.sleep(0.1)
+    _check_extension(session)
     _process_bridge_events(bridge)  # prints "connected" (and a hint if the extension is too old)
     if ap.extension_too_old:
         console.print("Reload the updated Chrome extension to enable the selected chat adapter.")
@@ -2473,6 +2508,7 @@ def _run_relay_session(
         registry=registry,
         target_file=target_file,
         chats_file=_chats_file(),
+        compact_results=getattr(args, "compact_results", False),
     )
 
     try:
@@ -2653,6 +2689,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Use Windows tools from a web chat. With the Chrome extension, chatcode types into Gemini, "
                     "or the chat picked in its web UI, itself; otherwise it relays through the clipboard.",
     )
+    parser.add_argument("--compact-results", action="store_true", help="Use shorter Gemini reminders on successful tool results.")
+    parser.add_argument("--doctor", action="store_true", help="Report local bridge, profile and chat diagnostics and exit.")
     parser.add_argument("-t", "--task", default=None, help="Initial task to embed into the relay bootstrap prompt.")
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Initial working directory for Windows tools.")
     ui = parser.add_mutually_exclusive_group()
@@ -2727,6 +2765,9 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.doctor:
+        print(diagnostics.report(get_app_data_dir(), Path(args.cwd).resolve()))
+        return 0
     return run_interactive_relay(args)
 
 

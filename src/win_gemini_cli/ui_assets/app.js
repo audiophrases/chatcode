@@ -380,7 +380,7 @@ function switchView(view) {
   if (view === "chat") { renderChat(true); pollChat(); $("chat-input").focus(); }
 }
 function showPanel(name) {
-  for (const id of ["upload", "push", "help", "branch", "discard", "site", "link"]) $(id + "-panel").hidden = id !== name;
+  for (const id of ["upload", "push", "help", "branch", "discard", "site", "link", "diagnostics"]) $(id + "-panel").hidden = id !== name;
   $("dialog").classList.toggle("wide", name === "link");
   $("dialog-error").hidden = true;
   if (!$("dialog").open) $("dialog").showModal();
@@ -754,7 +754,22 @@ function renderPair(status) {
   setSessionColor(color, pair);
   strip.className = "chat-pair " + pair.state;
   $("pair-tag").textContent = pair.tag;
-  $("pair-terminal").title = "This terminal, in " + pair.folder + " (session " + pair.tag + "). Its chat has the same color.";
+  $("pair-terminal").title = "This terminal, in " + pair.folder + " (session " + pair.tag + "). Its chat has the same color."
+    + (pair.port ? "\nBridge port " + pair.port : "")
+    + (pair.browser ? " · Chrome profile " + pair.browser : "")
+    + (pair.first_port ? " · First port " + pair.first_port : "");
+  $("pair-terminal").title += "\nClick for connection diagnostics.";
+  const details = [
+    ["Session", pair.tag], ["Folder", pair.folder], ["Bridge port", pair.port || "Off"],
+    ["Extension", pair.connected ? "Connected" : "Disconnected"],
+    ["Profile ID", pair.browser || "Unknown"], ["First port", pair.first_port || "Unknown"],
+  ];
+  $("connection-info").replaceChildren(...details.flatMap(([label, value]) =>
+    [node("dt", "", label), node("dd", "", String(value))]));
+  $("connection-tip").textContent = pair.connected
+    ? "To switch profiles, open the bridge in the other Chrome profile and choose Connect here."
+    : pair.port ? "Open the extension’s Connection settings and check that its range includes port " + pair.port + "."
+      : "This session has no browser bridge.";
   const title = chatTitle(pair.title, pair.site);
   const name = {
     linked: pair.site + (title ? " \u00b7 \u201c" + title + "\u201d" : ""),
@@ -1141,6 +1156,7 @@ for (const layout of ["unified", "split"]) {
     if (currentPatch) renderDiff(currentPatch);
   };
 }
+$("pair-terminal").onclick = () => showPanel("diagnostics");
 $("shortcuts").onclick = () => showPanel("help");
 window.addEventListener("keydown", e => {
   if ($("dialog").open) return;

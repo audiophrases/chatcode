@@ -347,7 +347,8 @@ def handle_fs_search(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecuti
         query = get_str(args, "query", required=True)
         use_regex = get_bool(args, "regex", False)
         case_sensitive = get_bool(args, "case_sensitive", False)
-        file_glob = get_str(args, "file_glob", "*") or "*"
+        file_glob = get_str(args, "file_glob") or get_str(args, "glob") or "*"
+        context = get_int(args, "context_lines", 0, minimum=0, maximum=20)
         max_matches = get_int(args, "max_matches", 80, minimum=1, maximum=500)
         include_ignored = get_bool(args, "include_ignored", False)
     except ValueError as exc:
@@ -363,6 +364,7 @@ def handle_fs_search(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecuti
         return fail(f"Invalid regex '{query}': {exc}")
 
     matches: list[str] = []
+    hits = 0
     skipped_large = 0
     files_to_scan: list[Path] = []
     if root_dir.is_file():
@@ -389,23 +391,35 @@ def handle_fs_search(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecuti
                 return fail(str(exc))
             continue
         rel = fpath.name if root_dir.is_file() else fpath.relative_to(root_dir).as_posix()
-        for line_no, line in enumerate(text.splitlines(), start=1):
+        lines = text.splitlines()
+        selected: dict[int, int] = {}
+        for index, line in enumerate(lines):
             match = pattern.search(line)
             if match:
-                start = max(0, match.start() - 70)
-                snippet = line[start:start + 220].strip()
-                matches.append(f"{rel}:{line_no}: {'…' if start else ''}{snippet}")
-                if len(matches) >= max_matches:
+                selected[index] = max(0, match.start() - 70)
+                hits += 1
+                if hits >= max_matches:
                     break
-        if len(matches) >= max_matches:
+        end = 0
+        for index in selected:
+            for i in range(max(end, index - context), min(len(lines), index + context + 1)):
+                start = selected.get(i, 0)
+                snippet = lines[i][start:start + 220]
+                marker = ("> " if i in selected else "  ") if context else ""
+                matches.append(f"{marker}{rel}:{i + 1}: {'…' if start else ''}{snippet.rstrip()}")
+                end = i + 1
+        if hits >= max_matches:
             break
 
-    header = f"Search '{query}' in {root_dir.as_posix()}: {len(matches)} match(es)"
-    if len(matches) >= max_matches:
+    header = f"Search '{query}' in {root_dir.as_posix()}: {hits} match(es)"
+    if hits >= max_matches:
         header += f" [capped at {max_matches}]"
     if skipped_large:
         header += f" [skipped {skipped_large} large file(s) in directory scan; pass a file path to search one]"
-    return ToolExecutionOutput(ok=True, output=header + ("\n" + "\n".join(matches) if matches else "\n(no matches)"))
+    body = "\n".join(matches) or "(no matches)"
+    if len(body) > 64000:
+        body = body[:64000] + "\n[output truncated, narrow the search]"
+    return ToolExecutionOutput(ok=True, output=header + "\n" + body)
 
 
 def handle_fs_find(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
@@ -570,7 +584,8 @@ FILESYSTEM_TOOLS: list[ToolSpec] = [
             "query": "string",
             "regex": "bool=false",
             "case_sensitive": "bool=false",
-            "file_glob": "glob='*'",
+            "file_glob": "filename glob, default * (alias: glob)",
+            "context_lines": "0-20 lines before and after each match, > marks hits",
             "max_matches": "int=80",
         },
         handler=handle_fs_search,

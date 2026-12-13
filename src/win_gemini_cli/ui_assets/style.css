@@ -271,7 +271,9 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .chat-pair { display: flex; align-items: center; flex: 1 1 440px; min-width: 0; font-size: .8rem }
 .pair-end { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--session, #9aa6b8); background: var(--surface); min-width: 0; flex-shrink: 1; cursor: default }
 .pair-end strong, .pair-end code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.pair-terminal { max-width: 34%; flex-shrink: 4 }.pair-chat { max-width: 60% }
+#connection-info { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px }
+#connection-info dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono) }
+.pair-terminal { cursor: pointer; max-width: 34%; flex-shrink: 4 }.pair-chat { max-width: 60% }
 .pair-end code { font: .76rem var(--mono) }
 .pair-terminal { background: var(--session, #9aa6b8); border-color: var(--session, #9aa6b8); color: white }
 .pair-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none }

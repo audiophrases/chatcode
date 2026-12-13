@@ -7,7 +7,8 @@ told which terminal is busy ({"type": "busy", "folder", "session", "color"}) and
 connects to ``/?takeover=1`` (its popup's "Connect here"): then the profile connected so far is closed with
 CLOSE_TAKEN, and the requests it was answering fail.
 
-Before opening the WebSocket the extension sends a plain ``GET /probe``, answered with the protocol name:
+Before opening the WebSocket the extension sends a plain ``GET /probe``, answered with the protocol name
+or JSON with busy status when requested.
 Chrome logs every refused WebSocket as an extension error, while a refused fetch is silent. Chrome sends
 no Origin on extension fetches, so the probe accepts the origin from the ``X-Win-Gemini-Extension`` header.
 
@@ -78,6 +79,7 @@ an earlier run, and it was replaced.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import logging
@@ -86,6 +88,7 @@ import socket
 import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -187,10 +190,12 @@ class BrowserBridge:
         folder: str = "",
         session: str = "",
         color: str = "",
+        preferred_browser: str = "",
     ) -> None:
         self.host = host
         self.port = port
         self.port_count = max(1, port_count)  # try port, port + 1, ... until one is free
+        self.preferred_browser = preferred_browser
         self.folder = folder
         self.session = session
         self.color = color
@@ -379,10 +384,21 @@ class BrowserBridge:
         if is_probe and origin is None:
             # Chrome omits Origin on an extension's fetch(), so the extension names itself. Pages cannot
             # send custom headers cross-origin without a CORS preflight (never approved here), and the
-            # probe only reveals the protocol name. WebSocket handshakes still require a real Origin.
+            # probe omits absolute paths and raw profile IDs. WebSocket handshakes still require a real Origin.
             origin = request.headers.get(EXTENSION_HEADER)
         if origin in self.allowed_origins:
             if is_probe:
+                if request.headers.get("Accept") == "application/json":
+                    with self._lock:
+                        status: dict[str, Any] = {"protocol": BRIDGE_PROTOCOL, "busy": self._conn is not None}
+                        if status["busy"]:
+                            status.update(folder=Path(self.folder).name, session=self.session, color=self.color)
+                        elif self.preferred_browser:
+                            status["preferred"] = hashlib.sha256(self.preferred_browser.encode()).hexdigest()
+                    response = connection.respond(HTTPStatus.OK, json.dumps(status))
+                    del response.headers["Content-Type"]
+                    response.headers["Content-Type"] = "application/json"
+                    return response
                 return connection.respond(HTTPStatus.OK, f"{BRIDGE_PROTOCOL}\n")
             return None
         shown = origin or "(none)"
@@ -475,12 +491,16 @@ class BrowserBridge:
             self._send(conn, {"type": "pong", "t": msg.get("t")})
         elif kind == "hello":
             features = msg.get("features")
+            first = msg.get("first_port")
+            request = conn.request
             info = {
                 "protocol": msg.get("protocol"),
                 "extension_version": msg.get("extension_version"),
                 "user_agent": msg.get("user_agent"),
                 "features": [f for f in features if isinstance(f, str)] if isinstance(features, list) else [],
                 # The Chrome profile it runs in (extension 0.9.3+): another one may take the terminal over.
+                "first_port": first if type(first) is int and 1 <= first <= 65535 else None,
+                "takeover": request is not None and TAKEOVER_QUERY in urlsplit(request.path).query.split("&"),
                 "browser_id": str(msg.get("browser_id") or "")[:64],
             }
             if info["protocol"] != BRIDGE_PROTOCOL:
@@ -488,6 +508,10 @@ class BrowserBridge:
                 conn.close(CLOSE_PROTOCOL_MISMATCH, f"chatcode expects {BRIDGE_PROTOCOL}")
                 return
             with self._lock:
+                if self._conn is not conn:
+                    return
+                if info["browser_id"] and (not self.preferred_browser or info["takeover"]):
+                    self.preferred_browser = info["browser_id"]
                 self._client_info = info
                 stale = (self._client_provider != self.chat_provider or self._client_ui_url != self.ui_url)
                 # The workspace or provider may have changed after the welcome went out.

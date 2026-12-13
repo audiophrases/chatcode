@@ -1,4 +1,4 @@
-import { COLORS, MSG, errorMessage } from './shared.js';
+import { COLORS, DEFAULT_PORT, MSG, errorMessage } from './shared.js';
 
 const $ = (id) => document.getElementById(id);
 const TITLES = { connected: 'Connected to chatcode', connecting: 'Connecting…', disconnected: 'Not connected' };
@@ -83,7 +83,13 @@ async function takeOver(port, button) {
 }
 
 function renderStatus(next) {
+  if (status?.port !== next.port) $('port').value = next.port;
   status = next;
+  $('range-warning').hidden = next.port === DEFAULT_PORT;
+  $('range-detail').textContent = next.defaultFound
+    ? `ChatCode detected on port ${DEFAULT_PORT}, outside your scan range of ${next.port}–${next.last_port}.`
+    : `Custom range ${next.port}–${next.last_port}. ChatCode starts at port ${DEFAULT_PORT} by default.`;
+  $('reset-port').textContent = `Reset to ${DEFAULT_PORT}`;
   const count = connectedCount();
   $('status').dataset.state = next.state;
   $('status-title').textContent = next.picking
@@ -231,6 +237,11 @@ $('send-picked').addEventListener('click', async () => {
   } catch (err) {
     showError(err);
   }
+});
+
+$('reset-port').addEventListener('click', () => {
+  $('port').value = DEFAULT_PORT;
+  $('port-form').requestSubmit();
 });
 
 $('port-form').addEventListener('submit', async (event) => {

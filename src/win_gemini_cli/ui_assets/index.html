@@ -61,7 +61,7 @@
         <!-- One bar: this terminal and its chat on the left (details in their tooltips), the chat's settings on the right. -->
         <div class="chat-bar">
           <div id="chat-pair" class="chat-pair" hidden>
-            <span class="pair-end pair-terminal" id="pair-terminal"><span class="pair-dot" aria-hidden="true"></span><code id="pair-tag"></code></span>
+            <button type="button" class="pair-end pair-terminal" id="pair-terminal" aria-haspopup="dialog"><span class="pair-dot" aria-hidden="true"></span><code id="pair-tag"></code></button>
             <span class="pair-wire" aria-hidden="true"><span class="pair-break">&times;</span></span>
             <span class="pair-end pair-chat" id="pair-chat"><span class="pair-dot" aria-hidden="true"></span><strong id="pair-chat-name"></strong></span>
             <button id="pair-resume" class="small-tool primary" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg> <span id="pair-resume-label">Carry on</span></button>
@@ -89,6 +89,12 @@
     </div>
   </main>
   <dialog id="dialog"><form method="dialog" class="dialog-close"><button class="icon-only" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"></use></svg></button></form>
+    <section id="diagnostics-panel" hidden>
+      <h2>Connection diagnostics</h2>
+      <dl id="connection-info"></dl>
+      <p id="connection-tip"></p>
+      <p>Run <code>chatcode --doctor</code> in a terminal to check all running sessions and saved profile settings.</p>
+    </section>
     <section id="upload-panel" hidden><span class="dialog-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload"></use></svg></span><h2>Upload files</h2><p>Files are added to the repository root as working changes. Existing files are kept.</p>
       <label id="dropzone" class="dropzone" for="picker"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload"></use></svg> <strong>Choose files or drop them here</strong><span>Up to 16 MiB per file</span></label>
       <input id="picker" type="file" multiple><ul id="upload-list"></ul><button id="upload-submit" class="primary" disabled>Upload files</button></section>

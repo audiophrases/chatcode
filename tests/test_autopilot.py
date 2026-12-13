@@ -2311,3 +2311,20 @@ def test_another_chrome_profile_taking_the_terminal_over_unlinks_its_chat(tmp_pa
                                      "popup, This chat, Link to ")
     cli._check_extension(session)
     assert len(notices()) == 1
+
+
+def test_compact_result_and_relink_preserve_goal(tmp_path, clipboard_spy):
+    from win_gemini_cli.protocol import COMPACT_REMINDER
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.compact_results = True
+    cli._task_message(session, "Inspect hello.txt")
+    cli._handle_chat_reply(session, _reply("Checking", CALL_JSON))
+    result = bridge.sent[-1]["text"]
+    assert result.count(COMPACT_REMINDER) == 1 and GEMINI_RELAY_REMINDER not in result
+    assert "Task: Inspect hello.txt" in result and reinforce_gemini_relay(result) == result
+    session.relink = True
+    prompt = cli._task_message(session, "continue")
+    assert prompt.startswith(RECONNECT_HEADER) and "Inspect hello.txt" in prompt
+    session.changed_conversation()
+    assert not session.active_goal

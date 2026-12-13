@@ -43,7 +43,7 @@ globalThis.chrome = {
     onMessage: { addListener(fn) { onMessage = fn; } }, onInstalled: listener(), onStartup: listener(),
   },
   storage: {
-    local: { get: async (defaults) => defaults, set: async () => {} },
+    local: { get: async (defaults) => ({ ...defaults, ...stored }), set: async (data) => Object.assign(stored, data) },
     session: { get: async () => ({}), set: async () => {} },
   },
   action: {
@@ -189,6 +189,9 @@ let busyServer = null;
 const responses = new Map();
 globalThis.fetch = async (url) => {
   if (!String(url).startsWith('http://127.0.0.1:17337/')) throw new TypeError('connection refused');
+  if (busyServer) return { ok: true, status: 200, text: async () => JSON.stringify({
+    protocol: 'win-gemini-bridge/v1', busy: true, ...busyServer,
+  }) };
   return { ok: true, status: 200, text: async () => 'win-gemini-bridge/v1' };
 };
 globalThis.WebSocket = class {
@@ -220,6 +223,7 @@ globalThis.WebSocket = class {
   close() {}
 };
 
+const stored = {};
 await import('../chrome-extension/src/background.js');
 while (!terminal) await new Promise((resolve) => setTimeout(resolve, 10));
 await new Promise((resolve) => setTimeout(resolve, 20));
@@ -609,12 +613,15 @@ check(hellos.length > 0 && /^[0-9a-f-]{36}$/.test(hellos[0].browser_id) && hello
   `profile ids: ${JSON.stringify(hellos.map((h) => h.browser_id))}`);
 check(!sockets.some((url) => url.includes('takeover')), 'no connection takes a terminal over by itself');
 // Another profile took the terminal over: this one names it, in its color, and offers to connect it here.
+const socketCount = sockets.length;
 busyServer = { folder: 'D:/demo', session: 'demo-1', color: 'green' };
 terminal.emit('close', { code: 4004, reason: 'taken' });
 await settle();
 let status = (await popup({ type: 'wg:get-status' })).status; // opening the popup looks again: still busy
 await settle();
 status = (await popup({ type: 'wg:get-status' })).status;
+check(sockets.length === socketCount, 'busy probes should not create sockets');
+check(hellos[0].first_port === 17337, 'hello includes range start');
 const busyRow = status.terminals.find((t) => t.port === 17337);
 check(busyRow?.busy && busyRow.folder === 'D:/demo' && busyRow.color === 'green' && busyRow.state === 'disconnected' &&
   !busyRow.problem, `a terminal another profile has: ${JSON.stringify(busyRow)}`);
@@ -628,6 +635,16 @@ status = (await popup({ type: 'wg:get-status' })).status;
 const takenRow = status.terminals.find((t) => t.port === 17337);
 check(takenRow?.state === 'connected' && !takenRow.busy, `connected here: ${JSON.stringify(takenRow)}`);
 busyServer = null;
+
+await popup({ type: 'wg:set-port', port: 17338 });
+await popup({ type: 'wg:get-status' });
+await settle();
+status = (await popup({ type: 'wg:get-status' })).status;
+check(status.defaultFound && status.port === 17338, 'detect excluded default port');
+await popup({ type: 'wg:set-port', port: 17337 });
+await settle();
+status = (await popup({ type: 'wg:get-status' })).status;
+check(!status.defaultFound && status.state === 'connected', 'reset restores the connection');
 
 check(!calls.some(([api]) => api === 'windows.create'), 'chat launches must never create a browser window');
 console.log(failures.length ? failures.join('\n') : 'passed');

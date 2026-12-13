@@ -38,6 +38,7 @@ const EXT_VERSION = chrome.runtime.getManifest().version;
 // popup's settings), so the worker keeps one link per port and connects wherever a terminal listens.
 const links = new Map(); // port -> link
 let firstPort = DEFAULT_PORT;
+let defaultFound = false;
 let linksReady = null; // promise that builds `links` from the stored first port
 
 function newLink(port) {
@@ -85,6 +86,7 @@ async function buildLinks() {
   }
   links.clear();
   firstPort = first;
+  defaultFound = false;
   for (let port = first; port < Math.min(first + PORT_COUNT, 65536); port += 1) links.set(port, newLink(port));
   refreshStatus();
 }
@@ -125,19 +127,29 @@ async function connectAll({ now = false } = {}) {
 // error on chrome://extensions, but a refused fetch is silent, so only open the socket once this passes.
 // Returns null when it is safe to connect, otherwise { text, problem }: problem marks a refusal to show,
 // unlike a port where nothing listens.
-async function probe(port) {
+async function probe(port, status = {}) {
   const origin = `chrome-extension://${chrome.runtime.id}`;
   let response;
   try {
     response = await fetch(`http://127.0.0.1:${port}${PROBE_PATH}`, {
       cache: 'no-store',
-      headers: { [EXTENSION_HEADER]: origin },
+      headers: { [EXTENSION_HEADER]: origin, Accept: 'application/json' },
       signal: AbortSignal.timeout(3000),
     });
   } catch {
     return { text: `chatcode is not running on port ${port}.`, problem: false };
   }
-  const body = (await response.text().catch(() => '')).trim();
+  let body = (await response.text().catch(() => '')).trim();
+  if (response.ok && body.startsWith('{')) {
+    try {
+      const data = JSON.parse(body);
+      if (typeof data.protocol === 'string') body = data.protocol;
+      if (data.protocol === BRIDGE_PROTOCOL) {
+        status.busy = data.busy ? data : null;
+        status.preferred = data.preferred;
+      }
+    } catch { /* an unrelated local server */ }
+  }
   if (response.status === 403) {
     return {
       text: `chatcode on port ${port} refused this extension (${origin}). Start it with --bridge-allow-origin ${origin}.`,
@@ -163,9 +175,31 @@ async function openSocket(link) {
   const takeover = link.takeover;
   link.takeover = false;
   const browser = await browserId();
-  const refused = await probe(link.port);
+  const status = {};
+  const refused = await probe(link.port, status);
+  if (link.socket || !isCurrent(link)) return;
+  link.busy = null;
+  if (!takeover && status.busy) {
+    link.waitedFor = null;
+    const { folder, session, color } = status.busy;
+    link.busy = { folder: String(folder || ''), session: String(session || ''), color: COLORS[color] ? color : '' };
+    setLinkState(link, 'disconnected', 'This terminal works with Chrome in another profile.');
+    return;
+  }
+  // Give the workspace's preferred profile a head start, then recheck ownership.
+  if (!takeover && status.preferred && !link.waitedFor) {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(browser));
+    const own = Array.from(new Uint8Array(hash), (v) => v.toString(16).padStart(2, '0')).join('');
+    if (own !== status.preferred) {
+      link.waitedFor = true;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (isCurrent(link)) return openSocket(link);
+      return;
+    }
+  }
   if (link.socket || !isCurrent(link)) return;
   if (refused) {
+    link.waitedFor = null;
     setLinkState(link, 'disconnected', refused.text, refused.problem);
     scheduleRetry(link);
     return;
@@ -189,6 +223,7 @@ async function openSocket(link) {
       user_agent: navigator.userAgent,
       features: FEATURES,
       browser_id: browser,
+      first_port: firstPort,
     });
     link.keepAlive = setInterval(() => send(link, { type: 'ping', t: Date.now() }), KEEPALIVE_MS);
   });
@@ -225,6 +260,7 @@ function onSocketMessage(link, socket, raw) {
       color: COLORS[msg.color] ? msg.color : '',
     };
     link.retryDelay = 1000;
+    link.waitedFor = null;
     link.busy = null;
     setLinkState(link, 'connected', `Connected to ${msg.server} ${msg.version} on port ${link.port}.`);
     flushHeldReplies(link);
@@ -299,11 +335,25 @@ function scheduleRetry(link) {
   link.retryDelay = Math.min(link.retryDelay * 2, MAX_RETRY_MS);
 }
 
+function checkDefaultPort() {
+  if (links.has(DEFAULT_PORT) || connectedLinks().length) return;
+  const first = firstPort;
+  probe(DEFAULT_PORT).then((error) => {
+    if (first === firstPort) {
+      defaultFound = !error;
+      refreshStatus();
+    }
+  });
+}
+
 async function setPort(value) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('The port must be a whole number from 1 to 65535.');
   await chrome.storage.local.set({ port });
   linksReady = buildLinks();
+  await linksReady;
+  checkDefaultPort();
+  refreshStatus();
   await connectAll({ now: true });
 }
 
@@ -337,6 +387,7 @@ function statusSnapshot() {
     state: connected.length ? 'connected' : all.some((link) => link.state === 'connecting') ? 'connecting' : 'disconnected',
     detail: statusDetail(all, connected),
     port: firstPort,
+    defaultFound,
     last_port: lastPort(),
     // The terminals found, plus ports that refused this extension.
     terminals: all
@@ -1430,6 +1481,7 @@ const POPUP_HANDLERS = {
   [MSG.getStatus]: async () => {
     await ensureLinks();
     connectAll({ now: true }); // opening the popup is a good moment to look for terminals
+    checkDefaultPort();
     await refreshChatTitles();
     const shortcut = (await chrome.commands.getAll()).find((c) => c.name === 'pick-element')?.shortcut || '';
     return { status: statusSnapshot(), shortcut };

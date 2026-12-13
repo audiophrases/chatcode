@@ -128,6 +128,8 @@ def _http_get(bridge: BrowserBridge, path: str, headers: dict[str, str]) -> tupl
 def test_http_probe_answers_extension_only_and_is_not_a_connection(bridge: BrowserBridge):
     # Chrome sends no Origin on an extension's fetch(); the extension names itself in a header instead.
     named = {EXTENSION_HEADER: ORIGIN}
+    rich = {**named, "Accept": "application/json"}
+    assert json.loads(_http_get(bridge, PROBE_PATH, rich)[1]) == {"protocol": BRIDGE_PROTOCOL, "busy": False}
     assert _http_get(bridge, PROBE_PATH, named) == (200, f"{BRIDGE_PROTOCOL}\n")
     assert _http_get(bridge, f"{PROBE_PATH}?t=1", named)[0] == 200
     assert _http_get(bridge, PROBE_PATH, {"Origin": ORIGIN})[0] == 200
@@ -139,6 +141,10 @@ def test_http_probe_answers_extension_only_and_is_not_a_connection(bridge: Brows
     assert rejected == {"chrome-extension://other", "https://evil.example", "(none)"}
 
     with _connect_extension(bridge) as ws:
+        bridge.set_folder("D:/private/demo")
+        assert json.loads(ws.recv(timeout=3))["type"] == "info"
+        status = json.loads(_http_get(bridge, PROBE_PATH, rich)[1])
+        assert status["busy"] and status["folder"] == "demo" and "browser_id" not in status
         assert _http_get(bridge, PROBE_PATH, named)[0] == 200  # probing never bumps the live connection
         ws.send(json.dumps({"type": "ping", "t": 1}))
         assert json.loads(ws.recv(timeout=3))["type"] == "pong"
@@ -329,6 +335,7 @@ def test_another_profile_can_take_the_terminal_over(bridge: BrowserBridge):
                                     "browser_id": "school"}))
             assert _wait_for_event(bridge, "connected").data["extension_version"] == "9.9.9"
             assert bridge.is_connected and bridge.client_info["browser_id"] == "school"
+            assert bridge.client_info["takeover"] and bridge.preferred_browser == "school"
             # The first profile's retries are refused now, quietly: the user picked the other one.
             with connect(bridge.url, origin=ORIGIN, open_timeout=3) as again:
                 assert json.loads(again.recv(timeout=3))["type"] == "busy"

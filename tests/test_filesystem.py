@@ -145,3 +145,14 @@ def test_fs_write_keeps_the_windows_line_breaks_of_a_file_it_replaces_or_appends
     assert notes.read_bytes() == b"new\r\ncontent\r\n"
     assert handle_fs_write({"path": "notes.txt", "content": "more\n", "append": True}, ctx).ok
     assert notes.read_bytes() == b"new\r\ncontent\r\nmore\r\n"
+
+
+def test_search_context_merges_overlaps_and_counts_only_hits(tmp_path):
+    for name in ("a.py", "b.js"):
+        (tmp_path / name).write_text("before\nhit\nmiddle\nhit\nafter")
+    args = {"query": "hit", "context_lines": 1, "glob": "*.py"}
+    result = handle_fs_search(args, _ctx(tmp_path))
+    assert result.ok and "2 match(es)" in result.output and "b.js" not in result.output
+    assert result.output.count("middle") == 1 and result.output.count("> a.py:") == 2
+    assert "a.py:1: before" in result.output and "a.py:5: after" in result.output
+    assert not handle_fs_search({**args, "context_lines": "invalid"}, _ctx(tmp_path)).ok

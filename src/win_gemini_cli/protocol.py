@@ -682,10 +682,17 @@ GEMINI_RELAY_REMINDER = (
 )
 
 
-def reinforce_gemini_relay(text: str) -> str:
+COMPACT_REMINDER = "ChatCode: Continue from verified results. For local work send fenced JSON with protocol, session and tool_calls."
+
+
+def reinforce_gemini_relay(text: str, *, compact: bool = False, goal: str = "") -> str:
     """Keep the relay instructions in each Gemini message, preserving its header and payload on resends."""
-    if GEMINI_RELAY_REMINDER in text:
+    if GEMINI_RELAY_REMINDER in text or COMPACT_REMINDER in text:
         return text
+    if compact and text.startswith("[WINDOWS TOOL RESULT") and "\n" in text:
+        header, body = text.split("\n", 1)
+        task = f"\nTask: {goal}" if goal else ""
+        return f"{header}\n{COMPACT_REMINDER}{task}\n{body}"
     if text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER)):
         # Keep the opening and the final task section intact; strengthen the initial tool instructions.
         separator = "\n\nSend tool calls in a JSON block"

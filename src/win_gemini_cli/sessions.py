@@ -35,6 +35,8 @@ class SessionInfo:
     pid: int
     bridge_port: int | None = None
     color: str = ""
+    browser_id: str = ""
+    first_port: int | None = None
 
 
 # The colors terminals get, named as Chrome names its tab groups' colors: a terminal's chat tab joins a tab group
@@ -108,6 +110,8 @@ def _read(path: Path) -> SessionInfo | None:
             pid=int(data["pid"]),
             bridge_port=port if isinstance(port, int) else None,
             color=color if color in COLORS else "",
+            browser_id=str(data.get("browser_id") or ""),
+            first_port=data.get("first_port") if isinstance(data.get("first_port"), int) else None,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None  # unreadable, or being rewritten right now

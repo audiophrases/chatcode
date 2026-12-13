@@ -1020,3 +1020,54 @@ def test_a_rich_answer_on_the_page_becomes_markdown():
     assert markdown == RICH_MARKDOWN
     assert untouched == RICH_ANSWER  # the page is only read
     assert empty == ["", ""]
+
+
+def test_popup_detects_excluded_port_and_resets(tmp_path):
+    from win_gemini_cli.bridge import DEFAULT_EXTENSION_ID
+
+    chromium = _chromium()
+    bridge = BrowserBridge(port=0, folder="D:/test/demo", session="demo")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            context = pw.chromium.launch_persistent_context(
+                str(tmp_path / "profile"), executable_path=chromium, headless=True,
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"],
+            )
+            try:
+                page = context.new_page()
+                page.set_default_timeout(10000)
+                page.goto(f"chrome-extension://{DEFAULT_EXTENSION_ID}/src/popup.html")
+                page.wait_for_selector(".terminal-port")
+                page.locator("summary").click()
+                page.fill("#port", str(bridge.port + 1))
+                page.click("#port-form button[type=submit]")
+                page.locator("#range-detail", has_text="detected").wait_for()
+                page.click("#reset-port")
+                page.wait_for_selector("#range-warning", state="hidden")
+                page.wait_for_selector(".terminal-port")
+                _wait_until(lambda: bridge.is_connected, 4)
+                assert bridge.client_info["first_port"] == bridge.port
+                original = bridge.client_info["browser_id"]
+                other = pw.chromium.launch_persistent_context(
+                    str(tmp_path / "other"), executable_path=chromium, headless=True,
+                    args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"],
+                )
+                try:
+                    popup = other.new_page()
+                    popup.set_default_timeout(10000)
+                    popup.goto(page.url)
+                    popup.wait_for_selector(".take-over")
+                    assert bridge.client_info["browser_id"] == original
+                    assert not any(event.kind == "busy_rejected" for event in bridge.poll_events())
+                    popup.click(".take-over")
+                    page.wait_for_selector(".take-over")
+                    _wait_until(lambda: bridge.preferred_browser != original, 4)
+                    assert bridge.preferred_browser == bridge.client_info["browser_id"] != original
+                finally:
+                    other.close()
+            finally:
+                context.close()
+    finally:
+        bridge.stop()
