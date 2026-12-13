@@ -19,6 +19,12 @@ from .chat_log import MAX_IMAGES
 from .web_ui import ASSETS, MESSAGE_BYTES, WorkspaceRequest
 from .workspace import UPLOAD_BYTES
 
+GIT_ACTIONS = {
+    "stage": ("path",), "unstage": ("path",), "stage_all": (), "unstage_all": (),
+    "fetch": (), "pull": ("branch",), "push": ("branch", "head", "target"),
+    "commit": ("message", "indexVersion"), "switch": ("branch",), "create_branch": ("branch",),
+}
+
 REMOTE_CONTROLS = {
     "pause": "Pause autopilot", "resume": "Resume autopilot",
     "show_chat": "Open chat on PC", "reload_chat": "Reload chat on PC",
@@ -35,7 +41,7 @@ def available_controls(status):
     return {key: label for key, label in REMOTE_CONTROLS.items() if key in offered}
 
 
-FILES = {"/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
+FILES = {"/git.js": ("git.js", "text/javascript"), "/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
          "/remote.css": ("remote.css", "text/css"), "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
          "/sw.js": ("sw.js", "text/javascript"), "/192.png": ("192.png", "image/png"), "/512.png": ("512.png", "image/png")}
 
@@ -175,14 +181,21 @@ class RemoteRequest(WorkspaceRequest):
                 if body is None:
                     return
                 return self.respond(200, session_card(hub.start_project(body.get("project"), body.get("folder"))))
-            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval|control|upload)", url.path)
-            if not match or match[1] not in shared or (not write and match[2] != "chat"):
+            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval|control|upload|git|diff)", url.path)
+            if (not match or match[1] not in shared or (not write and match[2] not in ("chat", "git", "diff"))
+                    or (write and match[2] == "diff")):
                 return self.respond(404, {"error": "Session unavailable. Return to Sessions."})
             session = shared[match[1]]
             path = "/api/chat"
             payload = None
             upload = match[2] == "upload"
-            if upload:
+            git_request = match[2] in ("git", "diff")
+            if match[2] == "diff":
+                query = parse_qs(url.query)
+                path = "/api/diff?" + urlencode({k: query.get(k, [""])[0] for k in ("scope", "path")})
+            elif match[2] == "git" and not write:
+                path = "/api/state"
+            elif upload:
                 name = parse_qs(url.query).get("name", [""])[0]
                 path = "/api/upload?" + urlencode({"name": name})
                 payload = self.read_body(UPLOAD_BYTES)
@@ -192,7 +205,13 @@ class RemoteRequest(WorkspaceRequest):
                 body = self.read_object(MESSAGE_BYTES) if match[2] == "chat" else self.read_object()
                 if body is None:
                     return
-                if match[2] == "control":
+                if match[2] == "git":
+                    action = body.get("action")
+                    if not isinstance(action, str) or action not in GIT_ACTIONS:
+                        raise ValueError("Unknown Remote Git action.")
+                    path = "/api/action"
+                    payload = {key: body.get(key) for key in ("action", *GIT_ACTIONS[action])}
+                elif match[2] == "control":
                     action = body.get("action")
                     if not isinstance(action, str) or action not in REMOTE_CONTROLS:
                         raise ValueError("Unknown session control.")
@@ -211,7 +230,8 @@ class RemoteRequest(WorkspaceRequest):
             else:
                 since = max(0, int(parse_qs(url.query).get("since", ["0"])[0]))
                 path += f"?since={since}"
-            upstream = http.client.HTTPConnection("127.0.0.1", session.shared_port, timeout=45 if upload or (write and match[2] == "chat") else 5)
+            timeout = 45 if upload or (write and match[2] == "chat") else 5
+            upstream = http.client.HTTPConnection("127.0.0.1", session.shared_port, timeout=200 if git_request else timeout)
             try:
                 headers = {"Origin": f"http://127.0.0.1:{session.shared_port}", "X-Workspace-Request": "1",
                            "X-ChatCode-Session": session.share_id, "Content-Type": "application/json"}
@@ -229,7 +249,9 @@ class RemoteRequest(WorkspaceRequest):
                 upstream.request("POST" if write else "GET", path, payload, headers)
                 reply = upstream.getresponse()
                 result = json.loads(reply.read())
-                if not write and reply.status == 200:
+                if not write and match[2] == "git":
+                    result.pop("root", None)
+                if not write and match[2] == "chat" and reply.status == 200:
                     for entry in result["entries"]:
                         entry.pop("html", None)
                         if entry.get("role") != "user":

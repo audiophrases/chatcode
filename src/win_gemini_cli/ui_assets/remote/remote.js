@@ -7,7 +7,7 @@ const node = (tag, text) => {
 };
 let current = "", revision = 0, generation = 0, timer, installPrompt;
 let token = localStorage.getItem("remoteToken") || "";
-const drafts = new Map();
+const drafts = new Map(), commitDrafts = new Map();
 let owner = false, projects = [], starting = false;
 
 function error(text = "") {
@@ -15,13 +15,13 @@ function error(text = "") {
   $("error").hidden = !text;
 }
 
-async function api(path, body) {
+async function api(path, body, timeoutOverride) {
   const binary = body instanceof File;
   const timeout = binary || body?.images?.length ? 75000 : path === "/start" ? 22000 : 10000;
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
     headers: {"X-ChatCode-Remote": "1", "Content-Type": binary ? "application/octet-stream" : "application/json", Authorization: "Bearer " + token},
-    body: binary ? body : body && JSON.stringify(body), signal: AbortSignal.timeout(timeout), cache: "no-store",
+    body: binary ? body : body && JSON.stringify(body), signal: AbortSignal.timeout(timeoutOverride ?? timeout), cache: "no-store",
   });
   const result = await response.json();
   if (response.status === 403 && path !== "/pair" && path !== "/access" && !owner) forget();
@@ -33,6 +33,7 @@ function forget() {
   token = "";
   localStorage.removeItem("remoteToken");
   drafts.clear();
+  commitDrafts.clear();
   photos.clear();
   current = "";
   show();
@@ -49,6 +50,9 @@ function show(session) {
   $("projects").hidden = true;
   $("dashboard").hidden = !token || Boolean(current);
   $("chat").hidden = !current;
+  if (typeof clearGit === "function") clearGit();
+  $("git-panel").close();
+  $("diff-panel").close();
   $("menu").close();
   $("controls").hidden = true;
   $("controls").disabled = false;

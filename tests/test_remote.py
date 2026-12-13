@@ -45,6 +45,10 @@ def test_remote_boundaries(shared):
         registry.update(shared_port=ui.server_port, share_id=ui.share_id)
         assert c.get("/sessions").json()["sessions"][0]["folder"] == "GuitarDrop"
         route = f"/session/{ui.share_id}/"
+        assert "root" not in c.get(route + "git").json()
+        assert c.post(route + "git", json={"action": "discard"}).status_code == 400
+        assert c.post(route + "git", json={"action": "commit", "message": "stale", "indexVersion": "bad"}).status_code == 400
+        assert c.post(route + "diff", json={}).status_code == 404
         assert c.post(route + "action", json={}).status_code == 404
         chat.known_actions = frozenset({"clipboard", "pause", "resume"})
         chat.describe = lambda: {"actions": [["pause"], ["clipboard"]], "waiting": {"can_finish": True}}
@@ -276,3 +280,64 @@ def test_owner_access_and_mobile_launch(tmp_path, monkeypatch, browse_pc):
             registry.close()
             ui.shutdown()
             hub.shutdown()
+
+
+def test_mobile_git(shared, tmp_path_factory):
+    from playwright.sync_api import sync_playwright, expect
+    chrome = next((Path(os.getenv("LOCALAPPDATA", "")) / "ms-playwright").glob("chromium-*/chrome-win64/chrome.exe"), None)
+    if not chrome:
+        pytest.skip("Needs Chromium")
+    hub, registry, ui, chat = shared
+    registry.update(shared_port=ui.server_port, share_id=ui.share_id)
+    remote = tmp_path_factory.mktemp("offline-remote")
+
+    def git(*args, cwd=ui.root):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    git("init", "--bare", cwd=remote)
+    git("config", "user.name", "Mobile Test")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    git("remote", "add", "origin", str(remote))
+    (ui.root / "example.txt").write_text("mobile preview")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=str(chrome))
+        page = browser.new_page(viewport={"width":360, "height":740}, is_mobile=True, has_touch=True)
+        page.set_default_timeout(10000)
+        page.goto(hub.origin)
+        page.fill("#code", hub.code)
+        page.click("#pair button")
+        page.click(".card")
+        page.click("#git-open")
+        page.get_by_text("example.txt", exact=False).click()
+        expect(page.locator("#diff-text")).to_contain_text("mobile preview")
+        page.click("#diff-close")
+        row = page.locator(".git-row").filter(has_text="example.txt")
+        row.get_by_text("Stage", exact=True).click()
+        row.get_by_text("Unstage", exact=True).click()
+        row.get_by_text("Stage", exact=True).click()
+        page.fill("#commit-message", "Phone commit")
+        page.on("dialog", lambda dialog: dialog.accept("mobile-review") if dialog.type == "prompt" else dialog.accept())
+        page.click("#commit-form button")
+        page.click("#git-history summary")
+        page.locator("#commits button").first.click()
+        expect(page.locator("#diff-text")).to_contain_text("mobile preview")
+        page.click("#diff-close")
+        page.get_by_text("Push ↑", exact=False).click()
+        expect(page.locator("#git-status")).to_contain_text("Pushed to", timeout=15000)
+        assert git("rev-parse", "HEAD") == git("rev-parse", git("branch", "--show-current"), cwd=remote)
+        page.get_by_text("Fetch", exact=True).click()
+        expect(page.locator("#git-status")).to_contain_text("Fetched", timeout=15000)
+        page.get_by_text("Pull ↓", exact=False).click()
+        expect(page.locator("#git-status")).to_contain_text("Already up to date", timeout=15000)
+        original = git("branch", "--show-current")
+        page.click("#git-branches summary")
+        page.get_by_text("＋ New branch").click()
+        expect(page.locator("#git-title")).to_contain_text("mobile-review", timeout=10000)
+        page.locator("#branch-list").get_by_text(original, exact=True).click()
+        expect(page.locator("#git-title")).to_contain_text(original, timeout=10000)
+        assert git("branch", "--show-current") == original
+        assert page.evaluate("document.getElementById('git-panel').scrollWidth") <= 360
+        page.click("#git-close")
+        expect(page.locator("#composer")).to_be_visible()
+        browser.close()

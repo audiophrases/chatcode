@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#101d32"><title>ChatCode Remote</title>
 <link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/192.png?v=2">
-<link rel="stylesheet" href="/remote.css"><script defer src="/remote.js"></script>
+<link rel="stylesheet" href="/remote.css"><script defer src="/remote.js"></script><script defer src="/git.js"></script>
 </head><body>
 <header><img src="/192.png?v=2" alt="" width="34" height="34"><strong>ChatCode <span>Remote</span></strong>
 <button id="install" hidden>Install</button><button id="leave" hidden>Unpair</button></header>
@@ -40,8 +40,25 @@
 </main>
 <section id="chat" hidden>
   <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong>
+    <button id="git-open">Git</button>
     <button id="controls" hidden>Controls</button>
   </div>
+  <dialog id="git-panel" aria-label="Git workspace">
+    <div class="git-header"><button id="git-close">‹ Chat</button><strong id="git-title">Git</strong><button id="git-refresh">Refresh</button></div>
+    <div id="git-status" role="status"></div>
+    <div id="git-body">
+      <div id="git-tools"></div>
+      <details id="git-branches"><summary>Local branches</summary><div id="branch-list"></div></details>
+      <div id="changes"></div>
+      <form id="commit-form"><textarea id="commit-message" rows="2" maxlength="12000" placeholder="Commit message" aria-label="Commit message" required></textarea>
+        <button class="primary">Commit staged</button></form>
+      <details id="git-history"><summary>Recent commits</summary><div id="commits"></div></details>
+    </div>
+  </dialog>
+  <dialog id="diff-panel" aria-label="Git diff">
+    <div class="git-header"><button id="diff-close">‹ Git</button><strong id="diff-title"></strong></div>
+    <pre id="diff-text"></pre>
+  </dialog>
   <dialog id="menu" aria-labelledby="menu-title">
     <div class="bar"><strong id="menu-title">Session controls</strong><button id="close-menu">Close</button></div>
     <div id="options"></div>
