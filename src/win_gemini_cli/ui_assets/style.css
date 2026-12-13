@@ -407,6 +407,13 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 @media (min-width: 1650px) { .panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
 @media (max-width: 1060px) { .page { padding: 8px 10px }.panes { gap: 6px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }#metrics { gap: 6px; margin-bottom: 6px }.metric { padding: 7px 10px }.metric-icon { width: 28px; height: 28px }#chat-view, #source-view { height: max(420px, calc(100dvh - 16px)) } }
 #metrics:has(#git-actions:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)) auto }
+/* In the history view, with no remote buttons beside them, each card is a single line: icon, label, count. */
+#metrics:has(#git-actions[hidden]) .metric { padding: 5px 10px; gap: 8px }
+#metrics:has(#git-actions[hidden]) .metric-icon { width: 24px; height: 24px; border-radius: 6px }
+#metrics:has(#git-actions[hidden]) .metric-icon .icon { width: 14px; height: 14px }
+#metrics:has(#git-actions[hidden]) .metric > div { display: flex; align-items: baseline; gap: 8px; min-width: 0 }
+#metrics:has(#git-actions[hidden]) .metric-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+#metrics:has(#git-actions[hidden]) .metric strong { font-size: 1rem }
 @media (max-width: 1000px) {
   #chat-new > span { display: none }
   #metrics:has(#git-actions:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)) }
