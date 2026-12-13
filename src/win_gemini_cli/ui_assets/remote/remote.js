@@ -8,6 +8,7 @@ const node = (tag, text) => {
 let current = "", revision = 0, generation = 0, timer, installPrompt;
 let token = localStorage.getItem("remoteToken") || "";
 const drafts = new Map();
+let owner = false, projects = [], starting = false;
 
 function error(text = "") {
   $("error").textContent = text;
@@ -17,11 +18,11 @@ function error(text = "") {
 async function api(path, body) {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
-    body: body && JSON.stringify(body), signal: AbortSignal.timeout(10000), cache: "no-store",
+    headers: {"X-ChatCode-Remote": "1", "Content-Type": "application/json", Authorization: "Bearer " + token},
+    body: body && JSON.stringify(body), signal: AbortSignal.timeout(path === "/start" ? 22000 : 10000), cache: "no-store",
   });
   const result = await response.json();
-  if (response.status === 403 && path !== "/pair") forget();
+  if (response.status === 403 && path !== "/pair" && path !== "/access" && !owner) forget();
   if (!response.ok) throw new Error(result.error || "Request failed.");
   return result;
 }
@@ -41,7 +42,8 @@ function show(session) {
   current = session?.id || "";
   revision = 0;
   $("login").hidden = Boolean(token);
-  $("leave").hidden = !token;
+  $("leave").hidden = !token || owner;
+  $("projects").hidden = true;
   $("dashboard").hidden = !token || Boolean(current);
   $("chat").hidden = !current;
   $("project").textContent = session?.folder || "";
@@ -61,7 +63,7 @@ function sessions(items) {
   const cards = items.map(s => {
     const card = node("button", "");
     card.className = "card";
-    card.append(node("strong", s.folder), node("span", s.tag + (s.connected ? " · Chrome connected" : " · Check bridge")), node("b", "›"));
+    card.append(node("strong", s.folder), node("span", s.tag + (s.connected ? " · Chrome connected" : " · Check bridge")), node("b", "Join ›"));
     card.onclick = () => show(s);
     return card;
   });
@@ -125,7 +127,7 @@ async function poll(version) {
     const result = await api(current ? "/session/" + current + "/chat?since=" + revision : "/sessions");
     if (version !== generation) return;
     if (current) transcript(result);
-    else sessions(result.sessions);
+    else { projects = result.projects; sessions(result.sessions); }
     if ($("error").dataset.poll) {
       delete $("error").dataset.poll;
       error();
@@ -138,6 +140,42 @@ async function poll(version) {
   }
   if (version === generation) timer = setTimeout(() => poll(version), document.hidden ? 10000 : current ? 1500 : 4000);
 }
+
+$("new").onclick = () => {
+  generation++;
+  clearTimeout(timer);
+  error();
+  $("dashboard").hidden = true;
+  $("projects").hidden = false;
+  $("no-projects").hidden = Boolean(projects.length);
+  const buttons = projects.map(project => {
+    const card = node("button", "");
+    card.className = "card";
+    card.append(node("strong", project.folder), node("span", project.parent), node("b", "Start ›"));
+    card.onclick = async () => {
+      if (starting) return;
+      starting = true;
+      error();
+      $("cancel").disabled = true;
+      buttons.forEach(b => b.disabled = true);
+      card.lastChild.textContent = "Starting…";
+      try {
+        const session = await api("/start", {project: project.id});
+        show(session);
+      } catch (e) {
+        error(e.message);
+      } finally {
+        starting = false;
+        $("cancel").disabled = false;
+        buttons.forEach(b => b.disabled = false);
+        card.lastChild.textContent = "Start ›";
+      }
+    };
+    return card;
+  });
+  $("choices").replaceChildren(...buttons);
+};
+$("cancel").onclick = () => show();
 
 $("pair").onsubmit = async event => {
   event.preventDefault();
@@ -188,4 +226,14 @@ $("install").onclick = () => {
   $("install").hidden = true;
 };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
-show();
+async function connect() {
+  try {
+    owner = (await api("/access")).owner;
+    if (owner) token = "tailscale";
+    show();
+  } catch (e) {
+    error(e.message + " Retrying…");
+    setTimeout(connect, 5000);
+  }
+}
+connect();

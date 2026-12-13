@@ -88,7 +88,8 @@ def test_mobile_pair_chat_and_approval(shared):
         browser.close()
 
 
-def test_real_relay_share_flag_and_shutdown(tmp_path, monkeypatch):
+@pytest.mark.parametrize("flags", [[], ["--share"], ["--private"]])
+def test_real_relay_share_flag_and_shutdown(tmp_path, monkeypatch, flags):
     from win_gemini_cli import cli
 
     data = tmp_path / "data"
@@ -96,13 +97,16 @@ def test_real_relay_share_flag_and_shutdown(tmp_path, monkeypatch):
     with RemoteHub(data, port=0) as hub:
         def check(_):
             shared = hub.shared()
+            if "--private" in flags:
+                assert not shared and not (data / "remote-projects").exists()
+                return "q"
             assert len(shared) == 1
             item = next(iter(shared.values()))
             assert item.shared_port and item.share_id
             return "q"
 
         monkeypatch.setattr("builtins.input", check)
-        assert cli.main(["--manual", "--no-bridge", "--no-clipboard-init", "--share",
+        assert cli.main(["--manual", "--no-bridge", "--no-clipboard-init", *flags,
                          "--no-open", "--cwd", str(tmp_path)]) == 0
         assert not hub.shared()
 
@@ -147,3 +151,65 @@ def test_session_switch_isolates_messages(shared, tmp_path):
         finally:
             another.shutdown()
             second.close()
+
+
+def test_owner_access_and_mobile_launch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from playwright.sync_api import sync_playwright
+    from win_gemini_cli import remote_projects
+
+    chrome = next((Path(os.getenv("LOCALAPPDATA", "")) / "ms-playwright").glob("chromium-*/chrome-win64/chrome.exe"), None)
+    if not chrome:
+        pytest.skip("Needs Chromium")
+    folder = tmp_path / "GuitarDrop"
+    folder.mkdir()
+    remote_projects.remember(tmp_path, folder)
+    registry = SessionRegistry(tmp_path / "sessions")
+    first = SessionRegistry(tmp_path / "sessions")
+    chat = ChatLog()
+    chat.add("assistant", "New relay is ready")
+    owner = "owner@example.com"
+    with RemoteHub(tmp_path, port=0, hostname="pc.test.ts.net", owner=owner) as hub, WorkspaceServer(folder, chat=chat) as ui:
+        first.register(folder)
+        first.update(shared_port=ui.server_port, share_id="a" * 32)
+
+        def launch(path, launch_id):
+            assert path == folder
+            registry.register(path)
+            ui.share_id = launch_id
+            registry.update(shared_port=ui.server_port, share_id=launch_id)
+            return SimpleNamespace(poll=lambda: None)
+
+        monkeypatch.setattr(remote_projects, "launch", launch)
+        for server in (ui, hub):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            headers = {"X-ChatCode-Remote": "1", "Origin": hub.origin}
+            with httpx.Client(base_url=hub.local_url, headers=headers, trust_env=False) as client:
+                assert client.get("/sessions").status_code == 403
+                client.headers["Tailscale-User-Login"] = "stranger@example.com"
+                assert client.get("/sessions").status_code == 403
+                client.headers["Tailscale-User-Login"] = owner
+                assert client.get("/sessions").is_success
+                assert client.post("/start", json={"project": str(tmp_path)}).status_code == 400
+                assert client.post("/pair", json={"code": hub.code}).status_code == 403
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=str(chrome))
+                page = browser.new_page(viewport={"width":360,"height":740},is_mobile=True,has_touch=True)
+                page.set_default_timeout(5000)
+                def proxy(route):
+                    headers = {**route.request.headers, "Tailscale-User-Login": owner, "origin": hub.origin}
+                    route.fulfill(response=route.fetch(url=route.request.url.replace(hub.origin, hub.local_url), headers=headers))
+                page.route("**/*", proxy)
+                page.goto(hub.origin)
+                page.click("#new")
+                page.click("#choices .card")
+                page.get_by_text("New relay is ready").wait_for()
+                page.click("#back")
+                page.wait_for_selector("#list .card:nth-child(2)")
+                browser.close()
+        finally:
+            first.close()
+            registry.close()
+            ui.shutdown()
+            hub.shutdown()

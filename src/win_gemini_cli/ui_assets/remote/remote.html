@@ -8,7 +8,7 @@
 <header><img src="/192.png" alt="" width="34" height="34"><strong>ChatCode <span>Remote</span></strong>
 <button id="install" hidden>Install</button><button id="leave" hidden>Unpair</button></header>
 <p id="error" role="alert" hidden></p>
-<main id="login">
+<main id="login" hidden>
   <small>PRIVATE WORKSPACE</small><h1>Pair with your PC</h1>
   <p>Enter the one-time code shown in your ChatCode Remote terminal.</p>
   <form id="pair"><label for="code">Pairing code</label>
@@ -18,8 +18,16 @@
 </main>
 <main id="dashboard" hidden>
   <small>CONNECTED TO PC</small><h1>Sessions</h1>
+  <div class="section-title"><h2>Running on your PC</h2><button id="new" class="primary">＋ New session</button></div>
   <div id="list"></div>
-  <article id="empty">No shared sessions yet. Open a terminal in your project folder on the PC and run <code>chatcode --share</code>.</article>
+  <article id="empty">No sessions are running. Choose New session to open a project.</article>
+</main>
+<main id="projects" hidden>
+  <button id="cancel">‹ Sessions</button>
+  <h1>New session</h1>
+  <p>Choose a project to start a new desktop session with tiered approvals.</p>
+  <div id="choices"></div>
+  <p id="no-projects" hidden>Open a project once with ChatCode on your PC to add it here.</p>
 </main>
 <section id="chat" hidden>
   <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong></div>

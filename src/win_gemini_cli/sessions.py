@@ -39,6 +39,7 @@ class SessionInfo:
     first_port: int | None = None
     shared_port: int | None = None
     share_id: str = ""
+    legacy: bool = False
 
 
 # The colors terminals get, named as Chrome names its tab groups' colors: a terminal's chat tab joins a tab group
@@ -108,6 +109,7 @@ def _read(path: Path) -> SessionInfo | None:
         port, color = data.get("bridge_port"), data.get("color")
         return SessionInfo(
             tag=str(data["tag"]),
+            legacy="shared_port" not in data,
             shared_port=data.get("shared_port"),
             share_id=str(data.get("share_id") or ""),
             folder=str(data["folder"]),

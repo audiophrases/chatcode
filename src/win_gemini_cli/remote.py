@@ -1,4 +1,4 @@
-"""Opt-in mobile chat hub. Only the local session registry supplies upstream addresses."""
+"""Mobile chat hub. Only the local session registry supplies upstream addresses."""
 from __future__ import annotations
 
 import http.client
@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import remote_projects
 from .sessions import SessionRegistry
 from .web_ui import ASSETS, WorkspaceRequest
 
@@ -24,7 +25,13 @@ FILES = {"/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remot
 class RemoteHub(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, data: Path, port=17357, hostname=""):
+    def __init__(self, data: Path, port=17357, hostname="", owner=""):
+        if owner and not hostname:
+            raise ValueError("Account access requires Tailscale Serve.")
+        self.owner = owner
+        self.data = data
+        self.launching = set()
+        self.legacy = {}
         self.registry = SessionRegistry(data / "sessions")
         self.lock = threading.Lock()
         self.code = secrets.token_hex(8)
@@ -36,9 +43,50 @@ class RemoteHub(ThreadingHTTPServer):
         self.origin = f"https://{hostname}:8443" if hostname else self.local_url
 
     def shared(self):
-        return {s.share_id: s for s in self.registry.others()
-                if re.fullmatch("[a-f0-9]{32}", s.share_id) and type(s.shared_port) is int
-                and 0 < s.shared_port <= 65535 and s.shared_port != self.server_port}
+        found = {}
+        for item in self.registry.others():
+            if item.legacy:
+                key = (item.pid, item.tag, item.folder, item.bridge_port)
+                if key not in self.legacy:
+                    legacy = remote_projects.legacy_session(item)
+                    if not legacy:
+                        continue
+                    self.legacy[key] = legacy
+                    remote_projects.remember(self.data, Path(item.folder))
+                item = self.legacy[key]
+            if (re.fullmatch("[a-f0-9]{32}", item.share_id) and type(item.shared_port) is int
+                    and 0 < item.shared_port <= 65535 and item.shared_port != self.server_port):
+                found[item.share_id] = item
+        return found
+
+    def start_project(self, key):
+        folder = remote_projects.projects(self.data).get(key) if isinstance(key, str) else None
+        if folder is None:
+            raise ValueError("Choose an available project on this PC.")
+        with self.lock:
+            if key in self.launching:
+                raise ValueError("This project is already starting.")
+            self.launching.add(key)
+        try:
+            launch_id = secrets.token_hex(16)
+            child = remote_projects.launch(folder, launch_id)
+            until = time.monotonic() + 15
+            while time.monotonic() < until:
+                for item in self.shared().values():
+                    if item.share_id == launch_id and Path(item.folder) == folder:
+                        return item
+                if child.poll() is not None:
+                    raise ValueError("The relay closed during startup. Check the PC.")
+                time.sleep(0.2)
+            raise ValueError("Startup is taking longer than expected. Check Sessions before trying again.")
+        finally:
+            with self.lock:
+                self.launching.discard(key)
+
+
+def session_card(item):
+    return {"id": item.share_id, "folder": Path(item.folder).name, "tag": item.tag,
+            "connected": bool(item.browser_id)}
 
 
 class RemoteRequest(WorkspaceRequest):
@@ -55,6 +103,17 @@ class RemoteRequest(WorkspaceRequest):
             if not write and url.path in FILES:
                 name, mime = FILES[url.path]
                 return self.respond(200, (ASSETS / "remote" / name).read_bytes(), mime)
+            if hub.owner:
+                # Serve removes client-supplied identity headers and supplies the signed-in user.
+                if (self.headers.get_all("Tailscale-User-Login") != [hub.owner]
+                        or self.headers.get("X-ChatCode-Remote") != "1"):
+                    return self.refuse("Connect through Tailscale using the PC owner's account.")
+                if not write and url.path == "/access":
+                    return self.respond(200, {"owner": True})
+                if url.path in ("/pair", "/disconnect"):
+                    return self.refuse("This hub uses Tailscale account access.")
+            elif not write and url.path == "/access":
+                return self.respond(200, {"owner": False})
             if write and url.path == "/pair":
                 body = self.read_object(1024)
                 if body is None:
@@ -69,8 +128,8 @@ class RemoteRequest(WorkspaceRequest):
                     hub.deadline = time.monotonic() + 43200
                     return self.respond(200, {"token": hub.token})
             auth = self.headers.get("Authorization", "")
-            if not hub.token or time.monotonic() >= hub.deadline or not secrets.compare_digest(
-                    auth.encode(), ("Bearer " + hub.token).encode()):
+            if not hub.owner and (not hub.token or time.monotonic() >= hub.deadline or not secrets.compare_digest(
+                    auth.encode(), ("Bearer " + hub.token).encode())):
                 return self.refuse("Pair this device with the PC.")
             if write and url.path == "/disconnect":
                 if self.read_object(1024) is None:
@@ -79,9 +138,16 @@ class RemoteRequest(WorkspaceRequest):
                 return self.respond(200, {"ok": True})
             shared = hub.shared()
             if not write and url.path == "/sessions":
-                return self.respond(200, {"sessions": [
-                    {"id": key, "folder": Path(s.folder).name, "tag": s.tag, "connected": bool(s.browser_id)}
-                    for key, s in shared.items()]})
+                return self.respond(200, {
+                    "sessions": [session_card(item) for item in shared.values()],
+                    "projects": [{"id": key, "folder": folder.name, "parent": folder.parent.name}
+                                 for key, folder in remote_projects.projects(hub.data).items()],
+                })
+            if write and url.path == "/start":
+                body = self.read_object(1024)
+                if body is None:
+                    return
+                return self.respond(200, session_card(hub.start_project(body.get("project"))))
             match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval)", url.path)
             if not match or match[1] not in shared or (not write and match[2] != "chat"):
                 return self.respond(404, {"error": "Session unavailable. Return to Sessions."})
@@ -124,21 +190,27 @@ class RemoteRequest(WorkspaceRequest):
             self.respond(503, {"error": "Cannot reach this workspace. Check the PC."})
 
 
-def run_hub(data: Path, tailscale: bool) -> int:
+def run_hub(data: Path, tailscale: bool, owner_access=False) -> int:
     process = None
     try:
-        hostname = ""
+        hostname = owner = ""
         if tailscale:
             exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
             status = json.loads(subprocess.check_output([exe, "status", "--json"], timeout=10))
             hostname = status["Self"]["DNSName"].rstrip(".")
             if status["BackendState"] != "Running" or not hostname.endswith(".ts.net"):
                 raise ValueError("Sign in to Tailscale and enable MagicDNS first.")
-        with RemoteHub(data, hostname=hostname) as hub:
+            if owner_access:
+                owner = status["User"][str(status["Self"]["UserID"])]["LoginName"]
+                if not isinstance(owner, str) or not owner:
+                    raise ValueError("The signed-in Tailscale account could not be verified.")
+        elif owner_access:
+            raise ValueError("Owner access requires Tailscale.")
+        with RemoteHub(data, hostname=hostname, owner=owner) as hub:
             if tailscale:
                 process = subprocess.Popen([exe, "serve", "--https=8443", hub.local_url])
-            print(f"ChatCode Remote   {hub.origin}\nOne-time pairing code (10 minutes): {hub.code}\n"
-                  "Share a workspace in another terminal with chatcode --share. Ctrl+C stops the hub.", flush=True)
+            access = "Access limited to your Tailscale account." if owner else f"One-time pairing code (10 minutes): {hub.code}"
+            print(f"ChatCode Remote   {hub.origin}\n{access}\nStart or join a session from your phone. Ctrl+C stops the hub.", flush=True)
             hub.timeout = 0.5
             while process is None or process.poll() is None:
                 hub.handle_request()

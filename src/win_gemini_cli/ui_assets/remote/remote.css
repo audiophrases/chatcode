@@ -41,3 +41,9 @@ pre,code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px }
 textarea { min-width:0; flex:1; resize:none }
 @media(max-width:400px) { header { gap:6px; padding:10px } header button { padding:6px } header img { width:26px;height:26px } }
 @media(max-height:500px) { main { padding-top:12px } #login { margin:0 auto } }
+
+.section-title { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:16px }
+h2 { font-size:15px; color:#bccce3; margin:0 }
+.card b { font-size:15px }
+#cancel { margin-bottom:18px }
+#new { flex:none }

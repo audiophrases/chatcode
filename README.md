@@ -168,15 +168,16 @@ The tab takes the terminal's color, and your next message goes there, starting w
 
 ## ChatCode Remote for Android
 
-The Remote hub lists only running relay sessions started with `--share`. A paired phone can read the chat, send text tasks, see tool calls, and allow once or deny when the desktop offers those choices. High-risk approvals remain terminal-only. Remote does not offer a shell, Git controls, file uploads, or approval mode changes. **A task can still run local tools under the session's approval mode.** Use a trusted device and review the mode before sharing.
+Remote is included in normal ChatCode sessions. Start the hub once on a signed-in Windows desktop and keep it open. It works even when no project terminals are running. The PC must stay awake. Restart the hub after signing back into Windows.
 
-1. Install Tailscale on [Windows](https://tailscale.com/download/windows) and [Android](https://tailscale.com/docs/install/android), sign in to the same private network, and enable MagicDNS and HTTPS for [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve). Reserve HTTPS port 8443 for this app. Keep access restricted to your devices. Do not use Funnel.
-2. On the PC, run `chatcode --remote --tailscale` in its own terminal. Follow any Tailscale setup prompt. Keep the hub running and the PC awake. The hub binds to loopback port 17357. Tailscale Serve provides the private HTTPS address.
-3. In a separate terminal, open a project and run `chatcode --share --mode tiered`. Repeat for additional projects. Each shared terminal exposes its conversation to the paired device for the session's lifetime. Existing unshared terminals remain private.
-4. Open the printed HTTPS address in Android Chrome. Use **Install** or Chrome's install menu, then open the app and enter the 16-character code from the PC. The code works once within ten minutes. Pairing lasts up to twelve hours or until the hub stops. Keep the code private.
-5. Choose a session to chat. The phone polls for updates while open. If a send times out, check the transcript before retrying. The app does not queue offline actions.
+1. Install Tailscale on [Windows](https://tailscale.com/download/windows) and [Android](https://tailscale.com/docs/install/android), sign in with the same account, and enable MagicDNS and private HTTPS for [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Keep port 8443 dedicated to ChatCode. Leave Funnel off.
+2. Run `chatcode --remote --tailscale --remote-owner` on the PC. The hub listens on loopback port 17357. Serve supplies the HTTPS address and verifies the account on each request. **Every device signed in under the PC owner's Tailscale account with access to this service can use Remote.** No pairing code is needed. Trust only your own devices and local PC users.
+3. On Android, open the printed HTTPS address in Chrome and choose **Install**. Tap **Join** to continue a running session using its existing chat and approval mode. Tap **New session**, choose a recent project and press **Start** to open a separate terminal with tiered approvals, even if the same folder is already open.
+4. Send text tasks, read replies, inspect tool calls, or approve once or deny when offered. High-risk approvals require the PC terminal. Tasks can run local tools within the relay's permissions. In Auto mode tools may run immediately. Check the conversation before resending after a timeout.
 
-Use **Unpair** while online to revoke the device. Stop the hub with Ctrl+C to revoke access even if the device is offline. Restart it for a fresh pairing code. Closing a shared relay removes that session. To preview locally without Tailscale, run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
+Normal sessions add their folders to the recent project list on the PC. The phone can only start a listed folder. `chatcode --private` keeps a particular session out of Remote and does not add its folder. It does not remove a previously recorded project. The legacy `--share` flag remains accepted. Sessions without a workspace server (`--no-ui`) cannot be joined.
+
+Stop the hub with Ctrl+C to end remote access. To use one-time pairing instead, omit `--remote-owner`. Enter the printed code within ten minutes and use **Unpair** while online to revoke it. Pairing expires in twelve hours or when the hub stops. For a local-only preview run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
 
 ## Web UI
 

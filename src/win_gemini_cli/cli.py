@@ -433,7 +433,7 @@ class RelaySession:
     active_goal: str = ""
     compact_results: bool = True
     told_autopilot_off: bool = False
-    share: bool = False
+    share: bool = True
     workspace_ui: WorkspaceServer | None = None
     ui_port: int = 0
     # The conversation as the web UI's chat view shows it, and the messages typed there.
@@ -511,6 +511,9 @@ def _open_web_ui(session: RelaySession, *, open_browser: bool = True) -> None:
     """
     cwd = session.runner.ctx.cwd
     ui = session.workspace_ui
+    if session.share and session.registry:
+        from .remote_projects import remember
+        remember(session.registry.directory.parent, cwd)
     try:
         if ui is None or ui.root != folder_root(cwd):
             port = ui.server_port if ui is not None else session.ui_port
@@ -518,9 +521,9 @@ def _open_web_ui(session: RelaySession, *, open_browser: bool = True) -> None:
             ui = session.workspace_ui = WorkspaceServer(cwd, port, chat=session.chat_log)
             if session.share and session.registry:
                 import secrets
-                ui.share_id = secrets.token_hex(16)
+                ui.share_id = os.environ.pop("CHATCODE_LAUNCH_ID", "") or secrets.token_hex(16)
                 session.registry.update(shared_port=ui.server_port, share_id=ui.share_id)
-                console.print("[yellow]Shared with ChatCode Remote. Paired devices can send tasks and answer approvals.[/yellow]")
+                console.print("[yellow]Remote enabled. Authorized devices can send tasks and answer approvals. Use --private to opt out.[/yellow]")
             threading.Thread(target=ui.serve_forever, name="web-ui", daemon=True).start()
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         console.print(f"[red]Could not start the web UI: {escape(str(exc))}[/red]")
@@ -2513,7 +2516,7 @@ def _run_relay_session(
         autopilot=autopilot,
         auto_watch=auto_watch,
         ui_port=args.ui_port,
-        share=getattr(args, "share", False),
+        share=not getattr(args, "private", False),
         registry=registry,
         target_file=target_file,
         chats_file=_chats_file(),
@@ -2702,7 +2705,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--compact-results", action=argparse.BooleanOptionalAction, default=True,
         help="Use short Gemini reminders after successful tool calls (default). Use --no-compact-results for full reminders.",
     )
-    parser.add_argument("--share", action="store_true", help="Make this relay available to the paired Remote hub.")
+    sharing = parser.add_mutually_exclusive_group()
+    sharing.add_argument("--share", action="store_true", help="Make this relay available to Remote (default).")
+    sharing.add_argument("--private", action="store_true", help="Keep this relay out of Remote.")
+    parser.add_argument("--remote-owner", action="store_true", help="Use Tailscale account authentication instead of pairing codes.")
     parser.add_argument("--remote", action="store_true", help="Start the ChatCode Remote PWA hub on loopback.")
     parser.add_argument("--tailscale", action="store_true", help="With --remote, serve privately via Tailscale HTTPS on 8443.")
     parser.add_argument("--doctor", action="store_true", help="Report local bridge, profile and chat diagnostics and exit.")
@@ -2784,9 +2790,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--tailscale needs --remote")
     if args.share and (args.no_ui or args.ui or args.remote):
         parser.error("--share needs a normal relay session with the web UI enabled")
+    if args.remote_owner and not args.tailscale:
+        parser.error("--remote-owner requires --remote --tailscale")
     if args.remote:
         from .remote import run_hub
-        return run_hub(get_app_data_dir(), args.tailscale)
+        return run_hub(get_app_data_dir(), args.tailscale, args.remote_owner)
     if args.doctor:
         print(diagnostics.report(get_app_data_dir(), Path(args.cwd).resolve()))
         return 0
