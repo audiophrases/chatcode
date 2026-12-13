@@ -37,6 +37,8 @@ class SessionInfo:
     color: str = ""
     browser_id: str = ""
     first_port: int | None = None
+    shared_port: int | None = None
+    share_id: str = ""
 
 
 # The colors terminals get, named as Chrome names its tab groups' colors: a terminal's chat tab joins a tab group
@@ -106,6 +108,8 @@ def _read(path: Path) -> SessionInfo | None:
         port, color = data.get("bridge_port"), data.get("color")
         return SessionInfo(
             tag=str(data["tag"]),
+            shared_port=data.get("shared_port"),
+            share_id=str(data.get("share_id") or ""),
             folder=str(data["folder"]),
             pid=int(data["pid"]),
             bridge_port=port if isinstance(port, int) else None,

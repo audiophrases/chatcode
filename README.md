@@ -166,6 +166,18 @@ The tab takes the terminal's color, and your next message goes there, starting w
 
 `--bridge-port N` gives a terminal a fixed port. For a port outside 17337–17346, set N as the first port in the extension popup under **Connection**. To split terminals between Chrome profiles for good, give each profile its own first port, and start each terminal with `--bridge-port` set to a port in that profile's range.
 
+## ChatCode Remote for Android
+
+The Remote hub lists only running relay sessions started with `--share`. A paired phone can read the chat, send text tasks, see tool calls, and allow once or deny when the desktop offers those choices. High-risk approvals remain terminal-only. Remote does not offer a shell, Git controls, file uploads, or approval mode changes. **A task can still run local tools under the session's approval mode.** Use a trusted device and review the mode before sharing.
+
+1. Install Tailscale on [Windows](https://tailscale.com/download/windows) and [Android](https://tailscale.com/docs/install/android), sign in to the same private network, and enable MagicDNS and HTTPS for [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve). Reserve HTTPS port 8443 for this app. Keep access restricted to your devices. Do not use Funnel.
+2. On the PC, run `chatcode --remote --tailscale` in its own terminal. Follow any Tailscale setup prompt. Keep the hub running and the PC awake. The hub binds to loopback port 17357. Tailscale Serve provides the private HTTPS address.
+3. In a separate terminal, open a project and run `chatcode --share --mode tiered`. Repeat for additional projects. Each shared terminal exposes its conversation to the paired device for the session's lifetime. Existing unshared terminals remain private.
+4. Open the printed HTTPS address in Android Chrome. Use **Install** or Chrome's install menu, then open the app and enter the 16-character code from the PC. The code works once within ten minutes. Pairing lasts up to twelve hours or until the hub stops. Keep the code private.
+5. Choose a session to chat. The phone polls for updates while open. If a send times out, check the transcript before retrying. The app does not queue offline actions.
+
+Use **Unpair** while online to revoke the device. Stop the hub with Ctrl+C to revoke access even if the device is offline. Restart it for a fresh pairing code. Closing a shared relay removes that session. To preview locally without Tailscale, run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
+
 ## Web UI
 
 Run `install.bat` once. Every `chatcode` session starts a local web UI right away and opens it in your browser. Type the first task in its chat or in the terminal: whichever is sent first starts the relay chat, and once you start typing in the terminal, messages from the page follow your terminal task. Its server listens only on this machine (127.0.0.1) and stops when the terminal session ends. Press **W** to open the page again. Use `--no-open` to print its address instead, `--ui-port` to choose the port, or `--no-ui` to leave it off.

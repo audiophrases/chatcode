@@ -38,6 +38,7 @@ class WorkspaceServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, cwd: Path, port: int = 0, chat: ChatLog | None = None):
+        self.share_id = ""
         self.chat = chat  # set when a relay session opened the UI
         self.git_error = ""
         try:
@@ -169,6 +170,9 @@ class WorkspaceRequest(BaseHTTPRequestHandler):
     def serve(self, write: bool):
         if self.headers.get("Host") != self.server.authority:
             return self.refuse("Use the local workspace URL.")
+        remote_id = self.headers.get("X-ChatCode-Session")
+        if remote_id is not None and (not self.server.share_id or remote_id != self.server.share_id):
+            return self.refuse("This shared session has ended.")
         if write and (self.headers.get("Origin") != self.server.url or self.headers.get("X-Workspace-Request") != "1"):
             return self.refuse("Open the local workspace to make changes.")
         url = urlsplit(self.path)

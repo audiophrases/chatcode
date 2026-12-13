@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101d32"><title>ChatCode Remote</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/192.png">
+<link rel="stylesheet" href="/remote.css"><script defer src="/remote.js"></script>
+</head><body>
+<header><img src="/192.png" alt="" width="34" height="34"><strong>ChatCode <span>Remote</span></strong>
+<button id="install" hidden>Install</button><button id="leave" hidden>Unpair</button></header>
+<p id="error" role="alert" hidden></p>
+<main id="login">
+  <small>PRIVATE WORKSPACE</small><h1>Pair with your PC</h1>
+  <p>Enter the one-time code shown in your ChatCode Remote terminal.</p>
+  <form id="pair"><label for="code">Pairing code</label>
+    <input required id="code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="16 characters">
+    <button class="primary">Connect to PC</button></form>
+  <p class="note">Pair only on a trusted device. Anyone using this app can send tasks to your shared workspaces.</p>
+</main>
+<main id="dashboard" hidden>
+  <small>CONNECTED TO PC</small><h1>Sessions</h1>
+  <div id="list"></div>
+  <article id="empty">No shared sessions yet. Open a terminal in your project folder on the PC and run <code>chatcode --share</code>.</article>
+</main>
+<section id="chat" hidden>
+  <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong></div>
+  <div id="status"></div>
+  <div id="messages" role="log"></div>
+  <form id="composer"><textarea id="draft" rows="2" placeholder="Ask ChatCode…" aria-label="Message" required></textarea>
+    <button class="primary" id="send">Send</button></form>
+</section>
+</body></html>

@@ -433,6 +433,7 @@ class RelaySession:
     active_goal: str = ""
     compact_results: bool = True
     told_autopilot_off: bool = False
+    share: bool = False
     workspace_ui: WorkspaceServer | None = None
     ui_port: int = 0
     # The conversation as the web UI's chat view shows it, and the messages typed there.
@@ -485,6 +486,8 @@ class RelaySession:
 
     def close_workspace(self) -> None:
         if self.workspace_ui is not None:
+            if self.share and self.registry:
+                self.registry.update(shared_port=None, share_id="")
             self.workspace_ui.shutdown()
             self.workspace_ui.server_close()
             self.workspace_ui = None
@@ -513,6 +516,11 @@ def _open_web_ui(session: RelaySession, *, open_browser: bool = True) -> None:
             port = ui.server_port if ui is not None else session.ui_port
             session.close_workspace()
             ui = session.workspace_ui = WorkspaceServer(cwd, port, chat=session.chat_log)
+            if session.share and session.registry:
+                import secrets
+                ui.share_id = secrets.token_hex(16)
+                session.registry.update(shared_port=ui.server_port, share_id=ui.share_id)
+                console.print("[yellow]Shared with ChatCode Remote. Paired devices can send tasks and answer approvals.[/yellow]")
             threading.Thread(target=ui.serve_forever, name="web-ui", daemon=True).start()
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         console.print(f"[red]Could not start the web UI: {escape(str(exc))}[/red]")
@@ -2505,6 +2513,7 @@ def _run_relay_session(
         autopilot=autopilot,
         auto_watch=auto_watch,
         ui_port=args.ui_port,
+        share=getattr(args, "share", False),
         registry=registry,
         target_file=target_file,
         chats_file=_chats_file(),
@@ -2693,6 +2702,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--compact-results", action=argparse.BooleanOptionalAction, default=True,
         help="Use short Gemini reminders after successful tool calls (default). Use --no-compact-results for full reminders.",
     )
+    parser.add_argument("--share", action="store_true", help="Make this relay available to the paired Remote hub.")
+    parser.add_argument("--remote", action="store_true", help="Start the ChatCode Remote PWA hub on loopback.")
+    parser.add_argument("--tailscale", action="store_true", help="With --remote, serve privately via Tailscale HTTPS on 8443.")
     parser.add_argument("--doctor", action="store_true", help="Report local bridge, profile and chat diagnostics and exit.")
     parser.add_argument("-t", "--task", default=None, help="Initial task to embed into the relay bootstrap prompt.")
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Initial working directory for Windows tools.")
@@ -2768,6 +2780,13 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.tailscale and not args.remote:
+        parser.error("--tailscale needs --remote")
+    if args.share and (args.no_ui or args.ui or args.remote):
+        parser.error("--share needs a normal relay session with the web UI enabled")
+    if args.remote:
+        from .remote import run_hub
+        return run_hub(get_app_data_dir(), args.tailscale)
     if args.doctor:
         print(diagnostics.report(get_app_data_dir(), Path(args.cwd).resolve()))
         return 0
