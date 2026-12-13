@@ -2708,6 +2708,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sharing = parser.add_mutually_exclusive_group()
     sharing.add_argument("--share", action="store_true", help="Make this relay available to Remote (default).")
     sharing.add_argument("--private", action="store_true", help="Keep this relay out of Remote.")
+    parser.add_argument("--remote-startup", choices=("enable", "disable", "status", "refresh", "pause", "remove"),
+                        help="Manage the Windows sign-in shortcut and ChatCode Remote tray app.")
     parser.add_argument("--remote-owner", action="store_true", help="Use Tailscale account authentication instead of pairing codes.")
     parser.add_argument("--remote", action="store_true", help="Start the ChatCode Remote PWA hub on loopback.")
     parser.add_argument("--tailscale", action="store_true", help="With --remote, serve privately via Tailscale HTTPS on 8443.")
@@ -2786,6 +2788,11 @@ def main(argv: list[str] | None = None) -> int:
     _configure_stdio_utf8()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.remote_startup:
+        if sys.platform != "win32":
+            parser.error("Remote startup requires Windows.")
+        from .remote_tray import manage
+        return manage(args.remote_startup, get_app_data_dir())
     if args.tailscale and not args.remote:
         parser.error("--tailscale needs --remote")
     if args.share and (args.no_ui or args.ui or args.remote):

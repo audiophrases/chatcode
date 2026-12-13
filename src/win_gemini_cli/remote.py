@@ -190,16 +190,23 @@ class RemoteRequest(WorkspaceRequest):
             self.respond(503, {"error": "Cannot reach this workspace. Check the PC."})
 
 
-def run_hub(data: Path, tailscale: bool, owner_access=False) -> int:
+def tailscale_account():
+    """Resolve the current desktop identity before serving any requests."""
+    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    status = json.loads(subprocess.check_output(
+        [exe, "status", "--json"], timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+    hostname = status["Self"]["DNSName"].rstrip(".")
+    if status["BackendState"] != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", hostname):
+        raise ValueError("Sign in to Tailscale and enable MagicDNS first.")
+    return exe, hostname, status
+
+
+def run_hub(data: Path, tailscale: bool, owner_access=False, *, stop=None, notify=print) -> int:
     process = None
     try:
         hostname = owner = ""
         if tailscale:
-            exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
-            status = json.loads(subprocess.check_output([exe, "status", "--json"], timeout=10))
-            hostname = status["Self"]["DNSName"].rstrip(".")
-            if status["BackendState"] != "Running" or not hostname.endswith(".ts.net"):
-                raise ValueError("Sign in to Tailscale and enable MagicDNS first.")
+            exe, hostname, status = tailscale_account()
             if owner_access:
                 owner = status["User"][str(status["Self"]["UserID"])]["LoginName"]
                 if not isinstance(owner, str) or not owner:
@@ -208,18 +215,23 @@ def run_hub(data: Path, tailscale: bool, owner_access=False) -> int:
             raise ValueError("Owner access requires Tailscale.")
         with RemoteHub(data, hostname=hostname, owner=owner) as hub:
             if tailscale:
-                process = subprocess.Popen([exe, "serve", "--https=8443", hub.local_url])
+                process = subprocess.Popen(
+                    [exe, "serve", "--https=8443", hub.local_url],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if stop is not None else 0,
+                )
             access = "Access limited to your Tailscale account." if owner else f"One-time pairing code (10 minutes): {hub.code}"
-            print(f"ChatCode Remote   {hub.origin}\n{access}\nStart or join a session from your phone. Ctrl+C stops the hub.", flush=True)
+            notify(f"ChatCode Remote   {hub.origin}\n{access}\nStart or join a session from your phone. Ctrl+C stops the hub.", flush=True)
             hub.timeout = 0.5
             while process is None or process.poll() is None:
+                if stop is not None and stop.is_set():
+                    return 0
                 hub.handle_request()
-            print("Tailscale Serve stopped. Check the output above.")
+            notify("Tailscale Serve stopped. Check the output above.")
             return 1
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"Cannot start ChatCode Remote: {exc}")
+        notify(f"Cannot start ChatCode Remote: {exc}")
         return 1
     finally:
         if process and process.poll() is None:

@@ -168,16 +168,20 @@ The tab takes the terminal's color, and your next message goes there, starting w
 
 ## ChatCode Remote for Android
 
-Remote is included in normal ChatCode sessions. Start the hub once on a signed-in Windows desktop and keep it open. It works even when no project terminals are running. The PC must stay awake. Restart the hub after signing back into Windows.
+Remote is included in normal ChatCode sessions. The hub works even when no project terminals are running. Keep the PC awake and signed in to Windows.
 
 1. Install Tailscale on [Windows](https://tailscale.com/download/windows) and [Android](https://tailscale.com/docs/install/android), sign in with the same account, and enable MagicDNS and private HTTPS for [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Keep port 8443 dedicated to ChatCode. Leave Funnel off.
-2. Run `chatcode --remote --tailscale --remote-owner` on the PC. The hub listens on loopback port 17357. Serve supplies the HTTPS address and verifies the account on each request. **Every device signed in under the PC owner's Tailscale account with access to this service can use Remote.** No pairing code is needed. Trust only your own devices and local PC users.
-3. On Android, open the printed HTTPS address in Chrome and choose **Install**. Tap **Join** to continue a running session using its existing chat and approval mode. Tap **New session**, choose a recent project and press **Start** to open a separate terminal with tiered approvals, even if the same folder is already open.
+2. Run `chatcode --remote-startup enable` once on the PC, or use `install.bat --remote-startup`. This opens the tray app and creates a **ChatCode Remote** shortcut in your Windows Startup folder. It retries while Tailscale connects. For a terminal-only hub, run `chatcode --remote --tailscale --remote-owner` instead. The hub listens on loopback port 17357. Serve supplies the HTTPS address and verifies the account on each request. **Every device signed in under the PC owner's Tailscale account with access to this service can use Remote.** No pairing code is needed. Trust only your own devices and local PC users.
+3. Click the ChatCode Remote tray icon and choose **Show connection URL**. On Android, open the HTTPS address in Chrome and choose **Install**. Tap **Join** to continue a running session using its existing chat and approval mode. Tap **New session**, choose a recent project and press **Start** to open a separate terminal with tiered approvals, even if the same folder is already open.
 4. Send text tasks, read replies, inspect tool calls, or approve once or deny when offered. High-risk approvals require the PC terminal. Tasks can run local tools within the relay's permissions. In Auto mode tools may run immediately. Check the conversation before resending after a timeout.
 
 Normal sessions add their folders to the recent project list on the PC. The phone can only start a listed folder. `chatcode --private` keeps a particular session out of Remote and does not add its folder. It does not remove a previously recorded project. The legacy `--share` flag remains accepted. Sessions without a workspace server (`--no-ui`) cannot be joined.
 
-Stop the hub with Ctrl+C to end remote access. To use one-time pairing instead, omit `--remote-owner`. Enter the printed code within ten minutes and use **Unpair** while online to revoke it. Pairing expires in twelve hours or when the hub stops. For a local-only preview run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
+Use the tray menu to open the dashboard, inspect active sessions, restart the hub, toggle sign-in startup, or exit. The tray waits for a separately started hub to close before starting its own. Close the separate hub with Ctrl+C. Exiting the tray stops only the hub it started.
+
+`chatcode --remote-startup status` checks the shortcut and tray process. `disable` removes the shortcut but leaves the current tray running. `remove` also exits the tray. Global installer updates preserve the shortcut setting, and `install.bat --uninstall` removes it.
+
+To use one-time pairing instead, omit `--remote-owner`. Enter the printed code within ten minutes and use **Unpair** while online to revoke it. Pairing expires in twelve hours or when the hub stops. For a local-only preview run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
 
 ## Web UI
 

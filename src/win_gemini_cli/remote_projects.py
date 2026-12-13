@@ -47,8 +47,11 @@ def projects(data: Path) -> dict[str, Path]:
 
 def launch(folder: Path, launch_id: str):
     # A real console lets the existing Windows relay poll the keyboard and handle mobile approvals.
+    executable = Path(sys.executable)
+    if executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
     return subprocess.Popen(
-        [sys.executable, "-I", "-m", "win_gemini_cli", "--cwd", str(folder), "--no-open", "--mode", "tiered"],
+        [str(executable), "-I", "-m", "win_gemini_cli", "--cwd", str(folder), "--no-open", "--mode", "tiered"],
         env={**os.environ, "CHATCODE_LAUNCH_ID": launch_id},
         cwd=Path(sys.executable).parent, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )
@@ -60,7 +63,8 @@ def legacy_session(item: SessionInfo) -> SessionInfo | None:
         return None
     try:
         netstat = Path(os.environ["SystemRoot"]) / "System32" / "netstat.exe"
-        rows = subprocess.check_output([str(netstat), "-ano", "-p", "tcp"], timeout=3).decode(errors="replace")
+        rows = subprocess.check_output([str(netstat), "-ano", "-p", "tcp"], timeout=3,
+                                       creationflags=subprocess.CREATE_NO_WINDOW).decode(errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     for row in rows.splitlines():

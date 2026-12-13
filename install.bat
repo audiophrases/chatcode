@@ -12,6 +12,7 @@ set "DO_GIT_PULL=0"
 set "DO_UPGRADE=0"
 set "USE_EDITABLE=0"
 set "DO_UNINSTALL=0"
+set "REMOTE_ACTION=refresh"
 
 :parse_args
 if "%~1"=="" goto args_done
@@ -24,6 +25,7 @@ if /I "%~1"=="--update" (
 if /I "%~1"=="--pull" set "DO_GIT_PULL=1"
 if /I "%~1"=="--upgrade" set "DO_UPGRADE=1"
 if /I "%~1"=="--editable" set "USE_EDITABLE=1"
+if /I "%~1"=="--remote-startup" set "REMOTE_ACTION=enable"
 if /I "%~1"=="--uninstall" set "DO_UNINSTALL=1"
 if /I "%~1"=="-h" goto show_help
 if /I "%~1"=="--help" goto show_help
@@ -39,6 +41,7 @@ echo   --pull         Run 'git pull --ff-only' before reinstalling.
 echo   --upgrade      Allow dependency upgrades during sync/install.
 echo   --editable     Install global tool in editable mode pointing to this folder.
 echo   --local-only   Only sync local .venv ^(skip global PATH tool install^).
+echo   --remote-startup  Start ChatCode Remote at Windows sign-in using your Tailscale account.
 echo   --uninstall    Remove the global chatcode command.
 echo   --no-pause     Exit without waiting for a keypress at the end.
 exit /b 0
@@ -79,9 +82,22 @@ if not defined UV_EXE (
 
 :uv_ready
 echo [1/5] Found uv: "%UV_EXE%"
+for /f "delims=" %%I in ('"%UV_EXE%" tool dir') do set "TOOL_DIR=%%I\win-gemini-cli"
+set "REMOTE_PY=%TOOL_DIR%\Scripts\python.exe"
 
 :: Optional uninstall branch
 if not "%DO_UNINSTALL%"=="1" goto step_git_pull
+if exist "%REMOTE_PY%" call :remove_remote
+if errorlevel 1 goto fail
+goto uninstall_tool
+
+:remove_remote
+"%REMOTE_PY%" -I -c "import importlib.util,sys; sys.exit(importlib.util.find_spec('win_gemini_cli.remote_tray') is None)"
+if errorlevel 1 exit /b 0
+"%REMOTE_PY%" -I -m win_gemini_cli --remote-startup remove
+exit /b %errorlevel%
+
+:uninstall_tool
 echo [Uninstall] Removing the global chatcode command...
 "%UV_EXE%" tool uninstall win-gemini-cli
 if errorlevel 1 goto fail
@@ -139,17 +155,23 @@ if not "%GLOBAL_INSTALL%"=="1" (
     goto step_verify
 )
 
+:: Release the tray interpreter before uv replaces its environment.
+"%PROJ_DIR%\.venv\Scripts\python.exe" -I -m win_gemini_cli --remote-startup pause
+if errorlevel 1 goto fail
 echo [4/5] Installing/updating the global chatcode command...
 set "TOOL_FLAGS=--force --reinstall-package win-gemini-cli"
 if "%DO_UPGRADE%"=="1" set "TOOL_FLAGS=--force --upgrade"
 if "%USE_EDITABLE%"=="1" set "TOOL_FLAGS=%TOOL_FLAGS% --editable"
 "%UV_EXE%" tool install %TOOL_FLAGS% "%PROJ_DIR%"
 if errorlevel 1 (
+    if exist "%REMOTE_PY%" "%REMOTE_PY%" -I -m win_gemini_cli --remote-startup refresh
     echo ERROR: Global tool install failed.
     echo If chatcode ^(or an older web-ai-cli or gemini-cli^) is running in another terminal, press [q] there and retry.
     goto fail
 )
 "%UV_EXE%" tool update-shell >nul 2>nul
+"%REMOTE_PY%" -I -m win_gemini_cli --remote-startup %REMOTE_ACTION%
+if errorlevel 1 goto fail
 
 :: Record source folder so `chatcode --update` works from anywhere later
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%" >nul 2>nul
