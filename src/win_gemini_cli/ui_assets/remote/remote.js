@@ -72,6 +72,13 @@ function show(session) {
 }
 
 function sessions(items) {
+  const match = /^#session=([0-9a-f]{32})$/.exec(location.hash);
+  if (match) {
+    history.replaceState(null, "", "/");
+    const selected = items.find(item => item.id === match[1]);
+    if (selected) return show(selected);
+    error("This session has ended.");
+  }
   $("empty").hidden = Boolean(items.length);
   const cards = items.map(s => {
     const card = node("button", "");
@@ -418,11 +425,68 @@ $("install").onclick = () => {
   installPrompt.prompt();
   $("install").hidden = true;
 };
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+window.addEventListener("hashchange", () => {
+  if (owner && location.hash.startsWith("#session=")) show();
+});
+
+function alertState(enabled, message) {
+  $("alerts").textContent = enabled ? "Alerts on" : "Enable alerts";
+  $("alerts").setAttribute("aria-pressed", String(enabled));
+  $("alert-info").hidden = !message;
+  $("alert-info").textContent = message || "";
+}
+
+async function setupAlerts() {
+  if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)) {
+    alertState(false, "For background alerts, open Remote in Chrome on Android.");
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const manager = registration.pushManager;
+    let subscription = await manager.getSubscription();
+    const status = subscription && await api("/push", {subscription});
+    alertState(Boolean(status?.enabled));
+    $("alerts").hidden = false;
+    $("alerts").onclick = async () => {
+      $("alerts").disabled = true;
+      try {
+        if ($("alerts").getAttribute("aria-pressed") === "true") {
+          if (!confirm("Turn off alerts for all sessions on this device?")) return;
+          await api("/push", {subscription, enabled:false});
+          await subscription.unsubscribe();
+          subscription = null;
+          alertState(false, "Alerts off on this device.");
+          return;
+        }
+        if (await Notification.requestPermission() !== "granted")
+          throw new Error("Allow notifications in Chrome and Android settings, then try again.");
+        const {key} = await api("/push");
+        const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/") + "="), c => c.charCodeAt(0));
+        if (subscription && !bytes.every((b, i) => new Uint8Array(subscription.options.applicationServerKey)[i] === b)) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+        subscription ||= await manager.subscribe({userVisibleOnly:true, applicationServerKey:bytes});
+        await api("/push", {subscription, enabled:true}, 20000);
+        alertState(true, "Test alert sent. Tap Alerts on to disable notifications.");
+      } catch (e) {
+        $("alert-info").hidden = false;
+        $("alert-info").textContent = e.message;
+      } finally {
+        $("alerts").disabled = false;
+      }
+    };
+  } catch (e) {
+    alertState(false, "Cannot check alerts. " + e.message);
+  }
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() =>
+  alertState(false, "Cannot register notifications. Reload to try again."));
 async function connect() {
   try {
     owner = (await api("/access")).owner;
-    if (owner) token = "tailscale";
+    if (owner) { token = "tailscale"; setupAlerts(); }
     show();
   } catch (e) {
     error(e.message + " Retrying…");

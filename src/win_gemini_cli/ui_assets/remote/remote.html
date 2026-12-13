@@ -17,7 +17,9 @@
   <p class="note">Pair only on a trusted device. Anyone using this app can send tasks to your shared workspaces.</p>
 </main>
 <main id="dashboard" hidden>
-  <small>CONNECTED TO PC</small><h1>Sessions</h1>
+  <small>CONNECTED TO PC</small>
+  <div class="section-title"><h1>Sessions</h1><button id="alerts" hidden>Enable alerts</button></div>
+  <p id="alert-info" hidden role="status"></p>
   <div class="section-title"><h2>Running on your PC</h2><button id="new" class="primary">＋ New session</button></div>
   <div id="list"></div>
   <article id="empty">No sessions are running. Choose New session to open a project.</article>

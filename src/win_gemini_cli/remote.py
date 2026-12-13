@@ -66,6 +66,16 @@ class RemoteHub(ThreadingHTTPServer):
         self.local_url = "http://" + self.authority
         self.origin = f"https://{hostname}:8443" if hostname else self.local_url
 
+        self.alerts = None
+        if owner:
+            from .remote_push import PushAlerts
+            self.alerts = PushAlerts(self)
+
+    def server_close(self):
+        if self.alerts:
+            self.alerts.stop.set()
+        super().server_close()
+
     def shared(self):
         found = {}
         for item in self.registry.others():
@@ -159,6 +169,13 @@ class RemoteRequest(WorkspaceRequest):
             if not hub.owner and (not hub.token or time.monotonic() >= hub.deadline or not secrets.compare_digest(
                     auth.encode(), ("Bearer " + hub.token).encode())):
                 return self.refuse("Pair this device with the PC.")
+            if hub.alerts and url.path == "/push":
+                if not write:
+                    return self.respond(200, {"key": hub.alerts.public_key()})
+                body = self.read_object(8192)
+                if body is None:
+                    return
+                return self.respond(200, hub.alerts.register(body))
             if write and url.path == "/disconnect":
                 if self.read_object(1024) is None:
                     return

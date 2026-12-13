@@ -12,6 +12,8 @@ button:disabled { opacity:.55 }
 button:active { background:#344c70 }
 .primary { background:#78e6cc; color:#0a2b31; border:0 }
 main { width:100%; padding:36px 20px; overflow:auto }
+#alert-info { font-size:14px; margin:4px 0 12px }
+#alerts[aria-pressed=true] { color:#78e6cc; border-color:#78e6cc }
 #login { max-width:480px; margin:4vh auto 0 }
 small,label { font-size:12px; font-weight:700; letter-spacing:1.2px }
 h1 { margin:4px 0 16px; letter-spacing:-1px; font-size:32px }
