@@ -2,12 +2,12 @@
 
 const $ = id => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
-const state = { repo: null, view: "tree", sourceView: "tree", selected: null, busy: false, pendingFiles: [], push: null, discard: null };
+const state = { repo: null, view: "chat", sourceView: "tree", selected: null, busy: false, pendingFiles: [], push: null, discard: null };
 const chat = { available: null, rev: 0, entries: new Map(), nodes: new Map(), status: {}, seen: 0, sending: false, timer: 0, polling: false, waiting: 0, modeBusy: false, targetBusy: false, images: [] };
 const pageTitle = document.title;
 const BRAND_COLOR = "#466ce4";  // .brand-icon in style.css
 
-// Text size, from the top bar's A− and A+ or the - and + keys: every size in style.css is in rem, so the root's
+// Text size, from the sidebar's − and + or the - and + keys: every size in style.css is in rem, so the root's
 // font size scales all the text and none of the rest. Kept in a cookie because the page's port changes from run to
 // run, and cookies, unlike localStorage, are shared by every port of 127.0.0.1.
 const TEXT_SIZES = [80, 90, 100, 110, 125, 140, 160];
@@ -350,6 +350,8 @@ async function refresh() {
   try {
     const result = await request("/api/state");
     if (token !== refreshRequest) return;
+    // A standalone --ui workspace has no relay. Choose its initial view only once.
+    if (!state.repo && !state.folder && result.chat === false) state.view = "tree";
     if (result.git === false) { state.repo = null; state.folder = result; renderFolder(); }
     else { state.repo = result; state.folder = null; render(); }
   } catch (e) {

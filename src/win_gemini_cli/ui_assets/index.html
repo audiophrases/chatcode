@@ -17,9 +17,9 @@
       <button id="branch-open" data-tip="Switch or create a branch (B)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#branch"></use></svg><span class="sr-only">Switch or create a branch <span id="branch"></span></span></button>
     </div>
     <nav aria-label="Workspace">
-      <button id="nav-tree" class="nav-item active" data-tip="Working tree"><svg class="icon" aria-hidden="true"><use href="/icons.svg#tree"></use></svg><span class="sr-only">Working tree</span> <span id="nav-count" class="nav-count">0</span></button>
+      <button id="nav-tree" class="nav-item" data-tip="Working tree"><svg class="icon" aria-hidden="true"><use href="/icons.svg#tree"></use></svg><span class="sr-only">Working tree</span> <span id="nav-count" class="nav-count">0</span></button>
       <button id="nav-history" class="nav-item" data-tip="Commit history"><svg class="icon" aria-hidden="true"><use href="/icons.svg#history"></use></svg><span class="sr-only">Commit history</span></button>
-      <button id="nav-chat" class="nav-item" data-tip="Chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg><span class="sr-only">Chat</span> <span id="chat-unread" class="nav-count" hidden>0</span></button>
+      <button id="nav-chat" class="nav-item active" aria-current="page" data-tip="Chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg><span class="sr-only">Chat</span> <span id="chat-unread" class="nav-count" hidden>0</span></button>
     </nav>
     <div class="sidebar-group utilities">
       <div class="session" tabindex="0" id="session" data-tip="Local workspace"><span class="lamp"></span><span id="session-name" class="sr-only">Local workspace</span></div>
@@ -32,9 +32,9 @@
   <div id="sidebar-tip" role="tooltip" hidden></div>
   <main>
     <div class="page">
-      <h1 id="page-title" class="sr-only">Source control</h1>
+      <h1 id="page-title" class="sr-only">Chat</h1>
       <div id="notice" role="status" hidden></div>
-      <div id="source-view">
+      <div id="source-view" hidden>
       <section id="metrics" aria-label="Repository summary">
         <div class="metric"><span class="metric-icon blue"><svg class="icon" aria-hidden="true"><use href="/icons.svg#changed"></use></svg></span><div><span class="metric-label">Working changes</span><strong id="working-count">—</strong></div></div>
         <div class="metric"><span class="metric-icon green"><svg class="icon" aria-hidden="true"><use href="/icons.svg#layers"></use></svg></span><div><span class="metric-label">Staged files</span><strong id="staged-count">—</strong></div></div>
@@ -62,7 +62,7 @@
         </section>
       </div>
       </div>
-      <section id="chat-view" class="panel" aria-label="Chat" hidden>
+      <section id="chat-view" class="panel" aria-label="Chat">
         <!-- One bar: this terminal and its chat on the left (details in their tooltips), the chat's settings on the right. -->
         <div class="chat-bar">
           <div id="chat-pair" class="chat-pair" hidden>
