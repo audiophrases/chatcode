@@ -16,10 +16,12 @@ function error(text = "") {
 }
 
 async function api(path, body) {
+  const binary = body instanceof File;
+  const timeout = binary || body?.images?.length ? 75000 : path === "/start" ? 22000 : 10000;
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: {"X-ChatCode-Remote": "1", "Content-Type": "application/json", Authorization: "Bearer " + token},
-    body: body && JSON.stringify(body), signal: AbortSignal.timeout(path === "/start" ? 22000 : 10000), cache: "no-store",
+    headers: {"X-ChatCode-Remote": "1", "Content-Type": binary ? "application/octet-stream" : "application/json", Authorization: "Bearer " + token},
+    body: binary ? body : body && JSON.stringify(body), signal: AbortSignal.timeout(timeout), cache: "no-store",
   });
   const result = await response.json();
   if (response.status === 403 && path !== "/pair" && path !== "/access" && !owner) forget();
@@ -31,6 +33,7 @@ function forget() {
   token = "";
   localStorage.removeItem("remoteToken");
   drafts.clear();
+  photos.clear();
   current = "";
   show();
 }
@@ -53,6 +56,8 @@ function show(session) {
   $("project").textContent = session?.folder || "";
   $("draft").value = drafts.get(current) || "";
   $("draft").disabled = !current;
+  $("attachments").close();
+  renderPhotos();
   $("messages").replaceChildren();
   $("list").replaceChildren();
   $("empty").hidden = true;
@@ -79,6 +84,13 @@ function message(entry, id) {
   card.className = entry.role;
   card.id = "entry-" + entry.id;
   card.append(node("small", [entry.role, entry.state].filter(Boolean).join(" · ")), entry.text || "");
+  for (const src of entry.images || []) {
+    if (!src.startsWith("data:image/jpeg;base64,")) continue;
+    const image = node("img", "");
+    image.src = src;
+    image.alt = "Attached image";
+    card.append(image);
+  }
   for (const call of entry.calls || []) {
     const details = node("details", "");
     details.append(node("summary", call.tool + " · " + call.status), node("pre", call.args));
@@ -275,22 +287,111 @@ $("pair").onsubmit = async event => {
     show();
   } catch (e) { error(e.message); }
 };
+const photos = new Map();
+let pickerSession;
+function renderPhotos() {
+  const files = photos.get(current) || [];
+  $("photos").hidden = !files.length;
+  $("photos").replaceChildren(...files.map((file, index) => {
+    const button = node("button", ""), image = node("img", "");
+    image.alt = file.name;
+    image.src = file.url;
+    button.setAttribute("aria-label", "Remove " + file.name);
+    button.append(image, node("span", "×"));
+    button.onclick = () => {
+      files.splice(index, 1);
+      renderPhotos();
+    };
+    return button;
+  }));
+}
+function readPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({name: file.name, url: reader.result});
+    reader.onerror = () => reject(new Error("Cannot read " + file.name));
+    reader.readAsDataURL(file);
+  });
+}
+function busy(value) {
+  $("composer").dataset.busy = value ? "1" : "";
+  $("send").disabled = $("attach").disabled = $("back").disabled = value;
+  $("photos").inert = value;
+}
+$("attach").onclick = () => $("attachments").showModal();
+$("cancel-attach").onclick = () => $("attachments").close();
+for (const type of ["images", "file"]) {
+  $("choose-" + type).onclick = () => {
+    $("attachments").close();
+    pickerSession = current;
+    $(type).value = "";
+    $(type).click();
+  };
+}
+async function addPhotos(files) {
+  const id = current, pending = photos.get(id) || [];
+  if (!id || $("attach").disabled || !files.length) return;
+  if (pending.length + files.length > 4) return error("Attach at most four images.");
+  if (files.some(f => !f.type.startsWith("image/") || f.size > 10 * 1024 * 1024))
+    return error("Choose images up to 10 MiB each.");
+  busy(true);
+  error();
+  try {
+    const loaded = await Promise.all(files.map(readPhoto));
+    if (current === id) photos.set(id, pending.concat(loaded));
+    renderPhotos();
+  } catch (e) {
+    error(e.message);
+  } finally {
+    busy(false);
+  }
+}
+$("images").onchange = () => {
+  if (pickerSession === current) addPhotos([...$("images").files]);
+};
+$("draft").onpaste = event => {
+  const images = [...event.clipboardData.files].filter(f => f.type.startsWith("image/"));
+  if (images.length) {
+    event.preventDefault();
+    addPhotos(images);
+  }
+};
+$("file").onchange = async () => {
+  const file = $("file").files[0], id = current;
+  if (!file || !id || pickerSession !== id) return;
+  if (file.size > 16 * 1024 * 1024) return error("Files must be 16 MiB or smaller.");
+  if (!confirm("Copy " + file.name + " to the repository root for " + $("project").textContent + "?")) return;
+  busy(true);
+  error();
+  $("feedback").hidden = false;
+  $("feedback").textContent = "Uploading…";
+  try {
+    const result = await api("/session/" + id + "/upload?" + new URLSearchParams({name: file.name}), file);
+    if (current === id) $("feedback").textContent = result.message;
+  } catch (e) {
+    $("feedback").hidden = true;
+    if (current === id) error(e.message);
+  } finally {
+    busy(false);
+  }
+};
 $("composer").onsubmit = async event => {
   event.preventDefault();
   const id = current, text = $("draft").value;
-  if (!id || !text.trim() || $("send").disabled) return;
+  const images = (photos.get(id) || []).map(file => file.url);
+  if (!id || (!text.trim() && !images.length) || $("send").disabled) return;
   error();
-  $("composer").dataset.busy = "1";
-  $("send").disabled = true;
+  busy(true);
   try {
-    await api("/session/" + id + "/chat", {text});
+    await api("/session/" + id + "/chat", {text, images});
+    photos.delete(id);
+    renderPhotos();
     if (current === id && $("draft").value === text) $("draft").value = "";
     if (drafts.get(id) === text) drafts.delete(id);
   } catch (e) {
     if (id === current) error(e.message + " Check the conversation before resending.");
   } finally {
-    $("composer").dataset.busy = "";
-    if (current === id) $("send").disabled = false;
+    busy(false);
   }
 };
 $("back").onclick = () => show();

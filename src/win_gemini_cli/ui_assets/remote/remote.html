@@ -49,7 +49,17 @@
   <div id="feedback" role="status" hidden></div>
   <div id="status"></div>
   <div id="messages" role="log"></div>
-  <form id="composer"><textarea id="draft" rows="2" placeholder="Ask ChatCode…" aria-label="Message" required></textarea>
+  <div id="photos" hidden></div>
+  <dialog id="attachments" aria-label="Attachments">
+    <button id="choose-images">Attach images to chat</button>
+    <p>Up to 4 images, 10 MiB each</p>
+    <button id="choose-file">Upload a file to the repository</button>
+    <p>Copies one file to the Git root, up to 16 MiB. Existing files are kept.</p>
+    <button id="cancel-attach">Cancel</button>
+  </dialog>
+  <input hidden type="file" id="images" multiple accept="image/*">
+  <input hidden type="file" id="file">
+  <form id="composer"><button type="button" id="attach" aria-label="Add attachment">＋</button><textarea id="draft" rows="2" placeholder="Ask ChatCode…" aria-label="Message"></textarea>
     <button class="primary" id="send">Send</button></form>
 </section>
 </body></html>

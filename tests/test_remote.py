@@ -1,4 +1,6 @@
+import io
 import os
+import subprocess
 import threading
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from win_gemini_cli.web_ui import WorkspaceServer
 
 @pytest.fixture
 def shared(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     registry = SessionRegistry(tmp_path / "sessions")
     registry.register(tmp_path / "GuitarDrop")
     chat = ChatLog()
@@ -62,6 +65,11 @@ def test_remote_boundaries(shared):
             assert c.post(route + "approval", json={"id": entry, "decision": option}).status_code == 400
         assert c.post(route + "approval", json={"id": entry, "decision": "no"}).is_success
         assert chat.answer_for(entry) == "no"
+        assert c.post(route + "upload", params={"name": "../bad.txt"}, content=b"x").status_code == 400
+        assert c.post(route + "upload", params={"name": "a.txt"}, content=b"x").is_success
+        assert c.post(route + "upload", params={"name": "a.txt"}, content=b"y").status_code == 400
+        assert (ui.root / "a.txt").read_bytes() == b"x"
+        assert c.post(route + "chat", json={"images": ["bad"] * 5}).status_code == 400
         ui.share_id = ""
         assert c.post(route + "chat", json={"text": "stale"}).status_code == 409
         assert not chat.take()
@@ -76,6 +84,11 @@ def test_mobile_pair_chat_and_approval(shared):
         pytest.skip("Needs Chromium")
     hub, registry, ui, chat = shared
     registry.update(shared_port=ui.server_port, share_id=ui.share_id)
+    from PIL import Image
+    from win_gemini_cli.tools.documents import pasted_image
+    chat.attach_image = lambda data: pasted_image(data, ui.root)
+    picture = io.BytesIO()
+    Image.new("RGB", (40, 30), "blue").save(picture, "PNG")
     chat.known_actions = frozenset({"pause", "resume"})
     chat.describe = lambda: {"actions": [["pause"]]}
     entry = chat.ask(options=["yes", "no"], web=True, tool="fs_edit", args="example.py")
@@ -104,6 +117,19 @@ def test_mobile_pair_chat_and_approval(shared):
         page.click("#send")
         page.locator("article.user").wait_for()
         assert chat.take()[0][1] == "Check my changes"
+        page.click("#attach")
+        page.click("#choose-images")
+        page.set_input_files("#images", {"name": "photo.png", "mimeType": "image/png", "buffer": picture.getvalue()})
+        page.wait_for_selector("#photos img")
+        page.click("#send")
+        page.wait_for_selector("article.user img")
+        assert chat.take()[0][3][0].is_file()
+        page.click("#attach")
+        page.click("#choose-file")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.set_input_files("#file", {"name": "phone notes.txt", "mimeType": "text/plain", "buffer": b"notes"})
+        page.get_by_text("Added phone notes.txt", exact=False).wait_for()
+        assert (ui.root / "phone notes.txt").read_bytes() == b"notes"
         assert page.evaluate("document.body.scrollWidth") == 360
         page.reload()
         page.wait_for_selector(".card")

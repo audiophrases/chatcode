@@ -44,6 +44,15 @@ article button { margin:8px 8px 0 0 }
 details { margin-top:6px }
 summary { cursor:pointer }
 pre,code { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px }
+#attachments { max-width:min(90vw,360px); background:#101d32; color:inherit; border:1px solid #405572; border-radius:18px }
+#attachments::backdrop { background:#050b16aa }
+#attachments button { width:100% }
+#attachments p { margin:5px 0 16px; font-size:14px }
+#photos { display:flex; gap:6px; padding:6px 12px; overflow-x:auto }
+#photos button { position:relative; padding:0; flex:none; overflow:hidden }
+#photos img { display:block; width:64px; height:64px; object-fit:cover }
+#photos span { position:absolute; right:0; top:0; background:#101d32; width:22px; border-radius:50% }
+article img { display:block; max-width:100%; max-height:240px; margin-top:6px; border-radius:8px }
 #composer { padding:12px 14px max(14px,env(safe-area-inset-bottom)); border-top:1px solid #30415b }
 textarea { min-width:0; flex:1; resize:none }
 @media(max-width:400px) { header { gap:6px; padding:10px } header button { padding:6px } header img { width:26px;height:26px } }

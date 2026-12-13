@@ -11,11 +11,13 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import remote_projects
 from .sessions import SessionRegistry
-from .web_ui import ASSETS, WorkspaceRequest
+from .chat_log import MAX_IMAGES
+from .web_ui import ASSETS, MESSAGE_BYTES, WorkspaceRequest
+from .workspace import UPLOAD_BYTES
 
 REMOTE_CONTROLS = {
     "pause": "Pause autopilot", "resume": "Resume autopilot",
@@ -173,14 +175,21 @@ class RemoteRequest(WorkspaceRequest):
                 if body is None:
                     return
                 return self.respond(200, session_card(hub.start_project(body.get("project"), body.get("folder"))))
-            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval|control)", url.path)
+            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval|control|upload)", url.path)
             if not match or match[1] not in shared or (not write and match[2] != "chat"):
                 return self.respond(404, {"error": "Session unavailable. Return to Sessions."})
             session = shared[match[1]]
             path = "/api/chat"
             payload = None
-            if write:
-                body = self.read_object()
+            upload = match[2] == "upload"
+            if upload:
+                name = parse_qs(url.query).get("name", [""])[0]
+                path = "/api/upload?" + urlencode({"name": name})
+                payload = self.read_body(UPLOAD_BYTES)
+                if payload is None:
+                    return
+            elif write:
+                body = self.read_object(MESSAGE_BYTES) if match[2] == "chat" else self.read_object()
                 if body is None:
                     return
                 if match[2] == "control":
@@ -195,11 +204,14 @@ class RemoteRequest(WorkspaceRequest):
                     path += "/approval"
                     payload = {"id": body["id"], "decision": body["decision"]}
                 else:
-                    payload = {"text": body.get("text")}
+                    images = body.get("images", [])
+                    if not isinstance(images, list) or len(images) > MAX_IMAGES:
+                        raise ValueError(f"Attach at most {MAX_IMAGES} images.")
+                    payload = {"text": body.get("text", ""), "images": images}
             else:
                 since = max(0, int(parse_qs(url.query).get("since", ["0"])[0]))
                 path += f"?since={since}"
-            upstream = http.client.HTTPConnection("127.0.0.1", session.shared_port, timeout=5)
+            upstream = http.client.HTTPConnection("127.0.0.1", session.shared_port, timeout=45 if upload or (write and match[2] == "chat") else 5)
             try:
                 headers = {"Origin": f"http://127.0.0.1:{session.shared_port}", "X-Workspace-Request": "1",
                            "X-ChatCode-Session": session.share_id, "Content-Type": "application/json"}
@@ -210,13 +222,18 @@ class RemoteRequest(WorkspaceRequest):
                     snapshot = json.loads(check.read())
                     if check.status != 200 or action not in available_controls(snapshot.get("status", {})):
                         return self.respond(409, {"error": "Control no longer available. Check the session."})
-                upstream.request("POST" if write else "GET", path, json.dumps(payload) if write else None, headers)
+                if upload:
+                    headers["Content-Type"] = "application/octet-stream"
+                elif write:
+                    payload = json.dumps(payload, ensure_ascii=False).encode()
+                upstream.request("POST" if write else "GET", path, payload, headers)
                 reply = upstream.getresponse()
                 result = json.loads(reply.read())
                 if not write and reply.status == 200:
                     for entry in result["entries"]:
                         entry.pop("html", None)
-                        entry.pop("images", None)
+                        if entry.get("role") != "user":
+                            entry.pop("images", None)
                     status = result.get("status", {})
                     result["status"] = {key: status.get(key) for key in ("mode", "target_name", "waiting", "label")}
                     result["status"]["controls"] = available_controls(status)
