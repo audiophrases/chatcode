@@ -1221,6 +1221,25 @@ def test_the_web_ui_can_turn_a_paused_autopilot_back_on(tmp_path: Path, clipboar
     assert session.chat_log.snapshot()["status"]["paused"] is False
 
 
+def test_tool_reminder_keeps_current_chat_and_goal(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.runner.ctx.session_tag = "abc123"
+    session.chat_log.submit("edit hello.txt")
+    cli._deliver_web_messages(session)
+    goal = session.active_goal
+    assert goal
+    for action in ("remind_tools", "resend"):
+        session.chat_log.request_action(action)
+        cli._deliver_web_messages(session)
+        sent = bridge.sent[-1]
+        assert not sent.get("new_chat")
+        assert sent["text"].startswith(cli.RECONNECT_HEADER)
+        assert all(word in sent["text"] for word in ("fs_edit", "fs_write", "abc123", "Continue"))
+        assert session.active_goal == goal
+    assert len(bridge.sent) == 3
+
+
 def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path, clipboard_spy: list[str], monkeypatch):
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
@@ -1238,7 +1257,7 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
 
     log.submit("list the scripts")
     cli._deliver_web_messages(session)
-    assert offered() == ["new_chat", "resend", "copy", "clipboard", "pause"]
+    assert offered() == ["new_chat", "remind_tools", "resend", "copy", "clipboard", "pause"]
     log.request_action("resend")
     cli._deliver_web_messages(session)
     assert len(bridge.sent) == 2 and bridge.sent[1]["text"] == bridge.sent[0]["text"]
@@ -1269,7 +1288,7 @@ def test_the_web_ui_recovery_menu_does_what_the_terminal_keys_do(tmp_path: Path,
     log.request_action("pause")
     cli._deliver_web_messages(session)
     assert not session.autopilot.enabled and log.snapshot()["status"]["paused"] is True
-    assert offered() == ["new_chat", "resend", "copy", "clipboard", "resume"]
+    assert offered() == ["new_chat", "remind_tools", "resend", "copy", "clipboard", "resume"]
     sent = len(bridge.sent)
     log.request_action("resend")
     cli._deliver_web_messages(session)
@@ -1293,7 +1312,7 @@ def test_a_session_without_the_browser_offers_only_the_clipboard_actions(tmp_pat
     session = _session(tmp_path, None)
     session.relay_state.remember_outbound("hello")
     assert [action for action, *_ in session.chat_log.snapshot()["status"]["actions"]] == [
-        "new_chat", "resend", "copy", "clipboard"]
+        "new_chat", "remind_tools", "resend", "copy", "clipboard"]
     assert session.chat_log.snapshot()["status"]["paused"] is False
     session.chat_log.request_action("resend")
     cli._deliver_web_messages(session)

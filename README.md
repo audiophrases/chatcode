@@ -219,6 +219,7 @@ When the relay or the chat window gets stuck, use the **Fix or restart…** menu
 | Start over in a new chat | **B** | Opens a new chat and sends it the startup prompt. Same as **New chat** with an empty box. |
 | Carry on with this folder's last chat | | While the terminal has no chat yet: makes the folder's last conversation its chat. |
 | **Messages** | | |
+| Remind AI about available tools | | Sends the full tool instructions in the current chat and asks the AI to continue where it left off. Use this if it says it cannot edit files. In clipboard mode, paste the reminder into the same chat. |
 | Send the last message again | | Types the last message into the chat again. If it was the startup prompt, it starts a new chat. |
 | Copy the last message to the clipboard | **R** | Copies it for you to paste into the chat yourself. |
 | Run the tool calls on the clipboard | **P** | Runs the calls in an answer you copied from the chat. |

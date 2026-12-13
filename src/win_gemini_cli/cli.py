@@ -1849,6 +1849,7 @@ WEB_ACTIONS = {
     "new_chat": ("Start over in a new chat", "The chat"),
     "resume_last": ("Carry on with this folder's last chat", "The chat"),
     "retrieve": ("Retry retrieving chat answer", "Messages"),
+    "remind_tools": ("Remind AI about available tools", "Messages"),
     "resend": ("Send the last message again", "Messages"),
     "copy": ("Copy the last message to the clipboard", "Messages"),
     "clipboard": ("Run the tool calls on the clipboard", "Messages"),
@@ -1877,6 +1878,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "reload_chat": window and not ap.closed,
         "new_chat": True,
         "retrieve": ap.retrieve_needed,
+        "remind_tools": bool(last or ap.linked) and ap.waiting() is None and held is None and session.held_outbound is None,
         "resend": bool(last) and ap.waiting() is None,
         "copy": bool(last),
         "clipboard": True,
@@ -1906,6 +1908,20 @@ def _web_action(session: RelaySession, action: str) -> None:
             chat_log.add("notice", f"Could not retrieve the answer: {exc}", actions=["retrieve", "show_chat"])
         else:
             _handle_chat_reply(session, answer)
+    elif action == "remind_tools":
+        if not any(key == action for key, *_ in _web_actions(session)):
+            chat_log.add("notice", "The tool reminder is unavailable right now.")
+            return
+        message = build_bootstrap_prompt(
+            get_all_tools(), session.runner.ctx, relink=True,
+            task="Continue the user's latest request in this conversation from where you left off. "
+                 "Use prior results and avoid repeating completed work. For requested edits, use fs_edit or fs_write.",
+        )
+        via = _deliver(session, message, "the tool reminder", new_chat=False)
+        if via == "browser":
+            chat_log.add("notice", f"Reminded {ap.name} about available tools in this chat.")
+        elif via == "clipboard" and not ap.active:
+            chat_log.add("notice", "Paste the tool reminder from the clipboard into the current chat.")
     elif action == "resend":
         # A startup prompt starts a new chat again; anything else goes to the chat it was meant for.
         _drop_held_repeat(session)  # the chat gets the results again rather than running its calls twice
