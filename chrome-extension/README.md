@@ -106,7 +106,7 @@ Each `chatcode` terminal listens on the first free port from 17337 to 17346, and
 - Every finished relay reply goes to every terminal. Each terminal keeps only replies tagged with its session, or untagged replies from its own chat tab. The [CLI guide](../README.md#several-terminals) explains session tags.
 - Replies from ChatGPT, Claude and other chat sites go only to the terminal whose message they answer.
 - `browser_pick` answers the terminal that asked. A pick from the popup or **Alt+Shift+P** goes to every terminal; press **[e]** in the one you want.
-- A terminal works with one Chrome profile at a time: the first one to connect. Other profiles list it with a dashed outline in its color and a **Connect here** button (0.9.3). That button takes the terminal over: the profile that had it shows the same button, and its chat tab loses the color. Then link a chat in the new profile under **This chat**. A profile never takes a terminal over by itself, and it connects again on its own only once no other profile has the terminal.
+- A terminal works with one Chrome profile at a time: the first one to connect. Keep **First port** set to `17337` (under **Connection** in the popup) in every profile so they all scan `17337`–`17346`. Other profiles then list the terminal with a dashed outline in its color and a **Connect here** button (0.9.3). That button takes the terminal over: the profile that had it shows the same button, and its chat tab loses the color. Then link a chat in the new profile under **This chat**. A profile never takes a terminal over by itself, and it connects again on its own only once no other profile has the terminal.
 
 ### Colors and linked chats (0.9)
 

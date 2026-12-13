@@ -148,7 +148,7 @@ Calls tagged for another terminal that is running are left to that terminal, wit
 
 ### Several Chrome profiles
 
-A terminal works with one Chrome profile at a time: the first one whose extension connects. If another profile has chatcode bridge too, its popup still lists the terminal, with a dashed outline in the terminal's color, and the note "This terminal works with Chrome in another profile".
+A terminal works with one Chrome profile at a time: the first one whose extension connects. Keep **First port** set to `17337` (the default under **Connection** in the extension popup) in every Chrome profile so all profiles scan the same 10-port range (`17337`–`17346`). When they share that first port, any other profile with chatcode bridge still lists the terminal, with a dashed outline in the terminal's color, and the note "This terminal works with Chrome in another profile".
 
 To use the chats of that profile instead:
 
