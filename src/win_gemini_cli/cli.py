@@ -431,7 +431,7 @@ class RelaySession:
     last_images: tuple[Path, ...] = ()
     testing_task: bool = False
     active_goal: str = ""
-    compact_results: bool = False
+    compact_results: bool = True
     told_autopilot_off: bool = False
     workspace_ui: WorkspaceServer | None = None
     ui_port: int = 0
@@ -2508,7 +2508,7 @@ def _run_relay_session(
         registry=registry,
         target_file=target_file,
         chats_file=_chats_file(),
-        compact_results=getattr(args, "compact_results", False),
+        compact_results=getattr(args, "compact_results", True),
     )
 
     try:
@@ -2689,7 +2689,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Use Windows tools from a web chat. With the Chrome extension, chatcode types into Gemini, "
                     "or the chat picked in its web UI, itself; otherwise it relays through the clipboard.",
     )
-    parser.add_argument("--compact-results", action="store_true", help="Use shorter Gemini reminders on successful tool results.")
+    parser.add_argument(
+        "--compact-results", action=argparse.BooleanOptionalAction, default=True,
+        help="Use short Gemini reminders after successful tool calls (default). Use --no-compact-results for full reminders.",
+    )
     parser.add_argument("--doctor", action="store_true", help="Report local bridge, profile and chat diagnostics and exit.")
     parser.add_argument("-t", "--task", default=None, help="Initial task to embed into the relay bootstrap prompt.")
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Initial working directory for Windows tools.")

@@ -152,7 +152,7 @@ A terminal works with one Chrome profile at a time. ChatCode remembers the first
 
 The popup flags custom port ranges and offers **Reset to 17337**. Run `chatcode --doctor` to see active terminals, listening ports, reported Chrome profile IDs, saved preferences and last chat tags. The report labels historical settings separately. Older sessions may have no profile information. Click the session tag in the web UI for connection details.
 
-`chatcode --compact-results` tries a shorter Gemini reminder on successful tool results. Errors and recovery messages keep full instructions. The latest task is kept in memory for reconnecting to the same conversation.
+Gemini receives a shorter reminder by default after successful tool calls. If Gemini forgets how to use the relay, start a new session with `chatcode --no-compact-results` to restore full reminders. Errors and recovery messages keep full instructions. The latest task is kept in memory for reconnecting to the same conversation.
 
 Keep **First port** set to `17337` (the default under **Connection** in the extension popup) in every Chrome profile so all profiles scan the same 10-port range (`17337`–`17346`). When they share that first port, any other profile with chatcode bridge still lists the terminal, with a dashed outline in the terminal's color, and the note "This terminal works with Chrome in another profile".
 

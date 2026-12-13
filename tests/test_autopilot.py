@@ -20,7 +20,7 @@ from win_gemini_cli.autopilot import CLOSED_TAB, ChatAutopilot, GeminiAutopilot,
 from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BridgeEvent, BrowserBridge
 from win_gemini_cli.last_chats import LastChat
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
-from win_gemini_cli.protocol import (BOOTSTRAP_HEADER, GEMINI_RELAY_REMINDER, RECONNECT_HEADER, USER_TASK_HEADER,
+from win_gemini_cli.protocol import (BOOTSTRAP_HEADER, COMPACT_REMINDER, GEMINI_RELAY_REMINDER, RECONNECT_HEADER, USER_TASK_HEADER,
                                      parse_relay_message, reinforce_gemini_relay)
 from win_gemini_cli.runner import RelayRunner
 from win_gemini_cli.sessions import COLOR_HEX, SessionInfo
@@ -860,7 +860,7 @@ def test_reply_from_gemini_runs_tools_and_types_the_result_back(tmp_path: Path, 
     sent = bridge.sent[0]
     assert sent["text"].startswith("[WINDOWS TOOL RESULT | chatcode-relay/v1]")
     assert "win-gemini-ok" in sent["text"]
-    assert sent["text"].count(GEMINI_RELAY_REMINDER) == 1
+    assert sent["text"].count(COMPACT_REMINDER) == 1
     assert reinforce_gemini_relay(sent["text"]) == sent["text"]
     assert sent["tab_id"] == 41 and sent["chat_path"] == "/app/abc123"  # back to the chat it came from
     assert clipboard_spy == []  # nothing to paste by hand
@@ -960,7 +960,9 @@ def test_calls_gemini_asks_for_again_after_its_error_get_their_results_again_onc
     # It lost the results to its error and asks for the same edit: the edit does not run twice.
     cli._handle_chat_reply(session, _reply("", edit, turn_id="again"))
     assert session.runner.total_calls == 1 and notes.read_text(encoding="utf-8") == "def a():\n\n\ndef b():\n"
-    assert len(bridge.sent) == 3 and bridge.sent[-1]["text"] == results and session.held_reply is None
+    assert len(bridge.sent) == 3 and session.held_reply is None
+    assert COMPACT_REMINDER in results
+    assert bridge.sent[-1]["text"] == results.replace(COMPACT_REMINDER, "\n" + GEMINI_RELAY_REMINDER, 1)
     notes_shown = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
     assert "Gemini gets their results again instead" in notes_shown[-1]
     # Once: the same batch yet again waits for the user, as any repeat.
@@ -2314,10 +2316,9 @@ def test_another_chrome_profile_taking_the_terminal_over_unlinks_its_chat(tmp_pa
 
 
 def test_compact_result_and_relink_preserve_goal(tmp_path, clipboard_spy):
-    from win_gemini_cli.protocol import COMPACT_REMINDER
     bridge = FakeNeonBridge()
     session = _session(tmp_path, bridge)
-    session.compact_results = True
+    assert session.compact_results
     cli._task_message(session, "Inspect hello.txt")
     cli._handle_chat_reply(session, _reply("Checking", CALL_JSON))
     result = bridge.sent[-1]["text"]
@@ -2328,3 +2329,17 @@ def test_compact_result_and_relink_preserve_goal(tmp_path, clipboard_spy):
     assert prompt.startswith(RECONNECT_HEADER) and "Inspect hello.txt" in prompt
     session.changed_conversation()
     assert not session.active_goal
+
+
+def test_gemini_compact_default_and_full_override(tmp_path, clipboard_spy):
+    parser = cli.build_arg_parser()
+    assert parser.parse_args([]).compact_results
+    assert parser.parse_args(["--compact-results"]).compact_results
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.compact_results = parser.parse_args(["--no-compact-results"]).compact_results
+    assert not session.compact_results
+    cli._handle_chat_reply(session, _reply("Checking", CALL_JSON))
+    result = bridge.sent[-1]["text"]
+    assert "win-gemini-ok" in result
+    assert result.count(GEMINI_RELAY_REMINDER) == 1 and COMPACT_REMINDER not in result
