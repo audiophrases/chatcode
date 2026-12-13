@@ -10,21 +10,27 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <main>
-    <header class="topbar">
-      <div class="brand" data-tip="chatcode"><span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg></span><span class="sr-only">chatcode</span></div>
-      <div class="crumb"><svg class="icon" aria-hidden="true"><use href="/icons.svg#folder"></use></svg> <strong id="repo-name">Repository</strong><button id="branch-open" class="branch-pill" title="Switch or create a branch (B)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#branch"></use></svg> <span id="branch">…</span> <svg class="icon caret" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg></button><span id="tracking"></span></div>
-      <nav aria-label="Workspace">
+  <aside class="sidebar" aria-label="Workspace controls">
+    <div class="brand" tabindex="0" data-tip="ChatCode"><span class="brand-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg></span><span class="sr-only">chatcode</span></div>
+    <div class="sidebar-group">
+      <div id="folder-info" tabindex="0" data-tip="Repository"><svg class="icon" aria-hidden="true"><use href="/icons.svg#folder"></use></svg><strong class="sr-only" id="repo-name">Repository</strong><span class="sr-only" id="tracking"></span></div>
+      <button id="branch-open" data-tip="Switch or create a branch (B)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#branch"></use></svg><span class="sr-only">Switch or create a branch <span id="branch"></span></span></button>
+    </div>
+    <nav aria-label="Workspace">
       <button id="nav-tree" class="nav-item active" data-tip="Working tree"><svg class="icon" aria-hidden="true"><use href="/icons.svg#tree"></use></svg><span class="sr-only">Working tree</span> <span id="nav-count" class="nav-count">0</span></button>
       <button id="nav-history" class="nav-item" data-tip="Commit history"><svg class="icon" aria-hidden="true"><use href="/icons.svg#history"></use></svg><span class="sr-only">Commit history</span></button>
       <button id="nav-chat" class="nav-item" data-tip="Chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg><span class="sr-only">Chat</span> <span id="chat-unread" class="nav-count" hidden>0</span></button>
     </nav>
-      <div class="top-actions">
-        <div class="session" id="session" data-tip="Local workspace"><span class="lamp"></span><span id="session-name" class="sr-only">Local workspace</span></div>
-        <button id="shortcuts" class="ghost icon-btn" data-tip="Keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg><span class="sr-only">Keyboard shortcuts</span></button>
-        <div class="text-size" role="group" aria-label="Text size"><button id="text-smaller" aria-label="Smaller text">−</button><button id="text-larger" aria-label="Larger text">+</button></div>
-        <button id="theme-toggle" class="ghost icon-btn" type="button" aria-pressed="false" aria-label="Toggle dark mode" title="Switch to dark mode (D)"><svg id="theme-icon" class="icon" aria-hidden="true"><use href="/icons.svg#moon"></use></svg></button>
-        <button id="refresh" class="ghost icon-btn" title="Refresh workspace (R)" aria-label="Refresh workspace"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg></button></div></header>
+    <div class="sidebar-group utilities">
+      <div class="session" tabindex="0" id="session" data-tip="Local workspace"><span class="lamp"></span><span id="session-name" class="sr-only">Local workspace</span></div>
+      <button id="shortcuts" class="ghost icon-btn" data-tip="Keyboard shortcuts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#keyboard"></use></svg><span class="sr-only">Keyboard shortcuts</span></button>
+      <div class="text-size" role="group" aria-label="Text size"><button id="text-smaller" aria-label="Smaller text">−</button><button id="text-larger" aria-label="Larger text">+</button></div>
+      <button id="theme-toggle" class="ghost icon-btn" type="button" aria-pressed="false" aria-label="Toggle dark mode" data-tip="Switch to dark mode (D)"><svg id="theme-icon" class="icon" aria-hidden="true"><use href="/icons.svg#moon"></use></svg></button>
+      <button id="refresh" class="ghost icon-btn" data-tip="Refresh workspace (R)" aria-label="Refresh workspace"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"></use></svg></button>
+    </div>
+  </aside>
+  <div id="sidebar-tip" role="tooltip" hidden></div>
+  <main>
     <div class="page">
       <h1 id="page-title" class="sr-only">Source control</h1>
       <div id="notice" role="status" hidden></div>

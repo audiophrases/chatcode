@@ -108,7 +108,7 @@ A terminal keeps its tag after **C** and after a restart in the same folder, so 
 Each terminal has a color: green, blue, purple, orange, cyan, pink or yellow. A folder keeps its color from run to run, and terminals running at the same time get different colors while there are enough. The color appears in:
 
 - the terminal's banner;
-- the web UI's top bar, the chatcode icon on its browser tab, and the strip above the chat;
+- the web UI's left sidebar, the chatcode icon on its browser tab, and the strip above the chat;
 - the extension popup's list of terminals;
 - the terminal's chat tab in Chrome, which sits in a tab group of that color named `chatcode · <folder>` and has a thin stripe of the color at the top of the page;
 - the extension's badge on that tab, which shows **ON** in the terminal's color. On a chat that no terminal uses, it shows a grey **LINK**: click it to link that chat to a terminal.
@@ -233,7 +233,7 @@ When a message cannot be typed in, or the chat drops it, the notice in the chat 
 
 ### Approvals
 
-A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the top bar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
+A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the left sidebar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
 
 The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --mode tiered` to review changes before they run.
 

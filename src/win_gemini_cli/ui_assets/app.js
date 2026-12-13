@@ -20,8 +20,8 @@ function setTextSize(size) {
   const at = TEXT_SIZES.indexOf(textSize);
   $("text-smaller").disabled = at === 0;
   $("text-larger").disabled = at === TEXT_SIZES.length - 1;
-  $("text-smaller").title = "Smaller text (-). Now " + textSize + "%";
-  $("text-larger").title = "Larger text (+). Now " + textSize + "%";
+  $("text-smaller").dataset.tip = "Smaller text (-). Now " + textSize + "%";
+  $("text-larger").dataset.tip = "Larger text (+). Now " + textSize + "%";
   if (state.view === "chat") fitChatInput();
 }
 
@@ -40,7 +40,7 @@ function applyTheme(dark) {
   const useEl = document.querySelector("#theme-icon use");
   if (btn) {
     btn.setAttribute("aria-pressed", String(isDark));
-    btn.title = isDark ? "Switch to light mode (D)" : "Switch to dark mode (D)";
+    btn.dataset.tip = isDark ? "Switch to light mode (D)" : "Switch to dark mode (D)";
     btn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
   }
   if (useEl) useEl.setAttribute("href", "/icons.svg#" + (isDark ? "sun" : "moon"));
@@ -216,9 +216,9 @@ function renderList() {
 
 function render() {
   const r = state.repo, view = state.view, history = state.sourceView === "history";
-  $("repo-name").textContent = r.name; $("repo-name").title = r.root;
+  $("repo-name").textContent = r.name; $("folder-info").dataset.tip = r.name + "\n" + r.root;
   $("branch").textContent = r.branch;
-  $("branch-open").title = r.branch + ": " + (r.upstream ? "tracking " + r.upstream : "no upstream") + ". Switch or create a branch (B)";
+  $("branch-open").dataset.tip = r.branch + (r.upstream ? " → " + r.upstream : " (no upstream)") + "\nSwitch or create a branch (B)";
   $("working-count").textContent = r.files.filter(f => f.work !== ".").length;
   $("staged-count").textContent = r.files.filter(f => f.index !== ".").length;
   $("ahead-count").textContent = r.upstream ? r.ahead + " / " + r.behind : "—";
@@ -256,7 +256,7 @@ function renderFolder() {
   const f = state.folder;
   document.body.classList.add("no-git");
   state.view = "chat";
-  $("repo-name").textContent = f.name; $("repo-name").title = f.root;
+  $("repo-name").textContent = f.name; $("folder-info").dataset.tip = f.root + "\n" + f.error + " Source control is off.";
   $("page-title").textContent = "Chat";
   $("tracking").textContent = f.error + " Source control is off.";
   showView();
@@ -1176,3 +1176,35 @@ window.addEventListener("focus", () => {
   if (chat.available) pollChat();
 });
 controls(); refresh(); pollChat();
+
+// Keep tooltips outside the scrollable sidebar and inside the viewport.
+const sidebar = document.querySelector(".sidebar"), sidebarTip = $("sidebar-tip");
+let tipTarget;
+function hideSidebarTip() {
+  tipTarget?.removeAttribute("aria-describedby");
+  tipTarget = null;
+  sidebarTip.hidden = true;
+}
+function showSidebarTip(target) {
+  hideSidebarTip();
+  if (!target?.dataset.tip) return;
+  tipTarget = target;
+  target.setAttribute("aria-describedby", sidebarTip.id);
+  sidebarTip.textContent = target.dataset.tip;
+  sidebarTip.hidden = false;
+  const rect = target.getBoundingClientRect();
+  const center = rect.top + (rect.height - sidebarTip.offsetHeight) / 2;
+  sidebarTip.style.top = Math.max(6, Math.min(center, innerHeight - sidebarTip.offsetHeight - 6)) + "px";
+}
+for (const item of sidebar.querySelectorAll("[data-tip]")) {
+  item.addEventListener("mouseenter", () => showSidebarTip(item));
+  item.addEventListener("mouseleave", hideSidebarTip);
+  item.addEventListener("focus", () => showSidebarTip(item));
+  item.addEventListener("blur", hideSidebarTip);
+}
+new MutationObserver(() => {
+  if (tipTarget && tipTarget.dataset.tip !== sidebarTip.textContent) showSidebarTip(tipTarget);
+}).observe(sidebar, {subtree: true, attributes: true, attributeFilter: ["data-tip"]});
+sidebar.addEventListener("scroll", hideSidebarTip);
+sidebar.addEventListener("keydown", event => { if (event.key === "Escape") hideSidebarTip(); });
+window.addEventListener("resize", hideSidebarTip);
