@@ -39,7 +39,14 @@
   <p id="no-projects" hidden>No recent projects yet. Browse this PC above.</p>
 </main>
 <section id="chat" hidden>
-  <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong></div>
+  <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong>
+    <button id="controls" hidden>Controls</button>
+  </div>
+  <dialog id="menu" aria-labelledby="menu-title">
+    <div class="bar"><strong id="menu-title">Session controls</strong><button id="close-menu">Close</button></div>
+    <div id="options"></div>
+  </dialog>
+  <div id="feedback" role="status" hidden></div>
   <div id="status"></div>
   <div id="messages" role="log"></div>
   <form id="composer"><textarea id="draft" rows="2" placeholder="Ask ChatCode…" aria-label="Message" required></textarea>

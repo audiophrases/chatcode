@@ -27,6 +27,12 @@ article,.card { border-radius:16px; background:#192b45; padding:18px; margin-bot
 #error { margin:0; background:#60342e; color:white; padding:10px 16px }
 #chat { display:flex; flex-direction:column; flex:1; min-height:0 }
 .bar { padding:12px 16px 4px }
+#controls { margin-left:auto }
+#menu { width:min(92vw,400px); padding:12px; background:#101d32; color:inherit; border:1px solid #405572; border-radius:18px }
+#menu::backdrop { background:#050b16aa }
+#menu .bar { padding:0; justify-content:space-between }
+#options button { display:block; width:100%; margin-top:6px; text-align:left }
+#feedback { padding:6px 16px; color:#78e6cc; font-size:14px }
 #project { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 #status { font-size:13px; padding:6px 16px 10px; border-bottom:1px solid #30415b }
 #messages { flex:1; overflow:auto; padding:16px; overscroll-behavior:contain }

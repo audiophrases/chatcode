@@ -46,6 +46,10 @@ function show(session) {
   $("projects").hidden = true;
   $("dashboard").hidden = !token || Boolean(current);
   $("chat").hidden = !current;
+  $("menu").close();
+  $("controls").hidden = true;
+  $("controls").disabled = false;
+  $("feedback").hidden = true;
   $("project").textContent = session?.folder || "";
   $("draft").value = drafts.get(current) || "";
   $("draft").disabled = !current;
@@ -106,8 +110,54 @@ function message(entry, id) {
   return card;
 }
 
+const warnings = {
+  resend: "Resend the last message and any attachments? The task could run twice.",
+  reload_chat: "Reload the desktop chat? This may interrupt an answer.",
+  new_chat: "Start a fresh conversation in this session?",
+  resume: "Resume autopilot and send any waiting message?",
+  finish: "Use the answer received so far? It may be incomplete.",
+};
+$("controls").onclick = () => $("menu").showModal();
+$("close-menu").onclick = () => $("menu").close();
+
+async function control(action, label) {
+  if (warnings[action] && !confirm(warnings[action])) return;
+  const version = generation;
+  $("menu").close();
+  $("controls").disabled = true;
+  $("feedback").hidden = true;
+  error();
+  try {
+    await api("/session/" + current + "/control", {action});
+    if (version !== generation) return;
+    $("feedback").textContent = label + " requested";
+    $("feedback").hidden = false;
+    setTimeout(() => {
+      if (version === generation) $("feedback").hidden = true;
+    }, 3500);
+  } catch (e) {
+    if (version === generation) error(e.message);
+  } finally {
+    if (version === generation) $("controls").disabled = false;
+  }
+}
+
+function updateControls(controls = {}) {
+  const options = $("options"), key = JSON.stringify(controls);
+  $("controls").hidden = !Object.keys(controls).length;
+  if ($("controls").hidden) $("menu").close();
+  if (options.dataset.key === key) return;
+  options.dataset.key = key;
+  options.replaceChildren(...Object.entries(controls).map(([action, label]) => {
+    const button = node("button", label);
+    button.onclick = () => control(action, label);
+    return button;
+  }));
+}
+
 function transcript(data) {
   const box = $("messages"), status = data.status;
+  updateControls(status.controls);
   const follow = box.scrollHeight - box.clientHeight - box.scrollTop < 70;
   $("status").textContent = [status.target_name, status.mode, status.label, status.waiting?.text].filter(Boolean).join(" · ") || "Connected";
   for (const entry of data.entries) {

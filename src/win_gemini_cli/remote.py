@@ -17,6 +17,22 @@ from . import remote_projects
 from .sessions import SessionRegistry
 from .web_ui import ASSETS, WorkspaceRequest
 
+REMOTE_CONTROLS = {
+    "pause": "Pause autopilot", "resume": "Resume autopilot",
+    "show_chat": "Open chat on PC", "reload_chat": "Reload chat on PC",
+    "resume_last": "Continue last chat", "retrieve": "Retrieve answer",
+    "resend": "Resend last message", "new_chat": "Start a new chat",
+    "finish": "Finish answer now",
+}
+
+
+def available_controls(status):
+    offered = {row[0] for row in status.get("actions", []) if row}
+    if (status.get("waiting") or {}).get("can_finish"):
+        offered.add("finish")
+    return {key: label for key, label in REMOTE_CONTROLS.items() if key in offered}
+
+
 FILES = {"/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
          "/remote.css": ("remote.css", "text/css"), "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
          "/sw.js": ("sw.js", "text/javascript"), "/192.png": ("192.png", "image/png"), "/512.png": ("512.png", "image/png")}
@@ -157,7 +173,7 @@ class RemoteRequest(WorkspaceRequest):
                 if body is None:
                     return
                 return self.respond(200, session_card(hub.start_project(body.get("project"), body.get("folder"))))
-            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval)", url.path)
+            match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval|control)", url.path)
             if not match or match[1] not in shared or (not write and match[2] != "chat"):
                 return self.respond(404, {"error": "Session unavailable. Return to Sessions."})
             session = shared[match[1]]
@@ -167,7 +183,13 @@ class RemoteRequest(WorkspaceRequest):
                 body = self.read_object()
                 if body is None:
                     return
-                if match[2] == "approval":
+                if match[2] == "control":
+                    action = body.get("action")
+                    if not isinstance(action, str) or action not in REMOTE_CONTROLS:
+                        raise ValueError("Unknown session control.")
+                    path += "/finish" if action == "finish" else "/action"
+                    payload = {"action": action}
+                elif match[2] == "approval":
                     if body.get("decision") not in ("yes", "no") or type(body.get("id")) is not int:
                         raise ValueError("Choose Allow once or Deny.")
                     path += "/approval"
@@ -181,6 +203,13 @@ class RemoteRequest(WorkspaceRequest):
             try:
                 headers = {"Origin": f"http://127.0.0.1:{session.shared_port}", "X-Workspace-Request": "1",
                            "X-ChatCode-Session": session.share_id, "Content-Type": "application/json"}
+                if match[2] == "control":
+                    # Older workspaces accept every known action, even when it is unavailable.
+                    upstream.request("GET", "/api/chat?since=2147483647", headers=headers)
+                    check = upstream.getresponse()
+                    snapshot = json.loads(check.read())
+                    if check.status != 200 or action not in available_controls(snapshot.get("status", {})):
+                        return self.respond(409, {"error": "Control no longer available. Check the session."})
                 upstream.request("POST" if write else "GET", path, json.dumps(payload) if write else None, headers)
                 reply = upstream.getresponse()
                 result = json.loads(reply.read())
@@ -190,6 +219,7 @@ class RemoteRequest(WorkspaceRequest):
                         entry.pop("images", None)
                     status = result.get("status", {})
                     result["status"] = {key: status.get(key) for key in ("mode", "target_name", "waiting", "label")}
+                    result["status"]["controls"] = available_controls(status)
                 self.respond(409 if reply.status == 403 else reply.status, result)
             finally:
                 upstream.close()

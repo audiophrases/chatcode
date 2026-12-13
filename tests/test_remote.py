@@ -43,6 +43,17 @@ def test_remote_boundaries(shared):
         assert c.get("/sessions").json()["sessions"][0]["folder"] == "GuitarDrop"
         route = f"/session/{ui.share_id}/"
         assert c.post(route + "action", json={}).status_code == 404
+        chat.known_actions = frozenset({"clipboard", "pause", "resume"})
+        chat.describe = lambda: {"actions": [["pause"], ["clipboard"]], "waiting": {"can_finish": True}}
+        controls = c.get(route + "chat").json()["status"]["controls"]
+        assert set(controls) == {"pause", "finish"}
+        assert c.post(route + "control", json={"action": "clipboard"}).status_code == 400
+        assert c.post(route + "control", json={"action": "resume"}).status_code == 409
+        assert c.post(route + "control", json={"action": "pause"}).is_success
+        assert chat.take_actions() == ["pause"]
+        assert c.post(route + "control", json={"action": "finish"}).is_success
+        chat.describe = lambda: {}
+        assert c.post(route + "control", json={"action": "finish"}).status_code == 409
         assert c.post(route + "chat", json={"text": "test"}).is_success
         assert chat.take()[0][1] == "test"
         assert c.get(route + "chat?since=1").json()["entries"] == []
@@ -65,6 +76,8 @@ def test_mobile_pair_chat_and_approval(shared):
         pytest.skip("Needs Chromium")
     hub, registry, ui, chat = shared
     registry.update(shared_port=ui.server_port, share_id=ui.share_id)
+    chat.known_actions = frozenset({"pause", "resume"})
+    chat.describe = lambda: {"actions": [["pause"]]}
     entry = chat.ask(options=["yes", "no"], web=True, tool="fs_edit", args="example.py")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=str(chrome))
@@ -74,6 +87,16 @@ def test_mobile_pair_chat_and_approval(shared):
         page.fill("#code", hub.code)
         page.click("#pair button")
         page.click(".card")
+        page.click("#controls")
+        page.get_by_text("Pause autopilot").click()
+        page.wait_for_selector("#feedback")
+        assert chat.take_actions() == ["pause"]
+        chat.describe = lambda: {"actions": [["resume"]]}
+        page.click("#controls")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_text("Resume autopilot").click()
+        page.get_by_text("Resume autopilot requested").wait_for()
+        assert chat.take_actions() == ["resume"]
         page.get_by_text("Allow once").click()
         page.get_by_text("Answered").wait_for()
         assert chat.answer_for(entry) == "yes"
