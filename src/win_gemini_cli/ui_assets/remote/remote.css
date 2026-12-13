@@ -3,6 +3,7 @@
 body { margin:auto; max-width:760px; display:flex; flex-direction:column; height:100vh; height:100dvh; background:#101d32; color:#eaf1ff; font:16px/1.5 system-ui,sans-serif; color-scheme:dark }
 header,.bar,form { display:flex; align-items:center; gap:10px }
 header { padding:14px 16px; border-bottom:1px solid #30415b }
+header img { border-radius:24% }
 header strong { flex:1; white-space:nowrap; letter-spacing:-.4px }
 header span,small { color:#76e3ce }
 button,input,textarea { font:inherit; border:1px solid #405572; border-radius:12px; color:inherit; background:#192b45; min-height:46px; padding:10px 13px }
