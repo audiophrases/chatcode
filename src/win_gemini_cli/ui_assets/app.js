@@ -134,7 +134,6 @@ function controls() {
   $("branch-create").disabled = busy || !$("branch-name").value.trim();
   $("discard-submit").disabled = busy;
   $("refresh").disabled = busy;
-  $("upload-open").disabled = !repo || busy;
   $("upload-submit").disabled = !state.pendingFiles.length || busy;
   $("picker").disabled = busy;
   $("push-submit").disabled = busy;
@@ -241,6 +240,7 @@ function render() {
 }
 
 function showView() {
+  $("git-actions").hidden = state.view !== "tree";
   const view = state.view;
   $("source-view").hidden = view === "chat";
   $("chat-view").hidden = view !== "chat";
@@ -1126,7 +1126,6 @@ $("site-form").onsubmit = async e => {
   for (const input of document.querySelectorAll("[data-selector]")) if (input.value.trim()) selectors[input.dataset.selector] = input.value.trim();
   if (await pickTarget({target:"custom", url:$("site-url").value.trim(), selectors})) $("dialog").close();
 };
-$("upload-open").onclick = () => openUpload();
 $("picker").onchange = e => setUploads(e.target.files);
 $("upload-submit").onclick = () => mutate(async () => {
   let uploaded = 0;

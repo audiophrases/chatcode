@@ -185,7 +185,7 @@ Select a changed file to review its unified or split diff. The **+** and **−**
 
 Select the branch name, or press **B**, to switch to another local branch or create a new one from the current commit. Uncommitted changes come along unless Git would have to overwrite them.
 
-Drop files onto the workspace or use **Upload files** to add them to the repository root, up to 16 MiB per file. Existing names are preserved. **Fetch** updates the remote branches without changing your files. **Pull** fetches and fast-forwards the current branch to its upstream. If both sides have new commits, it stops and leaves the merge or rebase to you. **Push** previews the remote branch before sending committed work. Ahead and behind counts use the upstream as of the last fetch.
+Copy files into the repository with File Explorer, or drop them onto the workspace to add them to the repository root (up to 16 MiB per file, no overwrites). In **Working tree**, **Fetch** updates the remote branches without changing your files. **Pull** fetches and fast-forwards the current branch to its upstream. If both sides have new commits, it stops and leaves the merge or rebase to you. **Push** previews the remote branch before sending committed work. Ahead and behind counts use the upstream as of the last fetch.
 
 ### Chat
 
@@ -216,7 +216,7 @@ When a message cannot be typed in, or the chat drops it, the notice in the chat 
 
 ### Approvals
 
-A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the sidebar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
+A tool call that needs approval appears in the chat as a card with its diff or command, and in the terminal as before. Answer in either place; the first answer counts. While a call is waiting, **Chat** in the top bar shows **!** and the tab title starts with "Approval needed". **Always allow** stops asking about that tool for the rest of the session, except for commands. **Approve the rest** covers the remaining calls in the batch. High-risk calls, such as a recursive delete, can be denied on the page but only approved in the terminal.
 
 The menu in the chat header sets the approval mode, as **A** does in the terminal. `--mode` sets it at startup, for example `chatcode --mode tiered` to review changes before they run.
 
