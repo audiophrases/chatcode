@@ -141,7 +141,63 @@ async function poll(version) {
   if (version === generation) timer = setTimeout(() => poll(version), document.hidden ? 10000 : current ? 1500 : 4000);
 }
 
+async function startProject(body, label) {
+  if (starting) return;
+  starting = true;
+  error();
+  $("projects").inert = true;
+  const original = label.textContent;
+  label.textContent = "Starting…";
+  try {
+    show(await api("/start", body));
+  } catch (e) {
+    error(e.message);
+  } finally {
+    starting = false;
+    $("projects").inert = false;
+    label.textContent = original;
+  }
+}
+
+async function browse(path) {
+  const request = ++generation;
+  error();
+  $("picker").hidden = true;
+  $("path").value = path;
+  try {
+    const data = await api("/folders", {path});
+    if (request !== generation || starting || $("path").value !== path) return;
+    $("path").value = data.path;
+    $("go").textContent = data.path ? "Open" : "Browse PC";
+    $("picker").hidden = false;
+    $("up").hidden = $("start-folder").hidden = !data.path;
+    $("up").onclick = () => browse(data.parent);
+    $("start-folder").onclick = () => startProject({folder: data.path}, $("start-folder"));
+    const children = data.folders.map(folder => {
+      const button = node("button", (folder.split(/[\\/]/).pop() || folder) + " ›");
+      button.onclick = () => browse(folder);
+      return button;
+    });
+    $("folders").replaceChildren(...children);
+    if (!children.length) $("folders").append(node("p", "No subfolders"));
+    $("projects").scrollTop = 0;
+  } catch (e) {
+    if (request === generation) error(e.message);
+  }
+}
+$("browse").onsubmit = event => {
+  event.preventDefault();
+  browse($("path").value.trim());
+};
+$("path").oninput = () => {
+  $("picker").hidden = true;
+  $("go").textContent = $("path").value ? "Open" : "Browse PC";
+};
+
 $("new").onclick = () => {
+  $("picker").hidden = true;
+  $("path").value = "";
+  $("go").textContent = "Browse PC";
   generation++;
   clearTimeout(timer);
   error();
@@ -152,25 +208,7 @@ $("new").onclick = () => {
     const card = node("button", "");
     card.className = "card";
     card.append(node("strong", project.folder), node("span", project.parent), node("b", "Start ›"));
-    card.onclick = async () => {
-      if (starting) return;
-      starting = true;
-      error();
-      $("cancel").disabled = true;
-      buttons.forEach(b => b.disabled = true);
-      card.lastChild.textContent = "Starting…";
-      try {
-        const session = await api("/start", {project: project.id});
-        show(session);
-      } catch (e) {
-        error(e.message);
-      } finally {
-        starting = false;
-        $("cancel").disabled = false;
-        buttons.forEach(b => b.disabled = false);
-        card.lastChild.textContent = "Start ›";
-      }
-    };
+    card.onclick = () => startProject({project: project.id}, card.lastChild);
     return card;
   });
   $("choices").replaceChildren(...buttons);

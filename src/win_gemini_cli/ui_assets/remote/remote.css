@@ -48,3 +48,11 @@ h2 { font-size:15px; color:#bccce3; margin:0 }
 .card b { font-size:15px }
 #cancel { margin-bottom:18px }
 #new { flex:none }
+
+#projects { padding:16px }
+#path { min-width:0; flex:1 }
+#go { padding-inline:10px }
+#picker .bar { margin:10px 0 }
+#start-folder { flex:1 }
+#folders button { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin-bottom:5px }
+#projects h2 { font-size:17px }

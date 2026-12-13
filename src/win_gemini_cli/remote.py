@@ -59,8 +59,12 @@ class RemoteHub(ThreadingHTTPServer):
                 found[item.share_id] = item
         return found
 
-    def start_project(self, key):
-        folder = remote_projects.projects(self.data).get(key) if isinstance(key, str) else None
+    def start_project(self, key, path=None):
+        if path is not None:
+            folder = remote_projects.local_folder(path)
+            key = remote_projects.project_id(folder)
+        else:
+            folder = remote_projects.projects(self.data).get(key) if isinstance(key, str) else None
         if folder is None:
             raise ValueError("Choose an available project on this PC.")
         with self.lock:
@@ -85,7 +89,7 @@ class RemoteHub(ThreadingHTTPServer):
 
 
 def session_card(item):
-    return {"id": item.share_id, "folder": Path(item.folder).name, "tag": item.tag,
+    return {"id": item.share_id, "folder": Path(item.folder).name or item.folder, "tag": item.tag,
             "connected": bool(item.browser_id)}
 
 
@@ -136,18 +140,23 @@ class RemoteRequest(WorkspaceRequest):
                     return
                 hub.token = ""
                 return self.respond(200, {"ok": True})
+            if write and url.path == "/folders":
+                body = self.read_object(131072)
+                if body is None:
+                    return
+                return self.respond(200, remote_projects.browse(body.get("path", "")))
             shared = hub.shared()
             if not write and url.path == "/sessions":
                 return self.respond(200, {
                     "sessions": [session_card(item) for item in shared.values()],
-                    "projects": [{"id": key, "folder": folder.name, "parent": folder.parent.name}
+                    "projects": [{"id": key, "folder": folder.name or str(folder), "parent": folder.parent.name}
                                  for key, folder in remote_projects.projects(hub.data).items()],
                 })
             if write and url.path == "/start":
-                body = self.read_object(1024)
+                body = self.read_object(131072)
                 if body is None:
                     return
-                return self.respond(200, session_card(hub.start_project(body.get("project"))))
+                return self.respond(200, session_card(hub.start_project(body.get("project"), body.get("folder"))))
             match = re.fullmatch(r"/session/([a-f0-9]{32})/(chat|approval)", url.path)
             if not match or match[1] not in shared or (not write and match[2] != "chat"):
                 return self.respond(404, {"error": "Session unavailable. Return to Sessions."})

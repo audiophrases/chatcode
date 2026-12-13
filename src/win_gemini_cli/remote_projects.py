@@ -1,4 +1,4 @@
-"""Projects launched from Remote are selected by local IDs, never by client-supplied paths."""
+"""Recent projects and local directory selection for Remote."""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +12,43 @@ from pathlib import Path
 
 from .last_chats import folder_key
 from .sessions import SessionInfo
+
+
+def local_roots() -> list[Path]:
+    if os.name != "nt":
+        return [Path("/")]
+    import ctypes
+
+    drive_type = ctypes.windll.kernel32.GetDriveTypeW
+    return [Path(root) for root in os.listdrives() if drive_type(root) in (2, 3, 5, 6)]
+
+
+def local_folder(value: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Enter an absolute folder path on this PC.")
+    folder = Path(value)
+    roots = local_roots()
+    if not folder.is_absolute() or Path(folder.anchor) not in roots:
+        raise ValueError("Choose a local drive on this PC.")
+    try:
+        folder = folder.resolve(strict=True)
+        if Path(folder.anchor) in roots and folder.is_dir():
+            return folder
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise ValueError("Folder unavailable. Check the path and permissions.")
+
+
+def browse(value: str) -> dict:
+    if value == "":
+        return {"path": "", "parent": "", "folders": [str(root) for root in local_roots()]}
+    folder = local_folder(value)
+    try:
+        children = sorted((str(p) for p in folder.iterdir() if p.is_dir()), key=str.casefold)
+    except OSError as exc:
+        raise ValueError("Cannot list this folder. Check its permissions.") from exc
+    return {"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else "",
+            "folders": children}
 
 
 def project_id(folder: Path) -> str:

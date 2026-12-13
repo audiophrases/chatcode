@@ -576,7 +576,7 @@ def _deliver(
         text = reinforce_gemini_relay(text, compact=compact, goal=session.active_goal)
     check_draft = False
     browser_error = ""
-    if ap.active and automatic and ap.auto_turns >= ap.max_auto_turns:
+    if ap.active and automatic and 0 < ap.max_auto_turns <= ap.auto_turns:
         ap.enabled = False
         session.held_outbound = (text, what, images)
         console.print(
@@ -2505,7 +2505,7 @@ def _run_relay_session(
         target=chat_targets.load(target_file),  # picked in the web UI, last time
         # The autopilot needs the watch loop: in --manual mode replies would wait for the next command.
         enabled=ctx.bridge is not None and auto_watch and not args.no_autopilot,
-        max_auto_turns=max(1, args.max_auto_turns),
+        max_auto_turns=max(0, args.max_auto_turns),
     )
     _print_banner(ctx, mode, len(tools), auto_watch, ctx.bridge, autopilot,
                   registry.others() if registry is not None else None)
@@ -2757,7 +2757,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_MAX_AUTO_TURNS,
         metavar="N",
-        help=f"Pause the browser autopilot after N tool-result turns in a row without you (default {DEFAULT_MAX_AUTO_TURNS}).",
+        help="Pause after N consecutive automatic turns (0 means unlimited, the default).",
     )
     parser.add_argument(
         "--bridge-allow-origin",

@@ -26,8 +26,17 @@
   <button id="cancel">‹ Sessions</button>
   <h1>New session</h1>
   <p>Choose a project to start a new desktop session with tiered approvals.</p>
+  <form id="browse">
+    <input id="path" aria-label="PC folder path" placeholder="PC folder path" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="go">Browse PC</button>
+  </form>
+  <section id="picker" hidden>
+    <div class="bar"><button id="up">↑ Up</button><button class="primary" id="start-folder">Start in this folder</button></div>
+    <div id="folders"></div>
+  </section>
+  <h2>Recent projects</h2>
   <div id="choices"></div>
-  <p id="no-projects" hidden>Open a project once with ChatCode on your PC to add it here.</p>
+  <p id="no-projects" hidden>No recent projects yet. Browse this PC above.</p>
 </main>
 <section id="chat" hidden>
   <div class="bar"><button id="back">‹ Sessions</button><strong id="project"></strong></div>

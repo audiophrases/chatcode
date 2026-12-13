@@ -153,7 +153,8 @@ def test_session_switch_isolates_messages(shared, tmp_path):
             second.close()
 
 
-def test_owner_access_and_mobile_launch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("browse_pc", [False, True])
+def test_owner_access_and_mobile_launch(tmp_path, monkeypatch, browse_pc):
     from types import SimpleNamespace
     from playwright.sync_api import sync_playwright
     from win_gemini_cli import remote_projects
@@ -174,7 +175,7 @@ def test_owner_access_and_mobile_launch(tmp_path, monkeypatch):
         first.update(shared_port=ui.server_port, share_id="a" * 32)
 
         def launch(path, launch_id):
-            assert path == folder
+            assert path == (tmp_path / "New project" if browse_pc else folder)
             registry.register(path)
             ui.share_id = launch_id
             registry.update(shared_port=ui.server_port, share_id=launch_id)
@@ -189,7 +190,10 @@ def test_owner_access_and_mobile_launch(tmp_path, monkeypatch):
                 assert client.get("/sessions").status_code == 403
                 client.headers["Tailscale-User-Login"] = "stranger@example.com"
                 assert client.get("/sessions").status_code == 403
+                assert client.post("/folders", json={}).status_code == 403
                 client.headers["Tailscale-User-Login"] = owner
+                assert client.post("/start", json={"folder": "../"}).status_code == 400
+                assert client.post("/folders", json={"path": str(tmp_path / "missing")}).status_code == 400
                 assert client.get("/sessions").is_success
                 assert client.post("/start", json={"project": str(tmp_path)}).status_code == 400
                 assert client.post("/pair", json={"code": hub.code}).status_code == 403
@@ -203,7 +207,17 @@ def test_owner_access_and_mobile_launch(tmp_path, monkeypatch):
                 page.route("**/*", proxy)
                 page.goto(hub.origin)
                 page.click("#new")
-                page.click("#choices .card")
+                if browse_pc:
+                    (tmp_path / "New project").mkdir()
+                    page.click("#go")
+                    page.wait_for_selector("#folders button")
+                    page.fill("#path", str(folder))
+                    page.click("#go")
+                    page.click("#up")
+                    page.locator("#folders button", has_text="New project").click()
+                    page.click("#start-folder")
+                else:
+                    page.click("#choices .card")
                 page.get_by_text("New relay is ready").wait_for()
                 page.click("#back")
                 page.wait_for_selector("#list .card:nth-child(2)")

@@ -115,7 +115,7 @@ def clipboard_spy(monkeypatch) -> list[str]:
     return published
 
 
-def _session(tmp_path: Path, bridge: Any, *, enabled: bool = True, max_auto_turns: int = 30) -> cli.RelaySession:
+def _session(tmp_path: Path, bridge: Any, *, enabled: bool = True, max_auto_turns: int = cli.DEFAULT_MAX_AUTO_TURNS) -> cli.RelaySession:
     (tmp_path / "hello.txt").write_text("win-gemini-ok", encoding="utf-8")
     ctx = ExecutionContext(cwd=tmp_path, captures_dir=tmp_path / "caps", session_dir=tmp_path / "logs", bridge=bridge)
     return cli.RelaySession(
@@ -1176,6 +1176,15 @@ def test_malformed_json_gets_a_few_automatic_corrections_then_the_clipboard(tmp_
 
     cli._handle_chat_reply(session, _reply("fixed", CALL_JSON))  # a good reply resets the count
     assert session.parse_errors_in_row == 0
+
+
+def test_default_autopilot_continues_past_thirty_turns(tmp_path, clipboard_spy):
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    session.autopilot.auto_turns = 30
+    cli._handle_chat_reply(session, _reply("", CALL_JSON))
+    assert len(bridge.sent) == 1
+    assert session.autopilot.enabled and session.held_outbound is None
 
 
 def test_autopilot_pauses_after_max_turns_and_g_resumes(tmp_path: Path, clipboard_spy: list[str]):

@@ -6,7 +6,7 @@
 body { margin: 0; padding-left: var(--sidebar); min-height: 100vh }
 button, input, textarea { font: inherit }
 button, .dropzone { cursor: pointer }
-button { min-height: 36px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); color: var(--ink-body); display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 6px 13px; font-size: .875rem; font-weight: 600 }
+button { min-height: 32px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); color: var(--ink-body); display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 4px 10px; font-size: .875rem; font-weight: 600 }
 button:hover:not(:disabled) { background: var(--surface-hover); border-color: #8ea5d6 }
 button.primary { background: var(--blue); border-color: var(--blue); color: white }
 button.primary:hover:not(:disabled) { background: var(--blue-hover); border-color: var(--blue-hover) }
@@ -49,12 +49,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .actions,.file-title,.line-count { display: flex; align-items: center; gap: 9px; min-width: 0 }
 /* The remote buttons fill the height of the metric cards beside them. */
 #git-actions { align-items: stretch; gap: 8px }
-#git-actions button { min-height: 30px; padding: 4px 16px; border-radius: 10px }
+#git-actions button { min-height: 30px; padding: 4px 10px; border-radius: 7px }
 .icon-btn { padding: 0; width: 34px; min-height: 34px }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 .ghost, .small-tool { border-color: transparent; background: transparent; color: var(--muted) }
 .ghost .icon { width: 15px }
-.page { max-width: 1690px; margin: auto; padding: 10px clamp(10px,1.5vw,24px) }
+.page { max-width: 1690px; margin: auto; padding: 8px 10px }
 h1,h2,p { margin: 0 }
 h2 { font-size: .99rem; font-weight: 650; letter-spacing: -.025em }
 .actions { gap: 6px }
@@ -64,14 +64,16 @@ button.danger:hover:not(:disabled) { background: #962f3c; border-color: #962f3c 
 .dialog-icon.danger { background: #fdeaec; color: #a23744 }
 #metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-bottom: 8px }
 .metric,.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 6px #27334e04 }
-.metric { display: flex; align-items: center; gap: 10px; padding: 8px 12px }
-.metric-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px }
+.metric { display: flex; align-items: center; gap: 7px; padding: 5px 9px }
+.metric-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px }
 .blue { background: #eaf0ff; color: #4768c6 }.green { background: #e7f6ef; color: #277b57 }.purple { background: #f0ecfc; color: #7d58ba }
 .metric-label { color: var(--muted); font-size: .82rem }
-.metric strong { display: block; font-size: 1.25rem; line-height: 1.15; font-weight: 640; font-variant-numeric: tabular-nums }
+.metric > div { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 6px; min-width: 0 }
+.metric-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.metric strong { white-space: nowrap; font-size: 1.05rem; line-height: 1.15; font-weight: 640; font-variant-numeric: tabular-nums }
 .panes { display: grid; grid-template-columns: minmax(245px, .82fr) minmax(0,1.8fr); gap: 8px; min-height: 435px }
 .panel { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column }
-.panel-title { min-height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line) }
+.panel-title { min-height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line) }
 .panel-title > span, #commit-form label span { color: #63728b }
 .small-tool { margin-left: auto; min-height: 27px; padding: 3px 7px; font-size: .8rem; font-weight: 500 }
 .small-tool[aria-pressed=true] { background: #e7edff; color: var(--blue) }
@@ -102,6 +104,7 @@ button.danger:hover:not(:disabled) { background: #962f3c; border-color: #962f3c 
 .empty-list { margin: 5px 15px 9px; font-size: .82rem; color: var(--muted) }
 #commit-form { display: grid; gap: 6px; border-top: 1px solid var(--line); padding: 8px }
 #commit-form label { display: flex; align-items: center; gap: 7px; font-size: .86rem; font-weight: 600 }
+#message { min-height: 44px; padding: 5px 7px }
 textarea { resize: vertical; min-height: 62px; max-height: 160px; width: 100%; border: 1px solid var(--border-field); border-radius: 6px; background: var(--surface); color: var(--ink-text); padding: 9px; font-size: .875rem; line-height: 1.4 }
 .diff-meta,.diff-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 12px; background: var(--surface-alt); border-bottom: 1px solid var(--line) }
 .file-title { font: .83rem var(--mono); overflow-wrap: anywhere }.file-title .icon { color: #687d9c; width: 15px }
@@ -146,7 +149,7 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .branch-list .spacer { width: 14px; flex: none }
 /* The chat fills the window below the top bar. */
 #source-view { display: grid; grid-template-rows: auto minmax(435px, 1fr); grid-template-columns: minmax(0, 1fr) }
-#chat-view, #source-view { height: max(420px, calc(100dvh - 20px)) }
+#chat-view, #source-view { height: max(420px, calc(100dvh - 16px)) }
 /* This terminal and its chat on the left, the chat's settings on the right; on a narrow window they wrap onto two rows. */
 .chat-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface-alt) }
 .chat-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none }
@@ -405,15 +408,8 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 :root[data-theme="dark"] .link-state.busy, :root[data-theme="dark"] .link-here { color: color-mix(in srgb, var(--c) 55%, white) }
 :root[data-theme="dark"] .link-last { color: color-mix(in srgb, var(--session, var(--blue)) 55%, white) }
 @media (min-width: 1650px) { .panes { grid-template-columns: minmax(330px, .75fr) 2fr } }
-@media (max-width: 1060px) { .page { padding: 8px 10px }.panes { gap: 6px; grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) }#metrics { gap: 6px; margin-bottom: 6px }.metric { padding: 7px 10px }.metric-icon { width: 28px; height: 28px }#chat-view, #source-view { height: max(420px, calc(100dvh - 16px)) } }
+@media (max-width: 1060px) { .panes { grid-template-columns: minmax(225px,.9fr) minmax(0,1.4fr) } }
 #metrics:has(#git-actions:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)) auto }
-/* In the history view, with no remote buttons beside them, each card is a single line: icon, label, count. */
-#metrics:has(#git-actions[hidden]) .metric { padding: 5px 10px; gap: 8px }
-#metrics:has(#git-actions[hidden]) .metric-icon { width: 24px; height: 24px; border-radius: 6px }
-#metrics:has(#git-actions[hidden]) .metric-icon .icon { width: 14px; height: 14px }
-#metrics:has(#git-actions[hidden]) .metric > div { display: flex; align-items: baseline; gap: 8px; min-width: 0 }
-#metrics:has(#git-actions[hidden]) .metric-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
-#metrics:has(#git-actions[hidden]) .metric strong { font-size: 1rem }
 @media (max-width: 1000px) {
   #chat-new > span { display: none }
   #metrics:has(#git-actions:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)) }
@@ -426,7 +422,9 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
   .sidebar nav, .utilities { padding-top: 6px }
   .brand-icon { width: 28px; height: 28px }
 }
+@media (max-width: 780px) { .metric-icon { display: none } }
 @media (max-width: 690px) {
   #source-view { display: block; height: auto }
   .chat-tools { max-width: 100%; flex-wrap: wrap }
-  .page { padding: 8px }.metric { padding: 7px 8px }.metric-icon { display:none }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 6px }#git-actions button { flex: 1; padding-inline: 5px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }.mode-pick select { max-width: 150px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
+  .metric > div { flex-direction: column; gap: 2px }.metric-label { max-width: 100%; white-space: normal; text-align: center; overflow-wrap: anywhere }
+  .page { padding: 8px }.metric { padding: 7px 8px }.metric-label { font-size: .75rem }.metric strong { font-size: 1.15rem }#metrics { gap: 6px;margin-bottom: 6px }#git-actions button { flex: 1; padding-inline: 5px }.panes { height: auto;grid-template-columns: 1fr }.side-panel #list { max-height: 260px }.diff-panel { min-height: 300px;max-height: 70vh }.mode-pick select { max-width: 150px }.target-pick select { max-width: 110px }.msg,.msg.tool,.msg.approval { max-width: 96%; width: auto }.diff-line { grid-template-columns: 28px 28px 16px 1fr } }
