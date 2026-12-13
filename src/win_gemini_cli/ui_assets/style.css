@@ -47,7 +47,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
 }
 .actions,.file-title,.line-count { display: flex; align-items: center; gap: 9px; min-width: 0 }
-#git-actions button { min-height: 30px; padding: 4px 10px }
+/* The remote buttons fill the height of the metric cards beside them. */
+#git-actions { align-items: stretch; gap: 8px }
+#git-actions button { min-height: 30px; padding: 4px 16px; border-radius: 10px }
 .icon-btn { padding: 0; width: 34px; min-height: 34px }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 .ghost, .small-tool { border-color: transparent; background: transparent; color: var(--muted) }
