@@ -111,6 +111,10 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       copy.querySelectorAll('p, div, pre, li, h1, h2, h3, h4, h5, h6, tr').forEach(block => block.append('\n'));
       return copy.textContent;
     };
+    // An answer's text as the page shows it. A page in a window nobody looks at may not have drawn its newest code
+    // block yet (ChatGPT, Dec 2026, in the background: the block is on the page and on screen, but innerText has
+    // nothing of it), so its text is read from the page itself then.
+    const answerText = el => el.innerText.trim() || (visible(el) ? shownText(el).replace(/\n{3,}/g, '\n\n').trim() : '');
     const expected = loose(fenceless(text));
     // ChatGPT (Dec 2026) puts only the opening of a long message of yours on the page, about its first 10,000
     // characters, with a "Show more" button for the rest. Its bubble then shows the start of this message, cut short.
@@ -193,9 +197,9 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       }
       if (busy()) return { error: 'The chat is still answering. Try again when it has finished.' };
       const parts = outermost(markedReplies(last));
-      const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
+      const answer = parts.map(answerText).filter(Boolean).join('\n\n');
       if (!answer) return { error: 'There is no completed answer after the last relay message yet.' };
-      followTurn(parts.findLast(el => el.innerText.trim()), all(editorSelector)[0]);
+      followTurn(parts.findLast(answerText), all(editorSelector)[0]);
       globalThis.__webAIChatDelivery = null;
       return replyOf(answer, parts);
     }
@@ -262,10 +266,22 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     const attachmentBox = '[data-composer-attachments]';
     const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i], ' +
       `${attachmentBox} img`, composer);
-    const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i], ' +
-      `${attachmentBox} button[aria-label*="delete" i]`, composer);
+    // ChatGPT (Dec 2026) draws each attachment's remove button ("Remove preview-….jpg") only under the pointer: it
+    // counts, and works, all the same.
+    const tileRemovers = () => [...composer.querySelectorAll(`${attachmentBox} button:is([aria-label^="remove" i], [aria-label*="delete" i])`)];
+    const removeButtons = () => [...new Set([...all('button[aria-label*="remove" i], button[data-testid*="remove-file" i]', composer),
+      ...tileRemovers()])];
     const uploading = () => all('[aria-busy="true"], [role="progressbar"], progress', composer).length > 0;
     const uploadAlert = () => all('[role="alert"]', composer).map(el => normalize(el.innerText)).find(Boolean) || '';
+    // chatcode's own attachments, left in the box with its unsent message (or alone): its pictures are named
+    // preview-<id>.jpg and its long outputs tool_results_<time>.txt. They go, as the message does. Anyone else's stay.
+    const OWN_FILE = /^remove\s+(?:preview-[0-9a-f]{32}\.jpe?g|tool_(?:results|output)_[\w.-]+\.txt)$/i;
+    const ownLeftovers = tileRemovers();
+    if (chatgpt && submit && (leftover || !draft.trim()) && ownLeftovers.length &&
+        ownLeftovers.every(button => OWN_FILE.test((button.getAttribute('aria-label') || '').trim()))) {
+      for (const button of ownLeftovers) button.click();
+      await waitFor(() => !thumbnails().length && !removeButtons().length, 5000);
+    }
     if ((submit || images.length) && ([...composer.querySelectorAll('input[type=file]')].some(el => el.files.length) ||
         (chatgpt && (thumbnails().length || removeButtons().length)))) {
       throw new Error(`${site}'s message box already has an attachment. Send or remove it in the ${site} window, then send again.`);
@@ -467,6 +483,17 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       // How much the box shows of anything attached: more than before tells that a way of attaching worked.
       const signs = () => thumbnails().length + removeButtons().length + all(fileChipSelector, composer).length +
         all(`${attachmentBox} *`, composer).length;
+      // ChatGPT (Dec 2026) turns its uploads off: its file inputs are disabled, and a pasted or dropped file is ignored.
+      // That can last a moment after an answer, or long after it, with no stop button showing (after dozens of
+      // pictures in an hour, live: its upload limit, it seems). A short wait, then the message goes without its files
+      // rather than trying ways that cannot work.
+      const uploadInputs = () => [...composer.querySelectorAll('input[type=file]')].filter(el => !el.hasAttribute('capture'));
+      const uploadsOff = () => chatgpt && uploadInputs().length > 0 && uploadInputs().every(el => el.disabled);
+      if (uploadsOff()) await waitFor(() => !ownsDraft() || !uploadsOff(), 8000);
+      if (uploadsOff()) {
+        await takeBack(`${site} has turned its file uploads off (its upload buttons are disabled; its upload limit may ` +
+          'have been reached)');
+      }
       const baseline = signs(), attachedFrom = Date.now(), tried = [];
       for (const [way, attach] of ways) {
         if (attach() === false) continue;
@@ -509,6 +536,14 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       }
       return [];
     };
+    // Uploads can go on after the box first showed every file ready: ChatGPT may mark them busy again while they go to
+    // its site, with Send already on. The files must have looked ready for a moment, then, when Send is pressed.
+    let readySince = 0;
+    const settled = () => {
+      if (!imagesReady()) { readySince = 0; return false; }
+      readySince ||= Date.now();
+      return Date.now() - readySince >= 1500;
+    };
     const send = await waitFor(() => {
       // Resolve a remounted editor before looking for its form and send button.
       if (chatgpt && !editor.isConnected && !ownsDraft()) return null;
@@ -516,11 +551,12 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
       // No send button at all: most chats send on Enter.
       if (!codexComposer && !images.length && !buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
+      if (images.length && !settled()) return null;
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
-    }, images.length || codexComposer ? 15_000 : 4000);
+    }, images.length ? 45_000 : codexComposer ? 15_000 : 4000);
     const problem = draftProblem();
     if (problem) fail(`Could not confirm the full draft on ${site} because ${problem}.`);
-    if (!imagesReady()) fail(`${site} no longer shows all attachments ready to send.`);
+    if (!imagesReady()) await takeBack(`${site} no longer shows all attachments ready to send: ${attachmentState([attachedBy])}`);
     if (busy()) fail(`${site} started answering before the draft could be sent.`);
     if (!send) fail(`${site}'s send button did not become available for the draft.`);
     // A guessed answer is new: a footer that was already there is not one.
@@ -668,7 +704,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       }
       return {
         prompt: Boolean(turn),
-        reply: Boolean(turn) && repliesAfter(turn).replies.some(el => !earlier.has(el) && el.innerText.trim()),
+        reply: Boolean(turn) && repliesAfter(turn).replies.some(el => !earlier.has(el) && answerText(el)),
         here: !away(), busy: busy(), in_box: inBox, turns: userCount(),
       };
     };
@@ -767,12 +803,12 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
           }
         }
         const parts = newReplies() || [];
-        const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');
+        const answer = parts.map(answerText).filter(Boolean).join('\n\n');
         // Keep the newest answer (or, before it, the message) in view. Scrolling must never end the watch: an error
         // here, such as two message boxes after the page redraws, would leave the answer unreported.
         if (showsConversation()) {
           try {
-            const latest = parts.findLast(el => el.innerText.trim()) || userTurns().findLast(matchesPrompt);
+            const latest = parts.findLast(answerText) || userTurns().findLast(matchesPrompt);
             followTurn(latest, composer.isConnected ? composer : getEditor());
           } catch {
             // the next pass tries again
