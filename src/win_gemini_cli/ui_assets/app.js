@@ -218,7 +218,7 @@ function render() {
   const r = state.repo, view = state.view, history = state.sourceView === "history";
   $("repo-name").textContent = r.name; $("folder-info").dataset.tip = r.name + "\n" + r.root;
   $("branch").textContent = r.branch;
-  $("branch-open").dataset.tip = r.branch + (r.upstream ? " → " + r.upstream : " (no upstream)") + "\nSwitch or create a branch (B)";
+  $("branch-open").dataset.tip = r.name + "\n" + r.root + "\n\n" + r.branch + (r.upstream ? " → " + r.upstream : " (no upstream)") + "\nSwitch or create a branch (B)";
   $("working-count").textContent = r.files.filter(f => f.work !== ".").length;
   $("staged-count").textContent = r.files.filter(f => f.index !== ".").length;
   $("ahead-count").textContent = r.upstream ? r.ahead + " / " + r.behind : "—";

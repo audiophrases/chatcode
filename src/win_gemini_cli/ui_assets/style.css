@@ -58,6 +58,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 h1,h2,p { margin: 0 }
 h2 { font-size: .99rem; font-weight: 650; letter-spacing: -.025em }
 .actions { gap: 6px }
+#folder-info { display: none }
+.no-git #folder-info { display: grid }
 .no-git #nav-tree, .no-git #nav-history, .no-git .actions, .no-git #branch-open { display: none }
 button.danger { background: #b23a48; border-color: #b23a48; color: white }
 button.danger:hover:not(:disabled) { background: #962f3c; border-color: #962f3c }
