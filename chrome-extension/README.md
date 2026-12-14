@@ -8,13 +8,13 @@ Connects your Chrome to the local `chatcode` relay over a localhost WebSocket. W
 
 ## Install (unpacked)
 
-1. Open `chrome://extensions` and turn on **Developer mode**.
+1. Open `chrome://extensions` and leave **Developer mode** on for unpacked updates.
 2. Click **Load unpacked** and choose this `chrome-extension/` folder.
 3. Check that the ID is `jfhjphlnkfcilhmaibgmbecopnpndnij`. The `key` in `manifest.json` pins it, and `chatcode` only accepts connections from that origin.
 4. Reload any Gemini tab that was already open, so it gets the extension's Gemini scripts.
 5. Optional: to inspect `file://` pages, open the extension's **Details** and enable **Allow access to file URLs**.
 
-**Updating:** after pulling a new version, click the extension's reload icon in `chrome://extensions`, reload your Gemini tabs, and re-run `install.bat` so `chatcode` matches (its banner shows its version). Chat sites other than Gemini need extension 0.7 or later, and 0.8 shows how their answers are coming along. 0.9 colors each terminal's chat tab and links open chats to a terminal; it asks for one new permission, **tab groups**, which Chrome may ask you to allow when you reload it. 0.9.1 adds **Show the chat window** and **Reload the chat page** to the web UI's **Fix or restart…** menu, and replaces chatcode's own unsent messages left in a chat's box. The popup shows the extension's version next to its name, and the version of `chatcode` it is connected to. From 0.9.2, `chatcode` says so in the terminal and in its chat view when Chrome is still running an older extension. 0.9.2 also gives each chat tab's badge its terminal's color. 0.9.3 lets a Chrome profile take a terminal over from another profile with **Connect here**. Update the extension in every profile you use it in.
+**Updating:** After pulling, re-run `install.bat` to update the CLI. When upgrading from before 0.10.4, click Reload once in `chrome://extensions` in each profile. Future changes to the shared unpacked folder trigger an automatic reload when idle. Open Gemini tabs get the bridge scripts again. Refresh the page to pick up changes to the page-level script (`neon-page.js`). Chat sites other than Gemini need extension 0.7 or later, and 0.8 shows how their answers are coming along. 0.9 colors each terminal's chat tab and links open chats to a terminal; it asks for one new permission, **tab groups**, which Chrome may ask you to allow when you reload it. 0.9.1 adds **Show the chat window** and **Reload the chat page** to the web UI's **Fix or restart…** menu, and replaces chatcode's own unsent messages left in a chat's box. The popup shows the extension's version next to its name, and the version of `chatcode` it is connected to. From 0.9.2, `chatcode` says so in the terminal and in its chat view when Chrome is still running an older extension. 0.9.2 also gives each chat tab's badge its terminal's color. 0.9.3 lets a Chrome profile take a terminal over from another profile with **Connect here**.
 
 ## Choose the destination
 

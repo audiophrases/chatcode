@@ -17,6 +17,7 @@ import {
   PROBE_PATH,
   errorMessage,
 } from './shared.js';
+import { createUpdateCheck } from './updates.js';
 import { deliverToChat } from './web-chat.js';
 
 const INSPECTOR_FILE = 'src/inspector.js';
@@ -279,7 +280,8 @@ function onSocketMessage(link, socket, raw) {
     if (link.chat && (color !== before.color || link.server.folder !== before.folder)) paintTab(link.chat.tabId);
     refreshStatus();
   } else if (msg?.type === 'request') {
-    handleRequest(link, msg);
+    activeRequests++;
+    handleRequest(link, msg).finally(() => { activeRequests--; });
   } else if (msg?.type === 'busy') {
     // The terminal works with Chrome in another profile, and says which terminal it is before it closes.
     link.busy = { folder: String(msg.folder ?? ''), session: String(msg.session ?? ''), color: COLORS[msg.color] ? msg.color : '' };
@@ -1629,8 +1631,25 @@ chrome.commands.onCommand.addListener((command) => {
   if (command === 'pick-element') beginUserPick().catch((err) => flashBadgeError(errorMessage(err)));
 });
 
+let activeRequests = 0;
+const checkForUpdate = createUpdateCheck({
+  busy: () => Boolean(activeRequests || pick || [...links.values()].some(link => link.pendingChat || link.held.length)),
+  async waitingForGemini() {
+    // Ask the current script directly. Injecting new files here could replace a live reply watcher.
+    const tabs = (await geminiTabs()).filter(tab => !tab.discarded);
+    const results = await Promise.all(tabs.map(tab => withTimeout(chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => globalThis.__winGeminiNeon?.awaitingReply?.() || false,
+    }), 5000, 'Gemini update check timed out')));
+    return results.some(([injection]) => injection?.result);
+  },
+});
+
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === RECONNECT_ALARM) connectAll();
+  if (alarm.name === RECONNECT_ALARM) {
+    connectAll();
+    checkForUpdate();
+  }
 });
 
 async function ensureReconnectAlarm() {
@@ -1653,5 +1672,6 @@ chrome.runtime.onStartup.addListener(() => {
 globalThis.winGeminiBridge = { connect: connectAll, status: statusSnapshot, pick: beginUserPick };
 
 ensureReconnectAlarm();
+checkForUpdate();
 refreshStatus();
 connectAll();

@@ -690,7 +690,7 @@
     if (globalThis.__winGeminiNeon === api) delete globalThis.__winGeminiNeon;
   }
 
-  const api = { alive, dispose, run, version: VERSION };
+  const api = { alive, dispose, run, version: VERSION, awaitingReply: () => expectReply };
   globalThis.__winGeminiNeon = api;
   observer.observe(document.documentElement, {
     subtree: true,

@@ -39,6 +39,7 @@ function addTab(props) {
 const listener = () => ({ addListener() {} });
 globalThis.chrome = {
   runtime: {
+    getURL: path => 'chrome-extension://harness/' + path,
     id: 'harness', getManifest: () => ({ version: 'test' }), sendMessage: async () => {},
     onMessage: { addListener(fn) { onMessage = fn; } }, onInstalled: listener(), onStartup: listener(),
   },
@@ -187,7 +188,12 @@ const hellos = []; // the hello messages it sent
 // refused, unless it takes the terminal over.
 let busyServer = null;
 const responses = new Map();
+let revision = 'original';
 globalThis.fetch = async (url) => {
+  if (url.startsWith('chrome-extension://harness/')) {
+    if (url.endsWith('manifest.json')) return new Response('{"version":"test","manifest_version":3}');
+    return new Response(url.endsWith('background.js') ? revision : url);
+  }
   if (!String(url).startsWith('http://127.0.0.1:17337/')) throw new TypeError('connection refused');
   if (busyServer) return { ok: true, status: 200, text: async () => JSON.stringify({
     protocol: 'win-gemini-bridge/v1', busy: true, ...busyServer,
@@ -647,5 +653,29 @@ status = (await popup({ type: 'wg:get-status' })).status;
 check(!status.defaultFound && status.state === 'connected', 'reset restores the connection');
 
 check(!calls.some(([api]) => api === 'windows.create'), 'chat launches must never create a browser window');
+// Simulate a suspended worker returning after a same-version edit.
+const { createUpdateCheck } = await import('../chrome-extension/src/updates.js');
+let reloads = 0;
+chrome.runtime.reload = () => { reloads++; };
+let working = true;
+let waiting = true;
+const settings = { busy: () => working, waitingForGemini: async () => waiting };
+const update = createUpdateCheck(settings);
+const baseline = stored.loadedFiles;
+check(Boolean(baseline), 'worker established an update baseline');
+revision = 'changed';
+await update();
+check(!reloads && stored.loadedFiles === baseline, 'active request defers update');
+working = false;
+await update();
+check(!reloads && stored.loadedFiles === baseline, 'Gemini reply defers update');
+waiting = false;
+revision = '';
+await update();
+check(!reloads && stored.loadedFiles === baseline, 'empty file leaves previous baseline intact');
+revision = 'complete';
+await Promise.all([update(), update()]);
+await createUpdateCheck(settings)();
+check(reloads === 1 && stored.loadedFiles !== baseline, 'one reload across concurrent checks and restart');
 console.log(failures.length ? failures.join('\n') : 'passed');
 process.exit(0);

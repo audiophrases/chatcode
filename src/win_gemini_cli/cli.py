@@ -292,7 +292,7 @@ def _process_bridge_events(
             console.print(
                 "[yellow]chatcode bridge in another Chrome profile, or another browser, tried to connect too. This "
                 "terminal stays with the one that connected first, and types only into chats there. Remove the "
-                "extension from the profile you don't use for chats, or reload it there too after an update.[/yellow]"
+                "extension from the profile you don't use for chats if you want to stop these attempts.[/yellow]"
             )
         elif event.kind == "protocol_mismatch":
             console.print(
@@ -1587,9 +1587,13 @@ def _check_extension(session: RelaySession) -> None:
         return
     session.extension_warned = theirs
     if other < ours:
-        message = (f"Chrome is still running chatcode bridge {theirs}, older than this chatcode ({__version__}). "
-                   "Open chrome://extensions, click the reload icon on chatcode bridge, then reload your chat tabs. "
-                   "Until then, chat tabs may not get their colors, and linking a chat may not work.")
+        message = f"Chrome is still running chatcode bridge {theirs}, older than this chatcode ({__version__}). "
+        if other < (0, 10, 4):
+            message += ("Open chrome://extensions, click the reload icon on chatcode bridge, "
+                        "then leave Developer mode on for automatic updates.")
+        else:
+            message += ("The bridge checks for updates automatically when idle. If it stays out of date, "
+                        "check Developer mode and the unpacked folder in chrome://extensions.")
     else:
         message = (f"Chrome is running chatcode bridge {theirs}, newer than this chatcode ({__version__}). Run "
                    "install.bat again, then restart chatcode.")
