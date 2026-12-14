@@ -114,6 +114,7 @@ MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 TARGETS_FEATURE = "chat_targets"  # the extension follows chat switches sent in info messages
 LINK_FEATURE = "chat_link"  # chat tabs in the terminal's color, and chat.tabs / chat.link
 WINDOW_FEATURE = "chat_window"  # chat.show and chat.reload
+SELF_UPDATE_FEATURE = "self_update"  # the extension runs src/updates.js: it reloads itself when its folder changes
 
 _logger = logging.getLogger("win_gemini_cli.bridge")
 # websockets logs handshake noise; keep it off the Rich console unless someone configures logging.

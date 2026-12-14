@@ -459,6 +459,13 @@ class ChatAutopilot:
         self.recover_after = time.monotonic() + RECOVERY_INTERVAL_SEC
         return True
 
+    def unsent(self) -> None:
+        """The last message never left the chat's message box. Sent again, it is in the chat for the first time, so
+        its answer is looked for as for any new message; none can come before that."""
+        if self.recover_text:
+            self.attempted_prompts.discard(hashlib.sha256(self.recover_text.encode("utf-8")).hexdigest())
+        self.recover_after = None
+
     def retrieve_answer(self) -> dict[str, Any]:
         """Recover the last unconsumed answer without sending another message."""
         if not self.can_retrieve or self.bridge is None:

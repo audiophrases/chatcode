@@ -819,7 +819,11 @@ async function webChatRetrieve(params, link) {
     args: [{ retrieve: true, text: params.text, selectors: params.selectors || {}, url: tab.url }],
   }), 15000, 'The chat page did not respond. Open its window and try again.');
   const answer = injection?.result;
-  if (!answer || answer.error) throw new Error(answer?.error || 'No answer could be retrieved.');
+  if (!answer || answer.error) {
+    const error = new Error(answer?.error || 'No answer could be retrieved.');
+    if (answer?.in_box) error.stage = 'in-box'; // the message waits unsent in the box: the terminal sends it again
+    throw error;
+  }
   if (link.pendingChat === pending) link.pendingChat = null;
   return { ...answer, tab: tabSummary(tab), chat_path: tab.url, finished_at: Date.now() };
 }

@@ -182,7 +182,15 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     };
     if (retrieve) {
       const last = keyedChat() ? latestKeyedUser() : outermost(all(userSelector)).at(-1);
-      if (!exactPrompt(last)) return { error: 'The latest user message does not exactly match the last relay message. Nothing was run.' };
+      if (!exactPrompt(last)) {
+        // The message never left: it waits in the message box, as typed, for someone to press Send. Sending it now
+        // asks nothing twice. Only the whole message counts, alone in the box.
+        const box = all(editorSelector).find(el => el.isContentEditable || el instanceof HTMLTextAreaElement);
+        if (expected && box && loose(fenceless(textOf(box))) === expected) {
+          return { error: "The last relay message was never sent: it is still in the chat's message box.", in_box: true };
+        }
+        return { error: 'The latest user message does not exactly match the last relay message. Nothing was run.' };
+      }
       if (busy()) return { error: 'The chat is still answering. Try again when it has finished.' };
       const parts = outermost(markedReplies(last));
       const answer = parts.map(el => el.innerText.trim()).filter(Boolean).join('\n\n');

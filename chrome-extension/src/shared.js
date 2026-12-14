@@ -61,7 +61,9 @@ export const COLORS = {
 // What this extension can do beyond the browser_* tools, announced to chatcode in its hello message.
 // chat_targets: the extension follows the chat a terminal picks in its web UI (info messages carry chat_provider).
 // chat_link: chat tabs in their terminal's color, chat.tabs and chat.link.
-export const FEATURES = ['neon', 'neon_images', 'chatgpt_images', 'text_attachments', 'web_chat', 'chat_targets', 'chat_progress', 'chat_link', 'chat_window', 'chat_retrieve'];
+// self_update: src/updates.js runs, so the extension reloads itself when its folder changes. Chrome keeps running the
+// code it last loaded, even across restarts: without this, chatcode knows that code is older than the folder.
+export const FEATURES = ['neon', 'neon_images', 'chatgpt_images', 'text_attachments', 'web_chat', 'chat_targets', 'chat_progress', 'chat_link', 'chat_window', 'chat_retrieve', 'self_update'];
 
 export function errorMessage(err) {
   return (err && err.message) || String(err);

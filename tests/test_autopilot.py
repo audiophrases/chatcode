@@ -57,6 +57,7 @@ class FakeNeonBridge:
         self.fail_data: dict[str, Any] | None = None  # the tab a message that could not be typed was meant for
         self.cleared_draft = ""  # chatcode's own unsent message the chat page found in its box and replaced
         self.fail_finish: str | None = None  # why chat.finish fails, as when the chat page has reloaded
+        self.fail_retrieve: tuple[str, dict[str, Any]] | None = None  # why chat.retrieve fails, and what it says besides
         self.features = features
         self.sent: list[dict[str, Any]] = []
         self.methods: list[str] = []
@@ -84,6 +85,8 @@ class FakeNeonBridge:
             if self.fail_finish:
                 raise BridgeError(self.fail_finish)
             return {"finishing": True}
+        if method == "chat.retrieve" and self.fail_retrieve:
+            raise BridgeError(*self.fail_retrieve)
         if self.fail:
             raise BridgeError(self.fail, self.fail_data)
         if method == "chat.retrieve":
@@ -1211,6 +1214,46 @@ def test_looking_for_a_missing_answer_goes_on_for_twenty_minutes_and_says_each_r
         cli._try_auto_recovery(session)
     assert bridge.methods.count("chat.retrieve") == MAX_RECOVERY_ATTEMPTS == 40
     assert capsys.readouterr().out.count("still answering") == 1
+
+
+def test_a_message_found_unsent_in_the_chats_box_is_sent_again_once(tmp_path, clipboard_spy):
+    """An older extension left a result whose pictures ChatGPT would not take in its box, unsent. Looking
+    for its answer finds the message there instead: it goes again, pictures and all, rather than waiting 20 minutes
+    for an answer that cannot come."""
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chatgpt_images", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    ap.note_reply({})
+    picture = tmp_path / "preview-1.jpg"
+    picture.write_bytes(b"\xff\xd8 not really a jpeg")
+    bridge.fail = "ChatGPT did not confirm all attachments. Check the draft before sending again."
+    result = "[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\nOne preview."
+    assert cli._deliver(session, result, "[WINDOWS TOOL RESULT]", automatic=True, images=(picture,)) == "clipboard"
+    assert ap.recover_after is not None
+    bridge.fail = None
+    bridge.fail_retrieve = ("The last relay message was never sent: it is still in the chat's message box.",
+                            {"stage": "in-box"})
+    ap.recover_after = 0
+    cli._try_auto_recovery(session)
+    assert bridge.methods[-3:] == ["chat.send", "chat.retrieve", "chat.send"]
+    assert bridge.sent[-1]["text"] == bridge.sent[-3]["text"] == result and len(bridge.sent[-1]["images"]) == 1
+    notices = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
+    assert notices[-1]["text"] == "The last message was never sent: it was still in ChatGPT's message box. Sending it again."
+    assert '"event": "unsent_message_resent"' in session.runner.log_path.read_text(encoding="utf-8")
+    # Sent, it is looked for like any new message.
+    assert ap.recover_after is not None and ap.can_retrieve
+
+    # Still in the box after that: the user is told, and it does not go a third time. Nor from the web UI's button.
+    ap.recover_after = 0
+    ap.sent_at -= 60
+    cli._try_auto_recovery(session)
+    cli._web_action(session, "retrieve")
+    assert bridge.methods[-2:] == ["chat.retrieve", "chat.retrieve"] and bridge.methods.count("chat.send") == 3
+    last = session.chat_log.snapshot()["entries"][-1]
+    assert last["alert"] and last["text"].startswith("The last message is still unsent in ChatGPT's message box")
+    assert ap.recover_after is None
 
 
 def test_batch_preserves_requested_attachments_when_overflow_log_would_exceed_budget(tmp_path, clipboard_spy, monkeypatch):
@@ -2411,6 +2454,20 @@ def test_a_chrome_extension_out_of_step_with_chatcode_is_reported_once_per_versi
     bridge.client_info = {"extension_version": "0.9.2", "features": ["neon"]}
     cli._check_extension(session)
     assert len(notices()) == 1
+
+    # Chrome reads the version from the folder, but runs the code it loaded last, even after a restart. Code from
+    # 0.10.4 on says that it reloads itself; without that, the code is older than the folder.
+    monkeypatch.setattr(cli, "__version__", "0.10.5")
+    bridge.client_info = {"extension_version": "0.10.5", "features": ["neon", "chat_retrieve"]}
+    for _ in range(3):
+        cli._check_extension(session)
+    assert notices()[-1]["alert"] and notices()[-1]["text"].startswith(
+        "Chrome is running older chatcode bridge code than its folder holds, although it reports 0.10.5")
+    assert len(notices()) == 2
+    bridge.client_info = {"extension_version": "0.10.5", "features": ["neon", "chat_retrieve", "self_update"]}
+    cli._check_extension(session)
+    assert len(notices()) == 2
+    monkeypatch.setattr(cli, "__version__", "0.9.2")
 
     # A chatcode older than the extension needs install.bat run again.
     bridge.client_info = {"extension_version": "0.10.0", "features": ["neon"]}

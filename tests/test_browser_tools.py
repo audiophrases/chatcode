@@ -24,6 +24,7 @@ from win_gemini_cli.bridge import (
     DEFAULT_EXTENSION_ID,
     EXTENSION_HEADER,
     LINK_FEATURE,
+    SELF_UPDATE_FEATURE,
     WINDOW_FEATURE,
     PROBE_PATH,
     TAKEOVER_QUERY,
@@ -321,7 +322,7 @@ def test_js_constants_match_python():
     assert f"type: '{messages['tick']}'" in web_chat and f"new CustomEvent('{event}')" in web_chat
     assert (f"FEATURES = ['{NEON_FEATURE}', '{IMAGE_FEATURE}', '{CHATGPT_IMAGE_FEATURE}', "
             f"'{TEXT_ATTACHMENT_FEATURE}', '{WEB_CHAT_FEATURE}', '{TARGETS_FEATURE}', "
-            f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}', '{WINDOW_FEATURE}', '{RETRIEVE_FEATURE}']") in shared
+            f"'{PROGRESS_FEATURE}', '{LINK_FEATURE}', '{WINDOW_FEATURE}', '{RETRIEVE_FEATURE}', '{SELF_UPDATE_FEATURE}']") in shared
     # The chat sites a tab can be linked from in the popup, and the terminals' colors.
     sites = dict(re.findall(r"^  (\w+): '(https://[^']+)',$", shared, re.MULTILINE))
     assert sites == chat_targets.ORIGINS

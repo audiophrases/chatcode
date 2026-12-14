@@ -40,6 +40,7 @@ from .bridge import (
     DEFAULT_BRIDGE_PORT,
     DEFAULT_EXTENSION_ID,
     LINK_FEATURE,
+    SELF_UPDATE_FEATURE,
     WINDOW_FEATURE,
     BridgeError,
     BrowserBridge,
@@ -480,6 +481,8 @@ class RelaySession:
     resume_ok: bool = True
     # The version of the Chrome extension this terminal last said was out of step with it, so it says so once.
     extension_warned: str = ""
+    # The last message, sent again once because it was found unsent in the chat's message box.
+    unsent_resent: str = ""
     # The Chrome profile the extension connected from last (its "browser_id"): another one took the terminal over.
     browser_id: str = ""
 
@@ -1013,6 +1016,8 @@ def _try_auto_recovery(session: RelaySession) -> None:
     try:
         data = ap.retrieve_answer()
     except BridgeError as exc:
+        if _send_unsent(session, exc):
+            return
         # Said when it changes, not at each look: the look goes on for up to 20 minutes.
         if str(exc) != ap.recovery_error:
             ap.recovery_error = str(exc)
@@ -1022,6 +1027,32 @@ def _try_auto_recovery(session: RelaySession) -> None:
     _log_delivery(session, "answer_recovered", attempt=ap.recovery_attempts)
     console.print("[green]Recovered the missing reply without resending the message.[/green]")
     _handle_chat_reply(session, data)
+
+
+def _send_unsent(session: RelaySession, exc: BridgeError) -> bool:
+    """Looking for the answer found the message itself still in the chat's message box: it never left. It is sent
+    again, once, which asks nothing twice (the extension replaces its own unsent message). True if that was the
+    case."""
+    if exc.data.get("stage") != "in-box":
+        return False
+    ap = session.autopilot
+    last = session.relay_state.last_outbound_text
+    if not last:
+        return False
+    ap.unsent()
+    if session.unsent_resent != last:
+        session.unsent_resent = last
+        _log_delivery(session, "unsent_message_resent", images=len(session.last_images))
+        message = f"The last message was never sent: it was still in {ap.name}'s message box. Sending it again."
+        console.print(f"[yellow]{escape(message)}[/yellow]")
+        session.chat_log.add("notice", message)
+        _deliver(session, last, "the unsent message again", images=session.last_images)
+    else:
+        message = (f"The last message is still unsent in {ap.name}'s message box, after sending it again once. "
+                   f"Press Send in the {ap.name} window, or send the last message again.")
+        console.print(f"[yellow]{escape(message)}[/yellow]")
+        session.chat_log.add("notice", message, actions=["show_chat", "resend"], alert=True)
+    return True
 
 
 def _chat_did_not_answer(session: RelaySession, error: str) -> None:
@@ -1641,13 +1672,22 @@ def _check_extension(session: RelaySession) -> None:
     ours, other = _version_tuple(__version__), _version_tuple(theirs)
     if ours is None or other is None:
         return
-    if other == ours:
+    # The version comes from the extension's manifest, which Chrome reads from the folder at each start. Its code
+    # may still be older: Chrome keeps running the code it last loaded, across restarts, until the extension is
+    # reloaded. Code from 0.10.4 on reloads itself, and says so.
+    stale = other >= (0, 10, 4) and SELF_UPDATE_FEATURE not in (info or {}).get("features", ())
+    if other == ours and not stale:
         session.extension_warned = ""
         return
-    if session.extension_warned == theirs:
+    seen = theirs + (" code" if stale else "")
+    if session.extension_warned == seen:
         return
-    session.extension_warned = theirs
-    if other < ours:
+    session.extension_warned = seen
+    if other == ours:
+        message = (f"Chrome is running older chatcode bridge code than its folder holds, although it reports {theirs}: "
+                   "Chrome keeps the code it last loaded, even across restarts. Open chrome://extensions and click "
+                   "the reload icon on chatcode bridge once. From then on it reloads itself when the folder changes.")
+    elif other < ours:
         message = f"Chrome is still running chatcode bridge {theirs}, older than this chatcode ({__version__}). "
         if other < (0, 10, 4):
             message += ("Open chrome://extensions, click the reload icon on chatcode bridge, "
@@ -1979,7 +2019,8 @@ def _web_action(session: RelaySession, action: str) -> None:
         try:
             answer = ap.retrieve_answer()
         except BridgeError as exc:
-            chat_log.add("notice", f"Could not retrieve the answer: {exc}", actions=["retrieve", "show_chat"])
+            if not _send_unsent(session, exc):
+                chat_log.add("notice", f"Could not retrieve the answer: {exc}", actions=["retrieve", "show_chat"])
         else:
             _handle_chat_reply(session, answer)
     elif action == "remind_tools":

@@ -553,6 +553,20 @@ def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_re
                 assert retrieved["markdown"] == reply["markdown"]
             with pytest.raises(BridgeError, match="does not exactly match"):
                 bridge.request("chat.retrieve", {**params, "text": prompt})
+            # A message typed but never sent, as an older extension could leave one, is found in the
+            # box: chatcode then sends it rather than looking for an answer that cannot come.
+            unsent = prompt.replace("ok please do", "and the next step")
+            page.evaluate("""text => {
+              const box = document.querySelector('.ProseMirror');
+              box.replaceChildren(...text.split('\\n').map(line => Object.assign(document.createElement('p'), { textContent: line })));
+            }""", unsent)
+            with pytest.raises(BridgeError, match="never sent") as caught:
+                bridge.request("chat.retrieve", {**params, "text": unsent})
+            assert caught.value.data.get("stage") == "in-box"
+            # With words of the user's own beside it, it is not chatcode's message alone.
+            page.evaluate("() => document.querySelector('.ProseMirror').append(Object.assign(document.createElement('p'), { textContent: 'mine' }))")
+            with pytest.raises(BridgeError, match="does not exactly match"):
+                bridge.request("chat.retrieve", {**params, "text": unsent})
             assert page.evaluate("submissions") == 2 and page.locator("[data-turn-key]").count() == 3
             ctx.close()
     finally:
