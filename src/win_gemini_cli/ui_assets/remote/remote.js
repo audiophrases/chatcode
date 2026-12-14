@@ -94,7 +94,17 @@ function message(entry, id) {
   const card = node("article", "");
   card.className = entry.role;
   card.id = "entry-" + entry.id;
-  card.append(node("small", [entry.role, entry.state].filter(Boolean).join(" · ")), entry.text || "");
+  const meta = node("small", [entry.role, entry.state].filter(Boolean).join(" · "));
+  if (Number.isFinite(entry.time)) {
+    const date = new Date(entry.time * 1000);
+    if (Number.isFinite(date.getTime())) {
+      const stamp = node("time", date.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+      stamp.dateTime = date.toISOString();
+      stamp.title = date.toLocaleString();
+      meta.append(" · ", stamp);
+    }
+  }
+  card.append(meta, entry.text || "");
   for (const src of entry.images || []) {
     if (!src.startsWith("data:image/jpeg;base64,")) continue;
     const image = node("img", "");
