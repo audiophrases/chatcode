@@ -3,9 +3,10 @@ setlocal EnableExtensions
 title ChatCode Remote setup
 
 :: Sets up chatcode with ChatCode Remote on this PC, or updates it. Run it again at any time to pull the latest
-:: code from GitHub and reinstall. It installs Git, Google Chrome and Tailscale with winget when they are missing,
-:: gets the chatcode source, signs in to Tailscale, runs install.bat --remote-startup, and checks that the hub
-:: answers over Tailscale. Only devices signed in to this PC's Tailscale account can use its Remote.
+:: code from GitHub and reinstall. It checks that Windows trusts the sites it downloads from, installs Git,
+:: Google Chrome and Tailscale with winget when they are missing, gets the chatcode source, signs in to Tailscale,
+:: runs install.bat --remote-startup, and checks that the hub answers over Tailscale. Only devices signed in to
+:: this PC's Tailscale account can use its Remote.
 
 set "REPO_URL=https://github.com/audiophrases/chatcode.git"
 set "SELF=%~f0"
@@ -20,6 +21,12 @@ set "RESULT=0"
 :: PowerShell snippets, run with iex so that cmd never parses them.
 set "PS_STATE=try { $s = & $env:TS status --json 2>$null | Out-String | ConvertFrom-Json; if ($s.BackendState) { $s.BackendState } else { 'Unknown' } } catch { 'Unknown' }"
 set "PS_INFO=$s = & $env:TS status --json | Out-String | ConvertFrom-Json; $h = ([string]$s.Self.DNSName).TrimEnd([char]46); $u = [string]$s.User.([string]$s.Self.UserID).LoginName; if (-not $h) { $h = '-' }; if (-not $u) { $u = '-' }; '{0} {1} {2} {3}' -f $h, $u, ($h -match '[.]ts[.]net$'), [bool]$s.CertDomains"
+:: Sites that winget, install.bat and Tailscale download from. Windows fetches a missing root certificate from
+:: Windows Update the first time a site needs it; where that is off, downloads fail with 0x80072f0d.
+set "TRUST_SITES=pkgs.tailscale.com login.tailscale.com github.com release-assets.githubusercontent.com astral.sh"
+set "PS_TRUST=$clock = @(); $bad = @(); foreach ($h in ($env:TRUST_SITES -split ' ')) { $r = @{ s = @() }; try { $t = [Net.Sockets.TcpClient]::new(); if (-not $t.ConnectAsync($h, 443).Wait(5000)) { continue }; $t.ReceiveTimeout = 10000; $t.SendTimeout = 10000; $ssl = [Net.Security.SslStream]::new($t.GetStream(), $false, { $r.s = @($args[2].ChainStatus | ForEach-Object { [string]$_.Status }); $true }); $ssl.AuthenticateAsClient($h, $null, [Security.Authentication.SslProtocols]::Tls12, $false); $ssl.Dispose(); $t.Dispose() } catch { continue }; if ($r.s -contains 'NotTimeValid') { $clock += $h } elseif ($r.s | Where-Object { $_ -notmatch '^(NoError|RevocationStatusUnknown|OfflineRevocation)$' }) { $bad += $h } }; if ($clock) { 'clock ' + ($clock -join ' ') } elseif ($bad) { 'roots ' + ($bad -join ' ') } else { 'ok' }"
+:: Adds Windows Update's list of trusted root certificates to the machine's store, as an administrator.
+set "PS_ROOTS=$c = '$ErrorActionPreference = ''Stop''; $f = Join-Path $env:TEMP ''chatcode-roots.sst''; certutil -f -generateSSTFromWU $f | Out-Null; $r = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new(); $r.Import($f); $s = [Security.Cryptography.X509Certificates.X509Store]::new(''Root'', ''LocalMachine''); $s.Open(''ReadWrite''); $s.AddRange($r); $s.Close(); Remove-Item $f'; try { Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoLogo', '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($c))) } catch { '  The administrator prompt was cancelled.' }"
 set "PS_CHECK=[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $url = 'https://' + $env:TS_HOST + ':8443/access'; $why = 'no answer'; $end = (Get-Date).AddSeconds(120); while ((Get-Date) -lt $end) { try { if ((Invoke-RestMethod $url -Headers @{ 'X-ChatCode-Remote' = '1' } -TimeoutSec 10).owner) { 'ok'; exit } } catch { $why = $_.Exception.Message }; Start-Sleep -Seconds 3 }; $why -replace '[^A-Za-z0-9 .,:()/-]', ' '"
 
 :parse_args
@@ -68,9 +75,41 @@ echo   ChatCode Remote - setup and update
 echo ============================================================
 echo Folder: "%DEST%"
 
-:: ---------------------------------------------------------------------------- 1. Git
+:: ---------------------------------------------------------------------------- 1. certificates
 echo.
-echo [1/6] Git
+echo [1/7] Windows certificates
+call :check_trust
+if "%TRUST%"=="ok" goto trust_ok
+if "%TRUST%"=="clock" goto trust_clock
+echo   Windows does not trust the certificates of: %TRUST_BAD%
+echo   Windows downloads a root certificate from Windows Update the first time a site needs it.
+echo   On this PC that did not happen, so downloads fail with "The certificate authority is
+echo   invalid or incorrect" (0x80072f0d).
+set "ROOT_POLICY="
+for /f "tokens=3" %%A in ('reg query "HKLM\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot" /v DisableRootAutoUpdate 2^>nul') do set "ROOT_POLICY=%%A"
+if "%ROOT_POLICY%"=="0x1" echo   A policy turns those downloads off: DisableRootAutoUpdate, often set by privacy tools.
+choice /c YN /n /m "  Add Windows Update's list of trusted root certificates to this PC now? Needs administrator rights. [Y/N] "
+if errorlevel 2 goto trust_skipped
+echo   Updating the root certificates. Approve the Windows prompt.
+powershell -NoLogo -NoProfile -Command "iex $env:PS_ROOTS"
+call :check_trust
+if "%TRUST%"=="ok" goto trust_ok
+echo   WARNING: Windows still does not trust %TRUST_BAD%.
+echo   Antivirus that scans HTTPS, or a network that blocks Windows Update, can cause this too.
+goto trust_skipped
+:trust_clock
+echo   WARNING: the certificates of %TRUST_BAD% look expired or not yet valid.
+echo   Check this PC's date, time and time zone.
+:trust_skipped
+echo   Continuing: if a download fails below, follow its message.
+goto git
+:trust_ok
+echo   Windows trusts the sites this setup downloads from.
+
+:: ---------------------------------------------------------------------------- 2. Git
+:git
+echo.
+echo [2/7] Git
 where git >nul 2>nul
 if not errorlevel 1 goto git_ready
 if not exist "%ProgramFiles%\Git\cmd\git.exe" if not exist "%LOCALAPPDATA%\Programs\Git\cmd\git.exe" call :winget Git.Git Git
@@ -82,9 +121,9 @@ goto fail
 :git_ready
 for /f "delims=" %%V in ('git --version') do echo   %%V
 
-:: ---------------------------------------------------------------------------- 2. Chrome
+:: ---------------------------------------------------------------------------- 3. Chrome
 echo.
-echo [2/6] Google Chrome
+echo [3/7] Google Chrome
 call :find_chrome
 if not defined CHROME call :winget Google.Chrome "Google Chrome"
 if not defined CHROME call :find_chrome
@@ -100,9 +139,9 @@ if /I not "%PROGID%"=="ChromeHTML" set "NOT_DEFAULT=1"
 if defined NOT_DEFAULT echo   Chrome is not the default browser: see the last step at the end.
 if not defined NOT_DEFAULT echo   Chrome is the default browser.
 
-:: ---------------------------------------------------------------------------- 3. chatcode source
+:: ---------------------------------------------------------------------------- 4. chatcode source
 echo.
-echo [3/6] chatcode source
+echo [4/7] chatcode source
 if exist "%DEST%\.git\" goto pull_code
 if not exist "%DEST%\" goto clone_code
 dir /b /a "%DEST%" 2>nul | findstr "^" >nul
@@ -133,12 +172,18 @@ if exist "%DEST%\install.bat" goto tailscale
 echo ERROR: "%DEST%" is not a chatcode checkout.
 goto fail
 
-:: ---------------------------------------------------------------------------- 4. Tailscale
+:: ---------------------------------------------------------------------------- 5. Tailscale
 :tailscale
 echo.
-echo [4/6] Tailscale
+echo [5/7] Tailscale
 set "TS=%ProgramFiles%\Tailscale\tailscale.exe"
 if not exist "%TS%" call :winget Tailscale.Tailscale Tailscale
+if exist "%TS%" goto tailscale_installed
+:: Chrome keeps its own list of trusted certificates, so its download works where winget's does not.
+echo   winget could not install Tailscale. Opening its download page in Chrome: download and
+echo   install Tailscale from there, then press a key here.
+start "" "%CHROME%" https://tailscale.com/download/windows
+pause >nul
 if exist "%TS%" goto tailscale_installed
 echo ERROR: Tailscale is not installed. Install it from https://tailscale.com/download/windows, then run this again.
 goto fail
@@ -170,19 +215,19 @@ echo ERROR: HTTPS certificates are off. Turn on HTTPS Certificates at https://lo
 echo then run this again.
 goto fail
 
-:: ---------------------------------------------------------------------------- 5. install
+:: ---------------------------------------------------------------------------- 6. install
 :install
 echo.
-echo [5/6] chatcode and ChatCode Remote
+echo [6/7] chatcode and ChatCode Remote
 :: A fresh checkout gets install.bat's steps for loading the Chrome extension; an update, its reload reminder.
 set "INSTALL_FLAGS=--remote-startup --no-pause"
 if "%FRESH%"=="0" set "INSTALL_FLAGS=--pull --remote-startup --no-pause"
 call "%DEST%\install.bat" %INSTALL_FLAGS%
 if errorlevel 1 goto fail
 
-:: ---------------------------------------------------------------------------- 6. check
+:: ---------------------------------------------------------------------------- 7. check
 echo.
-echo [6/6] Checking ChatCode Remote over Tailscale ^(up to two minutes on a new PC^)
+echo [7/7] Checking ChatCode Remote over Tailscale ^(up to two minutes on a new PC^)
 set "REMOTE_URL=https://%TS_HOST%:8443"
 set "CHECK=no answer"
 for /f "delims=" %%R in ('powershell -NoLogo -NoProfile -Command "iex $env:PS_CHECK"') do set "CHECK=%%R"
@@ -234,6 +279,15 @@ exit /b 1
 :winget_install
 echo   Installing %~2 with winget. Approve the Windows prompt if one appears.
 winget install --id %~1 -e --source winget --accept-package-agreements --accept-source-agreements
+exit /b 0
+
+:check_trust
+set "TRUST=ok"
+set "TRUST_BAD="
+for /f "tokens=1*" %%A in ('powershell -NoLogo -NoProfile -Command "iex $env:PS_TRUST"') do (
+    set "TRUST=%%A"
+    set "TRUST_BAD=%%B"
+)
 exit /b 0
 
 :find_chrome
