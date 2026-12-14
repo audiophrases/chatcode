@@ -190,6 +190,18 @@ Use the tray menu to open the dashboard, inspect active sessions, restart the hu
 
 To use one-time pairing instead, omit `--remote-owner`. Enter the printed code within ten minutes and use **Unpair** while online to revoke it. Pairing expires in twelve hours or when the hub stops. For a local-only preview run `chatcode --remote` and open `http://127.0.0.1:17357` on the PC.
 
+### Set up another PC
+
+Each PC runs its own hub at its own address, `https://<pc-name>.<tailnet>.ts.net:8443`, so the phone gets one app per PC. To set up a PC, open PowerShell on it and run:
+
+```powershell
+irm https://raw.githubusercontent.com/audiophrases/chatcode/master/remotechatcodesetup.bat -OutFile "$env:TEMP\remotechatcodesetup.bat"; & "$env:TEMP\remotechatcodesetup.bat"
+```
+
+`remotechatcodesetup.bat` installs Git, Google Chrome and Tailscale with winget when they are missing, clones chatcode to `%USERPROFILE%\chatcode` (pass another folder as its argument), and signs in to Tailscale. Use the same Tailscale account as your phone: the hub serves only the account the PC is signed in to. MagicDNS and HTTPS certificates apply to the whole tailnet, so a PC added to a tailnet that already runs Remote needs no admin-console change. The script then runs `install.bat --remote-startup` and checks that the hub answers over Tailscale. Last, it opens `chrome://extensions` for the one manual step: load the extension unpacked from the `chrome-extension` folder, in each Chrome profile you use. Then open the address it prints on your phone and choose **Install**.
+
+To update a PC later, run the same command again, run `remotechatcodesetup.bat` from its chatcode folder, or run `chatcode --update`. Each pulls from GitHub and reinstalls; the tray restarts with the new version.
+
 ## Web UI
 
 Run `install.bat` once. Every `chatcode` session starts a local web UI right away and opens it in your browser. Type the first task in its chat or in the terminal: whichever is sent first starts the relay chat, and once you start typing in the terminal, messages from the page follow your terminal task. Its server listens only on this machine (127.0.0.1) and stops when the terminal session ends. Press **W** to open the page again. Use `--no-open` to print its address instead, `--ui-port` to choose the port, or `--no-ui` to leave it off.
