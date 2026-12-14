@@ -16,7 +16,8 @@ from PIL import Image
 from websockets.sync.client import connect
 
 from win_gemini_cli import chat_targets, cli, clipboard, last_chats
-from win_gemini_cli.autopilot import CLOSED_TAB, ChatAutopilot, GeminiAutopilot, reply_to_relay_text, same_chat
+from win_gemini_cli.autopilot import (MAX_RECOVERY_ATTEMPTS, CLOSED_TAB, ChatAutopilot, GeminiAutopilot,
+                                      reply_to_relay_text, same_chat)
 from win_gemini_cli.bridge import BRIDGE_PROTOCOL, BridgeError, BridgeEvent, BrowserBridge
 from win_gemini_cli.last_chats import LastChat
 from win_gemini_cli.models import ApprovalMode, ExecutionContext
@@ -613,11 +614,20 @@ def test_retrieve_is_offered_only_when_the_send_failed_or_the_page_went_quiet(tm
     cli._deliver_web_messages(session)
     assert ap.pending_delivery is None and not ap.sending and offered() and ap.recover_after is not None
 
-    # A failure before typing does not schedule auto-recovery even if the text happens to mention acceptance.
+    # Nothing was typed in, but the message went to the clipboard: once the user pastes it into the chat, its answer is
+    # found without their copying it back. The notice says so.
     ap.recover_after = None
     bridge.fail = "ChatGPT is still answering. No new message was sent."
     bridge.fail_data = {"stage": "before-typing"}
     session.chat_log.submit("one more?")
+    cli._deliver_web_messages(session)
+    assert ap.recover_after is not None and ap.recover_text.endswith("\none more?") and offered()
+    assert "no need to copy the answer" in session.chat_log.snapshot()["entries"][-1]["text"]
+
+    # The page took the message back out of its box: it goes again at once (see the attachment tests), not looked for.
+    ap.recover_after = None
+    bridge.fail_data = {"stage": "attachments"}
+    session.chat_log.submit("and the last one?")
     cli._deliver_web_messages(session)
     assert ap.recover_after is None
 
@@ -1126,6 +1136,81 @@ def test_a_txt_the_chat_page_would_not_take_is_left_out_on_one_retry(tmp_path, c
         assert "accompanying .txt" in clipboard_spy[-1]
         notes = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
         assert any(str(log) in note for note in notes), notes
+
+
+def test_pictures_the_chat_page_would_not_take_are_left_out_and_the_chat_is_told(tmp_path, clipboard_spy):
+    """Live, Dec 2026: ChatGPT's new message box took no pasted screenshot, and the tool result waited in it unsent."""
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chatgpt_images", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    pictures = (tmp_path / "preview-1.jpg", tmp_path / "preview-2.jpg")
+    for path in pictures:
+        path.write_bytes(b"\xff\xd8 not really a jpeg")
+    send = bridge.request
+
+    def refuse_attachments(method: str, params: dict | None = None, timeout: float = 15.0) -> Any:
+        if (params or {}).get("images"):
+            bridge.sent.append(dict(params or {}))
+            raise BridgeError("ChatGPT did not take all the attachments: it shows 0 of 2 (tried: paste, then file input, "
+                              "then drop). chatcode took its message back out of the message box.", {"stage": "attachments"})
+        return send(method, params, timeout)
+
+    bridge.request = refuse_attachments
+    via = cli._deliver(session, "[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\nTwo previews.", "[WINDOWS TOOL RESULT]",
+                       automatic=True, images=pictures)
+    assert via == "browser" and not clipboard_spy
+    *_, refused, sent = bridge.sent
+    assert len(refused["images"]) == 2 and not sent.get("images") and session.last_images == ()
+    assert sent["text"].startswith("[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\nTwo previews.")
+    assert "did not take the 2 attachments for this message (preview-1.jpg, preview-2.jpg)" in sent["text"]
+    assert "You have not seen them." in sent["text"]
+    assert ap.pending_delivery and ap.recover_text == sent["text"]  # its answer is awaited as usual
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["role"] == "notice" and "sent it without them" in notice["text"]
+    log = session.runner.log_path.read_text(encoding="utf-8")
+    assert '"event": "attachments_dropped"' in log and "preview-1.jpg" in log
+
+
+def test_an_unconfirmed_delivery_with_pictures_is_still_looked_for(tmp_path, clipboard_spy):
+    """The answer to a message with pictures is recovered too: before, only text-only messages were."""
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chatgpt_images", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    ap.note_reply({})
+    picture = tmp_path / "preview-1.jpg"
+    picture.write_bytes(b"\xff\xd8 not really a jpeg")
+    bridge.fail = "ChatGPT did not show the message as sent. Check the chat before sending it again."
+    bridge.fail_data = {"stage": "acceptance"}
+    assert cli._deliver(session, "[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\nOne preview.", "[WINDOWS TOOL RESULT]",
+                        automatic=True, images=(picture,)) == "clipboard"
+    assert ap.recover_text and ap.recover_after is not None and ap.can_retrieve
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert "retrieve" in notice["actions"] and "no need to copy the answer" in notice["text"]
+    assert '"event": "delivery_failed"' in session.runner.log_path.read_text(encoding="utf-8")
+    bridge.fail = None
+    ap.recover_after = 0
+    cli._try_auto_recovery(session)
+    assert bridge.methods[-1] == "chat.retrieve" and not ap.can_retrieve
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+
+
+def test_looking_for_a_missing_answer_goes_on_for_twenty_minutes_and_says_each_reason_once(tmp_path, clipboard_spy, capsys):
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    ap.sent_at -= 20
+    bridge.fail = "The chat is still answering. Try again when it has finished."
+    for _ in range(MAX_RECOVERY_ATTEMPTS + 5):
+        ap.recover_after = 0
+        cli._try_auto_recovery(session)
+    assert bridge.methods.count("chat.retrieve") == MAX_RECOVERY_ATTEMPTS == 40
+    assert capsys.readouterr().out.count("still answering") == 1
 
 
 def test_batch_preserves_requested_attachments_when_overflow_log_would_exceed_budget(tmp_path, clipboard_spy, monkeypatch):

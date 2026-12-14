@@ -296,12 +296,17 @@ def test_chatgpt_adapter_confirms_sent_images_and_text_files(tmp_path):
                 _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
                 reply, = replies
                 ap.note_reply(reply)
+            # Sent, but its turn does not show the files: the answer is watched for all the same, and chatcode is told.
             page.locator("#prompt-textarea").evaluate("el => el.dataset.dropFile = 'yes'")
-            with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
-                ap.send(f"The filename {log.name} appears here too", images=(log,))
-            page.locator("#prompt-textarea").evaluate("el => el.dataset.dropImage = 'yes'")
-            with pytest.raises(BridgeError, match="could not confirm all attachments in that turn"):
-                ap.send("Drop these images", images=files)
+            for message, attached in ((f"The filename {log.name} appears here too", (log,)), ("Drop these images", files)):
+                receipt = ap.send(message, images=attached)
+                assert receipt.submitted and receipt.attachments_unconfirmed and receipt.attached_by == "paste"
+                replies.clear()
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+                reply, = replies
+                assert ap.accepts_reply(reply)
+                ap.note_reply(reply)
+                page.locator("#prompt-textarea").evaluate("el => el.dataset.dropImage = 'yes'")
             assert page.locator('[data-message-author-role=user]').count() == 5  # no second submission
             ctx.close()
     finally:
@@ -417,6 +422,8 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
       return el;
     };
     const bubble = text => {
+      // With window.cutAt set, a longer message shows only its opening on the page until "Show more" is pressed.
+      if (window.cutAt && text.length > window.cutAt) text = text.slice(0, window.cutAt);
       const body = make('div', undefined, { style: 'white-space: pre-wrap' });
       text.split(/^```[^\n]*\n([\s\S]*?)\n```[ \t]*$/m).forEach((part, i) => {
         if (i % 2) {
@@ -547,6 +554,157 @@ def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_re
             with pytest.raises(BridgeError, match="does not exactly match"):
                 bridge.request("chat.retrieve", {**params, "text": prompt})
             assert page.evaluate("submissions") == 2 and page.locator("[data-turn-key]").count() == 3
+            ctx.close()
+    finally:
+        bridge.stop()
+
+
+def test_a_long_message_chatgpt_shows_cut_short_is_still_known_as_sent(tmp_path):
+    """ChatGPT (Dec 2026) puts only the opening of a long message on the page, with "Show more": before, chatcode took
+    the turn for another message, reported the message as not sent although it was, and could not retrieve its answer."""
+    url = "https://chatgpt.com/c/test-chat"
+    batch = '{"protocol":"chatcode-relay/v1","session":"test-session","tool_calls":[{"tool":"fs_read","args":{"path":"a.gs"}}]}'
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(str(tmp_path / "profile"), executable_path=_chromium(),
+                headless=True, ignore_default_args=["--disable-extensions"],
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            ctx.route("https://chatgpt.com/**", lambda route: route.fulfill(content_type="text/html", body=KEYED_CHATGPT_PAGE))
+            page = ctx.pages[0]
+            page.goto(url)
+            page.evaluate("batch => { window.batch = batch; window.cutAt = 2500; }", batch)
+            ap = ChatAutopilot(bridge, target=BUILT_IN["chatgpt"])
+            _wait_until(lambda: ap.active, 15)
+            tab, = [t for t in bridge.request("tabs.list", {})["tabs"] if t["url"] == url]
+            ap.link(tab, url)
+            relay = ExecutionContext(tmp_path, tmp_path / "caps", tmp_path / "logs")
+            output = "\n".join(f"line {i}: " + "x" * 60 for i in range(90))
+            tool_result, log = prepare_tool_results([ToolCallOutcome(ToolCall("c1", "win_powershell"), "ok", 1, output)], relay)
+            assert log is None and len(tool_result) > 5000
+            assert ap.send(tool_result).submitted
+            assert page.locator("[data-user-message-bubble]").last.inner_text().count("line ") < 60  # shown in part
+            replies = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 20)
+            reply, = replies
+            assert reply["code_blocks"] == [{"lang": "", "code": batch}], reply
+            ap.note_reply(reply)
+            params = {"tab_id": tab["id"], "text": tool_result, "selectors": ap.target.selectors}
+            assert bridge.request("chat.retrieve", params)["code_blocks"] == reply["code_blocks"]
+            # A message shown whole must match whole: one that is only the opening of it is another message.
+            with pytest.raises(BridgeError, match="does not exactly match"):
+                bridge.request("chat.retrieve", {**params, "text": tool_result[:1000]})
+            assert page.evaluate("submissions") == 1
+            ctx.close()
+    finally:
+        bridge.stop()
+
+
+# ChatGPT's new message box, as on chatgpt.com/c/... signed in, in Dec 2026: a form[data-chatgpt-composer] with hidden
+# file inputs ("Take a photo", "Attach photos", "Attach files") and a box of its own for what is attached
+# ([data-composer-attachments]); each file shows there at once, busy while it uploads, and the send button waits for it.
+# Like that page, "/c/no-paste" ignores a pasted file. "/c/no-files" takes no file at all.
+NEW_COMPOSER_PAGE = r"""<!doctype html><meta charset="utf-8"><main id="thread">
+    <div data-content-search-turn-key="earlier"><div data-accepted-prompt-id="earlier"><div data-user-message-bubble="true">
+    Earlier question</div></div><div data-chatgpt-assistant-response><div data-markdown-text-style="assistant-message">
+    Earlier answer</div></div></div></main>
+    <form data-chatgpt-composer>
+      <input type="file" accept="image/*" aria-label="Take a photo" capture="environment" hidden>
+      <input type="file" accept="image/*" aria-label="Attach photos" multiple hidden>
+      <input type="file" aria-label="Attach files" multiple hidden>
+      <div data-composer-attachments></div>
+      <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Ask ChatGPT"></div>
+      <button type="button" id="send" aria-label="Send prompt" disabled>Send</button>
+    </form>
+    <script>
+    window.submissions = 0;
+    const box = document.querySelector('[data-composer-attachments]'), editor = document.querySelector('.ProseMirror');
+    const send = document.getElementById('send'), mode = location.pathname;
+    const ready = () => { send.disabled = !editor.innerText.trim() || Boolean(box.querySelector('[aria-busy="true"]')); };
+    editor.addEventListener('input', ready);
+    const attach = files => {
+      for (const file of files) {
+        const tile = document.createElement('div'), img = new Image(), remove = document.createElement('button');
+        tile.setAttribute('aria-busy', 'true');
+        img.src = URL.createObjectURL(file);
+        remove.type = 'button'; remove.setAttribute('aria-label', 'Remove file');
+        remove.onclick = () => { tile.remove(); ready(); };
+        tile.append(img, remove); box.append(tile);
+        setTimeout(() => { tile.removeAttribute('aria-busy'); ready(); }, 800);
+      }
+      ready();
+    };
+    if (!['/c/no-paste', '/c/no-files'].includes(mode)) {
+      editor.addEventListener('paste', e => { e.preventDefault(); attach(e.clipboardData.files); });
+    }
+    for (const input of document.querySelectorAll('input[type=file]')) {
+      input.addEventListener('change', () => { if (mode !== '/c/no-files') attach(input.files); });
+    }
+    send.onclick = () => {
+      const key = 'prompt-' + ++submissions, turn = document.createElement('div');
+      turn.dataset.contentSearchTurnKey = key;
+      turn.innerHTML = '<div data-accepted-prompt-id="' + key + '"><div data-user-message-bubble="true">' +
+        '<div style="white-space: pre-wrap"></div></div></div>';
+      turn.querySelector('[style]').textContent = editor.innerText.trim();
+      for (const img of Array.from(box.querySelectorAll('img'))) turn.firstChild.append(img);
+      box.replaceChildren(); editor.replaceChildren(); ready();
+      document.getElementById('thread').append(turn);
+      setTimeout(() => {
+        const answer = document.createElement('div');
+        answer.setAttribute('data-chatgpt-assistant-response', '');
+        answer.innerHTML = '<div data-markdown-text-style="assistant-message"></div>';
+        answer.firstChild.textContent = 'Saw ' + turn.querySelectorAll('img').length + ' pictures.';
+        turn.append(answer);
+      }, 300);
+    };
+    </script>"""
+
+
+@pytest.mark.parametrize("mode,way", [("paste", "paste"), ("no-paste", "file input"), ("no-files", None)])
+def test_pictures_go_another_way_or_the_message_is_taken_back_out_of_chatgpts_box(tmp_path, mode, way):
+    """Live, Dec 2026: ChatGPT's new message box ignored pasted screenshots, and the tool result sat in it unsent."""
+    url = f"https://chatgpt.com/c/{mode}"
+    text = ("[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\ncwd: `C:/fixture` | session: test-session | time: 10:00:00 | "
+            "calls: 2\n\nBoth previews are attached.")
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        extension = _extension(tmp_path, bridge.port)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(str(tmp_path / "profile"), executable_path=_chromium(),
+                headless=True, ignore_default_args=["--disable-extensions"],
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
+            ctx.route("https://chatgpt.com/**", lambda route: route.fulfill(content_type="text/html", body=NEW_COMPOSER_PAGE))
+            page = ctx.pages[0]
+            page.goto(url)
+            ap = ChatAutopilot(bridge, target=BUILT_IN["chatgpt"])
+            _wait_until(lambda: ap.active, 15)
+            tab, = [t for t in bridge.request("tabs.list", {})["tabs"] if t["url"] == url]
+            ap.link(tab, url)
+            files = (tmp_path / "one.jpg", tmp_path / "two.jpg")
+            for path, width in zip(files, (21, 47)):
+                Image.new("RGB", (width, 12), "blue").save(path)
+            if way:
+                receipt = ap.send(text, images=files)
+                assert receipt.submitted and receipt.attached_by == way and not receipt.attachments_unconfirmed
+                replies = []
+                _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 15)
+                reply, = replies
+                assert reply["text"] == "Saw 2 pictures."  # each once: a way that worked is not followed by another
+                assert page.evaluate("submissions") == 1
+                assert page.evaluate("[...document.querySelectorAll('input[type=file]')].every(el => !el.files.length)")
+            else:
+                with pytest.raises(BridgeError) as failure:
+                    ap.send(text, images=files)
+                assert failure.value.data.get("stage") == "attachments", failure.value
+                assert "it shows 0 of 2 (tried: paste, then file input, then drop)" in str(failure.value)
+                assert "took its message back out of the message box" in str(failure.value)
+                assert page.locator(".ProseMirror").inner_text().strip() == ""
+                assert page.locator("[data-composer-attachments] *").count() == 0
+                assert page.evaluate("submissions") == 0
+                assert ap.recover_after is None  # nothing is in the chat: chatcode sends it again without the pictures
             ctx.close()
     finally:
         bridge.stop()

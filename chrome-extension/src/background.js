@@ -777,7 +777,7 @@ async function webChatSend(params, link) {
       target: { tabId: tab.id }, func: deliverToChat,
       args: [{ url: tab.url, text: params.text, selectors: params.selectors || {}, submit, site, images,
         new_chat: Boolean(params.new_chat), delivery_id: delivery.id }],
-    }), images.length ? 120_000 : 90_000, stuck);
+    }), images.length ? 150_000 : 90_000, stuck);
     if (!injection?.result || injection.result.error) {
       const error = new Error(injection?.result?.error || `${site} returned no result. Try again.`);
       if (injection?.result?.stage) error.stage = injection.result.stage;

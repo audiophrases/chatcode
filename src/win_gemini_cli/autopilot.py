@@ -23,6 +23,10 @@ PROGRESS_FEATURE = "chat_progress"
 RETRIEVE_FEATURE = "chat_retrieve"
 # A watch that has said nothing for this long has stopped: chat pages report every 2 seconds.
 PROGRESS_SILENCE_SEC = 10.0
+# Looking for the answer to a message whose delivery went wrong, without sending it again: every 30 seconds for 20
+# minutes. That covers a long answer, and a message the user sent by hand from the box or the clipboard.
+RECOVERY_INTERVAL_SEC = 30.0
+MAX_RECOVERY_ATTEMPTS = 40
 IMAGE_FEATURE = "neon_images"
 CHATGPT_IMAGE_FEATURE = "chatgpt_images"
 TEXT_ATTACHMENT_FEATURE = "text_attachments"
@@ -125,6 +129,9 @@ class SendReceipt:
     chat_path: str
     submitted: bool
     cleared_draft: str = ""  # chatcode's own message, left unsent in the box by an earlier run, that was replaced
+    attached_by: str = ""  # how the chat page took the attachments: "paste", "file input" or "drop"
+    # The message was sent with its attachments, but the conversation did not show them in its turn.
+    attachments_unconfirmed: bool = False
 
 
 def reply_to_relay_text(data: dict[str, Any]) -> str:
@@ -169,6 +176,7 @@ class ChatAutopilot:
         self.recover_text: str | None = None  # submitted or possibly submitted message whose answer is not consumed
         self.recover_after: float | None = None
         self.recovery_attempts = 0
+        self.recovery_error = ""  # why the last look for the answer found none, said once rather than at every look
         self.attempted_prompts: set[str] = set()
         self.sending = False  # a message is being typed into the chat page: not known yet whether it goes through
         self.sent_at = 0.0  # time.monotonic() of the delivery awaiting its answer
@@ -296,6 +304,7 @@ class ChatAutopilot:
                 self.recover_text = None
                 self.recover_after = None
                 self.recovery_attempts = 0
+                self.recovery_error = ""
             if new_chat:
                 if self.tab_id is not None and self.tab_id >= 0:
                     params["reuse_tab_id"] = self.tab_id  # its window can show the new chat
@@ -317,8 +326,9 @@ class ChatAutopilot:
         distinct_prompt = prompt_key not in self.attempted_prompts
         self.sending = True  # before recover_text is set: the web UI reads the status from its own thread
         if self.provider == "web" and submit:
-            # Text-only recovery cannot tell whether an interrupted upload actually reached the same turn.
-            self.recover_text = None if images else text
+            # The answer is recovered below this very message, by its text, with or without its attachments: had they
+            # not reached the turn, the answer says so.
+            self.recover_text = text
             self.attempted_prompts.add(prompt_key)
         try:
             result = self.bridge.request(method, params, timeout=timeout + 45)
@@ -329,7 +339,11 @@ class ChatAutopilot:
             if isinstance(tab.get("id"), int):
                 self.tab_id, self.tab_title = tab["id"], str(tab.get("title") or "")
                 self.chat_path = str(exc.data.get("chat_path") or "") or None
-            if self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") == "acceptance" and self.can_retrieve:
+            # The message may be in the chat even so: sent but not seen as sent, left in the box and sent by the user, or
+            # pasted from the clipboard. Look for an answer below it from time to time, never sending it again. Not when
+            # the page took it back out of the box ("attachments"): it goes again at once, without its files. Not for
+            # a message sent before, either, as an answer below that one would do.
+            if self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") != "attachments":
                 self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
             raise
         finally:
@@ -345,6 +359,8 @@ class ChatAutopilot:
             chat_path=str(result.get("chat_path") or ""),
             submitted=result["submitted"],
             cleared_draft=str(result.get("cleared_draft") or ""),
+            attached_by=str(result.get("attached_by") or "") if images else "",
+            attachments_unconfirmed=bool(images) and result.get("attachments_unconfirmed") is True,
         )
         if receipt.submitted and receipt.tab_id is not None:
             self.tab_id, self.tab_title, self.chat_path = receipt.tab_id, receipt.title, receipt.chat_path or None
@@ -435,12 +451,12 @@ class ChatAutopilot:
 
     def auto_recovery_due(self) -> bool:
         """Poll a possibly submitted turn without resubmitting it."""
-        if not self.retrieve_needed or self.recover_after is None or self.recovery_attempts >= 10:
+        if not self.retrieve_needed or self.recover_after is None or self.recovery_attempts >= MAX_RECOVERY_ATTEMPTS:
             return False
         if time.monotonic() < self.recover_after:
             return False
         self.recovery_attempts += 1
-        self.recover_after = time.monotonic() + 30
+        self.recover_after = time.monotonic() + RECOVERY_INTERVAL_SEC
         return True
 
     def retrieve_answer(self) -> dict[str, Any]:
@@ -459,6 +475,7 @@ class ChatAutopilot:
         self.pending_delivery = None
         self.recover_text = None
         self.recover_after = None
+        self.recovery_error = ""
         tab = data.get("tab") if isinstance(data.get("tab"), dict) else {}
         if isinstance(tab.get("id"), int):
             self.tab_id = tab["id"]

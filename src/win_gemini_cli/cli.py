@@ -26,7 +26,15 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__, chat_targets, clipboard, context_menu, diagnostics, last_chats
-from .autopilot import CLOSED_TAB, DEFAULT_MAX_AUTO_TURNS, PROGRESS_SILENCE_SEC, ChatAutopilot, preview_mime, reply_to_relay_text
+from .autopilot import (
+    CLOSED_TAB,
+    DEFAULT_MAX_AUTO_TURNS,
+    MAX_RECOVERY_ATTEMPTS,
+    PROGRESS_SILENCE_SEC,
+    ChatAutopilot,
+    preview_mime,
+    reply_to_relay_text,
+)
 from .bridge import (
     BRIDGE_PORT_COUNT,
     DEFAULT_BRIDGE_PORT,
@@ -591,22 +599,39 @@ def _deliver(
         )
     elif ap.active:
         try:
-            try:
-                receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
-            except BridgeError as exc:
-                files = tuple(path for path in images if preview_mime(path) == "text/plain")
-                if plain is None or not files or exc.data.get("stage") != "attachments":
-                    raise
-                console.print(f"[yellow]{escape(ap.name)} did not take the attached .txt: {escape(str(exc))}[/yellow]")
-                console.print("[dim]Sending the result without it. The chat can read the saved file with fs_read.[/dim]")
-                text = plain
-                if ap.provider == "gemini":
-                    text = reinforce_gemini_relay(plain, compact=compact, goal=session.active_goal)
-                images = session.last_images = tuple(path for path in images if path not in files)
-                receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
+            while True:
+                try:
+                    receipt = ap.send(text, new_chat=new_chat, submit=submit, images=images)
+                    break
+                except BridgeError as exc:
+                    # The page would not take the attachments and took the message back out of its box: it goes again
+                    # without them, rather than waiting there for the user. The .txt first, whose saved file the chat
+                    # can read with fs_read; then the pictures, with a word to the chat that they are missing.
+                    if not images or exc.data.get("stage") != "attachments":
+                        raise
+                    files = tuple(path for path in images if preview_mime(path) == "text/plain")
+                    if files and plain is not None:
+                        console.print(f"[yellow]{escape(ap.name)} did not take the attached .txt: {escape(str(exc))}[/yellow]")
+                        console.print("[dim]Sending the result without it. The chat can read the saved file with fs_read.[/dim]")
+                        text, plain = plain, None
+                        if ap.provider == "gemini":
+                            text = reinforce_gemini_relay(text, compact=compact, goal=session.active_goal)
+                        images = tuple(path for path in images if path not in files)
+                    else:
+                        _log_delivery(session, "attachments_dropped", error=str(exc), files=[path.name for path in images])
+                        console.print(f"[yellow]{escape(ap.name)} did not take the attachments: {escape(str(exc))}[/yellow]")
+                        console.print("[dim]Sending the message without them, and telling the chat they are missing.[/dim]")
+                        session.chat_log.add("notice", f"{ap.name} did not take the {_count(len(images), 'attachment')} "
+                                                       f"for this message, so chatcode sent it without them and told "
+                                                       f"{ap.name} they are missing. ({exc})")
+                        text += _missing_attachments_note(ap.name, images)
+                        images = ()
+                    session.last_images = images
         except BridgeError as exc:
             check_draft = True
             browser_error = str(exc)
+            _log_delivery(session, "delivery_failed", error=browser_error, stage=str(exc.data.get("stage") or ""),
+                          what=what, images=len(images))
             console.print(f"[yellow]Could not type into {escape(ap.name)}: {escape(browser_error)}[/yellow]")
         else:
             ap.auto_turns = ap.auto_turns + 1 if automatic else 0
@@ -614,6 +639,15 @@ def _deliver(
             session.awaiting_paste = False
             if receipt.cleared_draft:
                 _note_cleared_draft(session, receipt.cleared_draft)
+            if images:
+                _log_delivery(session, "attachments_sent", files=len(images), attached_by=receipt.attached_by,
+                              unconfirmed=receipt.attachments_unconfirmed)
+            if receipt.attachments_unconfirmed:
+                note = (f"{ap.name} shows the message, but chatcode could not see its {_count(len(images), 'attachment')} "
+                        "in the sent turn. chatcode is still waiting for the answer: if the chat says it cannot see "
+                        "them, ask it to use another way to read them.")
+                console.print(f"[yellow]{escape(note)}[/yellow]")
+                session.chat_log.add("notice", note)
             where = escape(receipt.title or "the chat tab")
             if submit:
                 console.print(f"[green]➜ Sent {escape(what)} to the chat[/green] [dim]({where}); waiting for a reply…[/dim]")
@@ -653,9 +687,31 @@ def _deliver(
         # The web UI's user may not be watching the terminal.
         fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
                     if via == "clipboard" else " Copy the message from the terminal.")
+        if ap.recover_after is not None and ap.can_retrieve:
+            fallback += (" Once it is in the chat, chatcode finds the answer below it by itself: there is no need to copy "
+                         "the answer.")
         session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}",
                              actions=["retrieve", "resend", "show_chat"] if ap.can_retrieve else ["resend", "show_chat"] )
     return via
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _missing_attachments_note(site: str, files: tuple[Path, ...]) -> str:
+    """What the chat is told when a message goes without the attachments its page would not take."""
+    names = ", ".join(path.name for path in files)
+    return (f"\n\nNote from chatcode: {site} did not take the {_count(len(files), 'attachment')} for this message "
+            f"({names}), so they are not attached. You have not seen them.")
+
+
+def _log_delivery(session: RelaySession, event: str, **data: Any) -> None:
+    """Keep what happened to a message in the session log, as evidence for the next time a chat page halts the relay."""
+    try:
+        session.runner.log_event(event, site=session.autopilot.name, **data)
+    except OSError:
+        pass  # the log is for later: a full disk must not stop the message
 
 
 def _note_cleared_draft(session: RelaySession, draft: str) -> None:
@@ -957,8 +1013,13 @@ def _try_auto_recovery(session: RelaySession) -> None:
     try:
         data = ap.retrieve_answer()
     except BridgeError as exc:
-        console.print(f"[dim]Reply recovery {ap.recovery_attempts}/10: {escape(str(exc))}[/dim]")
+        # Said when it changes, not at each look: the look goes on for up to 20 minutes.
+        if str(exc) != ap.recovery_error:
+            ap.recovery_error = str(exc)
+            console.print(f"[dim]Looking for the answer without sending the message again "
+                          f"({ap.recovery_attempts}/{MAX_RECOVERY_ATTEMPTS}): {escape(str(exc))}[/dim]")
         return
+    _log_delivery(session, "answer_recovered", attempt=ap.recovery_attempts)
     console.print("[green]Recovered the missing reply without resending the message.[/green]")
     _handle_chat_reply(session, data)
 

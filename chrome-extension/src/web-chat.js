@@ -112,10 +112,17 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       return copy.textContent;
     };
     const expected = loose(fenceless(text));
+    // ChatGPT (Dec 2026) puts only the opening of a long message of yours on the page, about its first 10,000
+    // characters, with a "Show more" button for the rest. Its bubble then shows the start of this message, cut short.
+    const SHOWN_START = 2000;
+    const collapsed = el => [...el.querySelectorAll('button, [role="button"]')].some(button =>
+      button.getAttribute('aria-expanded') === 'false' || /^(show|read|see) more$/i.test(button.textContent.trim()));
     const exactPrompt = el => {
       if (!el || !expected) return false;
       const body = el.matches(keyedUserSelector) && el.querySelector('[data-markdown-text-tone="user-message"]');
-      return loose(fenceless(shownText(body || el))) === expected;
+      const shown = loose(fenceless(shownText(body || el))).replace(/…$/u, '');
+      return shown === expected || (shown.length >= SHOWN_START && shown.length < expected.length &&
+        expected.startsWith(shown) && collapsed(el));
     };
     const matchesKeyedUser = el => exactPrompt(el) && (!submittedTurnId || turnId(el) === submittedTurnId);
     const markedReplies = user => {
@@ -243,8 +250,14 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     const hasTextFiles = chips => textFiles.every(({ name }) => chips.some(chip =>
       [chip.textContent, chip.title, chip.getAttribute('aria-label'), chip.getAttribute('download')]
         .some(label => label?.includes(name))));
-    const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i]', composer);
-    const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i]', composer);
+    // Its message box (signed in, Dec 2026) keeps what you attach in a box of its own, above the text.
+    const attachmentBox = '[data-composer-attachments]';
+    const thumbnails = () => all('img[src^="blob:"], img[src^="data:image/"], img[alt^="uploaded" i], img[alt^="attachment" i], ' +
+      `${attachmentBox} img`, composer);
+    const removeButtons = () => all('button[aria-label*="remove" i], button[data-testid*="remove-file" i], ' +
+      `${attachmentBox} button[aria-label*="delete" i]`, composer);
+    const uploading = () => all('[aria-busy="true"], [role="progressbar"], progress', composer).length > 0;
+    const uploadAlert = () => all('[role="alert"]', composer).map(el => normalize(el.innerText)).find(Boolean) || '';
     if ((submit || images.length) && ([...composer.querySelectorAll('input[type=file]')].some(el => el.files.length) ||
         (chatgpt && (thumbnails().length || removeButtons().length)))) {
       throw new Error(`${site}'s message box already has an attachment. Send or remove it in the ${site} window, then send again.`);
@@ -358,22 +371,116 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       const thumbs = thumbnails(), buttons = removeButtons(), chips = all(fileChipSelector, composer);
       const namedFilesReady = hasTextFiles([...chips, ...buttons]);
       const count = Math.max(thumbs.length + (namedFilesReady ? textFiles.length : 0), buttons.length, chips.length);
+      // A tile may draw its picture more than once (a blurred backdrop behind it): no fewer pictures than images.
       return count >= images.length &&
-        (!imageCount || !thumbs.length || (thumbs.length === imageCount && thumbs.every(img => img.complete && img.naturalWidth))) &&
-        (namedFilesReady || buttons.length >= images.length) &&
-        !all('[aria-busy="true"], [role="progressbar"], progress, [role="alert"]', composer).length;
+        (!imageCount || !thumbs.length || (thumbs.length >= imageCount && thumbs.every(img => img.complete && img.naturalWidth))) &&
+        (namedFilesReady || buttons.length >= images.length) && !uploading() && !uploadAlert();
     };
-    if (images.length) {
-      const transfer = new DataTransfer();
-      for (const { name, data, mime } of images) {
-        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-        transfer.items.add(new File([bytes], name, { type: mime || 'image/jpeg' }));
+    // What the box shows of the attachments, for an error that says why they were not confirmed.
+    const attachmentState = tried => {
+      const pictures = thumbnails(), drawn = pictures.filter(img => img.complete && img.naturalWidth).length;
+      const shown = Math.max(pictures.length, removeButtons().length, all(fileChipSelector, composer).length);
+      return `it shows ${shown} of ${images.length}` + (pictures.length ? ` (${drawn} of ${pictures.length} pictures drawn)` : '') +
+        (uploading() ? ', still uploading' : '') + (uploadAlert() ? `, and says "${uploadAlert().slice(0, 120)}"` : '') +
+        ` (tried: ${tried.join(', then ') || 'nothing'})`;
+    };
+    // A message that cannot go with its attachments is taken back out of the box, as src/neon.js does for Gemini: the
+    // files chatcode attached (the box held none before) and the text it typed, when the box shows just that. Stage
+    // "attachments" tells chatcode the box is empty again, so it may send the message without the files.
+    const editorNow = () => { try { return getEditor(); } catch { return null; } };
+    const takeBack = async why => {
+      for (const button of removeButtons()) button.click();
+      await waitFor(() => !thumbnails().length && !removeButtons().length, 3000);
+      const live = editorNow();
+      if (live && !before && normalize(textOf(live)) === expectedDraft) {
+        live.focus();
+        if (live.isContentEditable) {
+          const range = document.createRange();
+          range.selectNodeContents(live);
+          const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+          document.execCommand('delete');
+        } else if (!document.execCommand('selectAll') || !document.execCommand('delete') || live.value) {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(live), 'value').set.call(live, '');
+          live.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
-      editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
-      await waitFor(() => !ownsDraft() || imagesReady(), 20_000);
-      if (!ownsDraft() || !imagesReady()) fail('ChatGPT did not confirm all attachments. Check the draft before sending again.');
+      await sleep(300);
+      const box = editorNow() || live;
+      const cleared = Boolean(box) && !textOf(box).trim() && !thumbnails().length && !removeButtons().length;
+      const error = new Error(`${why}. ` + (cleared ? 'chatcode took its message back out of the message box.'
+        : `Check the message box in the ${site} window, remove what chatcode left there, then send again.`) + obstacle());
+      if (cleared) error.stage = 'attachments';
+      throw error;
+    };
+    let attachedBy = ''; // the way of attaching that worked, for chatcode's log
+    if (images.length) {
+      const files = () => {
+        const transfer = new DataTransfer();
+        for (const { name, data, mime } of images) {
+          const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+          transfer.items.add(new File([bytes], name, { type: mime || 'image/jpeg' }));
+        }
+        return transfer;
+      };
+      // Whether a file input takes these files: by its accept list ("image/*", "image/png", ".txt"), or any without one.
+      const accepts = input => {
+        const kinds = input.accept.split(',').map(kind => kind.trim().toLowerCase()).filter(Boolean);
+        return !kinds.length || images.every(({ name, mime = 'image/jpeg' }) => kinds.some(kind =>
+          kind.startsWith('.') ? name.toLowerCase().endsWith(kind) : kind.endsWith('/*') ? mime.startsWith(kind.slice(0, -1)) : kind === mime));
+      };
+      let fileInput = null;
+      // Ways to attach the files, in order: paste them, as Ctrl+V does; put them in the page's own file input, as its
+      // "Attach files" dialog does; drop them on the message box. ChatGPT's new message box (Dec 2026) ignored a pasted
+      // picture. Each next way is tried only when the box shows nothing new after the one before, so no file goes twice.
+      // Each returns false when it cannot be tried here. (A page that takes a paste or a drop cancels the event.)
+      const ways = [
+        ['paste', () => {
+          editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files(), bubbles: true, cancelable: true }));
+          return true;
+        }],
+        ['file input', () => {
+          fileInput = [...composer.querySelectorAll('input[type=file]')]
+            .filter(el => !el.disabled && !el.hasAttribute('capture') && (el.multiple || images.length === 1) && accepts(el))
+            .sort((a, b) => Number(!a.accept) - Number(!b.accept))[0] || null;
+          if (!fileInput) return false;
+          fileInput.files = files().files;
+          fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        }],
+        ['drop', () => {
+          const data = files();
+          for (const type of ['dragenter', 'dragover', 'drop']) {
+            editor.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
+          }
+          return true;
+        }],
+      ];
+      // How much the box shows of anything attached: more than before tells that a way of attaching worked.
+      const signs = () => thumbnails().length + removeButtons().length + all(fileChipSelector, composer).length +
+        all(`${attachmentBox} *`, composer).length;
+      const baseline = signs(), attachedFrom = Date.now(), tried = [];
+      for (const [way, attach] of ways) {
+        if (attach() === false) continue;
+        tried.push(way);
+        // The box shows something of the files within moments, in a hidden window too: the waits here have the page
+        // draw (src/neon-page.js).
+        if (await waitFor(() => !ownsDraft() || signs() > baseline, 5000)) break;
+      }
+      if (tried.at(-1) === 'drop' && signs() <= baseline) {
+        editor.dispatchEvent(new DragEvent('dragleave', { dataTransfer: new DataTransfer(), bubbles: true }));
+      }
+      // Uploads take a while: the box shows each file at once, and marks it ready when it is on the site.
+      if (signs() > baseline) {
+        await waitFor(() => !ownsDraft() || imagesReady(), Math.max(5000, 40_000 - (Date.now() - attachedFrom)));
+      }
+      if (fileInput) {
+        try { fileInput.value = ''; } catch { /* the page took the input away */ }
+      }
+      if (!ownsDraft() || !imagesReady()) await takeBack(`${site} did not take all the attachments: ${attachmentState(tried)}`);
+      attachedBy = tried.at(-1);
     }
-    if (!submit) return { submitted: false, chat_path: start, image_count: images.length };
+    if (!submit) return { submitted: false, chat_path: start, image_count: images.length, ...(attachedBy ? { attached_by: attachedBy } : {}) };
     // Some sites take a moment to notice the draft: a send pressed at once may send nothing (Grok, Dec 2026).
     await sleep(500);
 
@@ -503,6 +610,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         : `${site} did not show the message as sent. Check the chat before sending it again.`,
         'acceptance');
     }
+    let attachmentsUnconfirmed = false;
     if (images.length) {
       const uploaded = 'img[src^="blob:"], img[src^="data:image/"], img[alt*="uploaded" i], ' +
         'img[alt*="image" i], img[alt*="attachment" i], img[src*="/estuary/"], img[src*="oaiusercontent.com/"]';
@@ -510,9 +618,11 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         const container = turn.closest('[data-local-conversation-user-anchor], [data-accepted-prompt-id], article, ' +
           '[data-testid^="conversation-turn-"]') || turn;
         const photos = all(uploaded, container).filter(img => img.complete && img.naturalWidth > 0);
-        return hasTextFiles(all(fileChipSelector, container)) && (!imageCount || photos.length === imageCount);
+        return hasTextFiles(all(fileChipSelector, container)) && (!imageCount || photos.length >= imageCount);
       }), 10_000);
-      if (!posted) fail('ChatGPT shows the sent text but could not confirm all attachments in that turn. Check the conversation before resending.');
+      // The message is in the conversation either way, so its answer is watched for: an error now would leave that answer
+      // unread, and the chat says so itself if it cannot see a file. chatcode tells the user.
+      attachmentsUnconfirmed = !posted;
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
     const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
@@ -720,7 +830,9 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     };
     watch().catch(() => {}); // The extension or tab may have closed during generation.
     // The leftover message that was replaced, for the terminal to mention.
-    return { submitted: true, chat_path: location.href, image_count: images.length, ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}) };
+    return { submitted: true, chat_path: location.href, image_count: images.length,
+      ...(leftover ? { cleared_draft: leftover.trim().slice(0, 200) } : {}), ...(attachedBy ? { attached_by: attachedBy } : {}),
+      ...(attachmentsUnconfirmed ? { attachments_unconfirmed: true } : {}) };
   } catch (error) {
     return { error: error.message || String(error), ...(error?.stage ? { stage: error.stage } : {}) };
   }
