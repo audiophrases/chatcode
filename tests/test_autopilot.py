@@ -2061,6 +2061,42 @@ def test_the_chat_window_can_be_shown_reloaded_or_opened_again_from_the_web_ui(t
     assert "show_chat" not in offered() and "reload_chat" not in offered()
 
 
+def test_the_web_ui_can_open_the_pc_browser_again_while_chrome_is_disconnected(tmp_path, clipboard_spy, monkeypatch):
+    # Remote: Chrome was closed on the PC, and nobody there can press [w].
+    from types import SimpleNamespace
+
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    log = session.chat_log
+    offered = lambda: [action for action, *_ in log.snapshot()["status"]["actions"]]
+    opened, works = [], [True]
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or works[0])
+    bridge.is_connected = False
+    assert "open_browser" not in offered()  # no web UI to open
+    session.workspace_ui = SimpleNamespace(url="http://127.0.0.1:5000")
+    assert "open_browser" in offered()
+    sections = {action: section for action, _, section in log.snapshot()["status"]["actions"]}
+    assert sections["open_browser"] == "Browser autopilot"
+
+    log.request_action("open_browser")
+    cli._deliver_web_messages(session)
+    assert opened == ["http://127.0.0.1:5000"]
+    assert log.snapshot()["entries"][-1]["text"].startswith("Opened chatcode's page in the browser on the PC.")
+
+    works[0] = False
+    log.request_action("open_browser")
+    cli._deliver_web_messages(session)
+    notice = log.snapshot()["entries"][-1]
+    assert notice["alert"] and notice["text"].startswith("Could not open the browser on the PC.")
+
+    # Once the extension is back, nothing more opens.
+    bridge.is_connected = True
+    assert "open_browser" not in offered()
+    log.request_action("open_browser")
+    cli._deliver_web_messages(session)
+    assert len(opened) == 2 and log.snapshot()["entries"][-1]["text"] == "The chatcode bridge extension is connected already."
+
+
 def test_a_message_chatcode_left_unsent_in_the_chat_is_replaced_and_mentioned(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge()
     bridge.cleared_draft = "# CHATCODE RELAY BOOTSTRAP (v1)\nWindows working directory: `D:/Admin/PINPLAY-QUIZZES`"

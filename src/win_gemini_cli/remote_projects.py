@@ -84,11 +84,13 @@ def projects(data: Path) -> dict[str, Path]:
 
 def launch(folder: Path, launch_id: str):
     # A real console lets the existing Windows relay poll the keyboard and handle mobile approvals.
+    # Open the web UI as a local start does: it starts Chrome when it is closed, and Chrome loads the bridge
+    # extension, which connects and opens the chat tab. Without it the relay only copies messages to the clipboard.
     executable = Path(sys.executable)
     if executable.name.lower() == "pythonw.exe":
         executable = executable.with_name("python.exe")
     return subprocess.Popen(
-        [str(executable), "-I", "-m", "win_gemini_cli", "--cwd", str(folder), "--no-open", "--mode", "tiered"],
+        [str(executable), "-I", "-m", "win_gemini_cli", "--cwd", str(folder), "--mode", "tiered"],
         env={**os.environ, "CHATCODE_LAUNCH_ID": launch_id},
         cwd=Path(sys.executable).parent, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )

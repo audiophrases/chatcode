@@ -27,7 +27,7 @@ GIT_ACTIONS = {
 
 REMOTE_CONTROLS = {
     "pause": "Pause autopilot", "resume": "Resume autopilot",
-    "show_chat": "Open chat on PC", "reload_chat": "Reload chat on PC",
+    "open_browser": "Reopen browser on PC", "show_chat": "Open chat on PC", "reload_chat": "Reload chat on PC",
     "resume_last": "Continue last chat", "retrieve": "Retrieve answer",
     "resend": "Resend last message", "new_chat": "Start a new chat",
     "finish": "Finish answer now",

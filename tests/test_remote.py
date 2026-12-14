@@ -61,6 +61,13 @@ def test_remote_boundaries(shared):
         assert c.post(route + "control", json={"action": "finish"}).is_success
         chat.describe = lambda: {}
         assert c.post(route + "control", json={"action": "finish"}).status_code == 409
+        # With Chrome closed on the PC, the phone can open the browser there again.
+        chat.known_actions |= {"open_browser"}
+        chat.describe = lambda: {"actions": [["open_browser"]]}
+        assert c.get(route + "chat").json()["status"]["controls"] == {"open_browser": "Reopen browser on PC"}
+        assert c.post(route + "control", json={"action": "open_browser"}).is_success
+        assert chat.take_actions() == ["open_browser"]
+        chat.describe = lambda: {}
         assert c.post(route + "chat", json={"text": "test"}).is_success
         assert chat.take()[0][1] == "test"
         assert c.get(route + "chat?since=1").json()["entries"] == []
@@ -162,6 +169,19 @@ def test_real_relay_share_flag_and_shutdown(tmp_path, monkeypatch, flags):
         assert cli.main(["--manual", "--no-bridge", "--no-clipboard-init", *flags,
                          "--no-open", "--cwd", str(tmp_path)]) == 0
         assert not hub.shared()
+
+
+def test_remote_launch_opens_the_pc_browser(tmp_path, monkeypatch):
+    # Without the web UI tab, a closed Chrome never starts: the extension cannot connect or open the chat tab.
+    from win_gemini_cli import cli, remote_projects
+
+    seen = {}
+    monkeypatch.setattr(remote_projects.subprocess, "Popen", lambda command, **kw: seen.update(command=command, **kw))
+    remote_projects.launch(tmp_path, "c" * 32)
+    command = seen["command"]
+    assert command[command.index("-m") + 1] == "win_gemini_cli" and seen["env"]["CHATCODE_LAUNCH_ID"] == "c" * 32
+    args = cli.build_arg_parser().parse_args(command[command.index("-m") + 2:])
+    assert not args.no_open and not args.no_ui and not args.no_bridge and Path(args.cwd) == tmp_path
 
 
 def test_private_https_origin_and_expiry(tmp_path):

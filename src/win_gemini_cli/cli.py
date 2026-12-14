@@ -1857,6 +1857,7 @@ WEB_ACTIONS = {
     "run_again": ("Run the repeated tool calls again", "Held tool calls"),
     "retag": ("Ask the chat to use this terminal's session tag", "Held tool calls"),
     "link_held": ("Link the chat that sent the held tool calls, and run them", "Held tool calls"),
+    "open_browser": ("Open this page in the PC's browser, to start Chrome", "Browser autopilot"),
     "resume": ("Turn the browser autopilot on", "Browser autopilot"),
     "pause": ("Turn the browser autopilot off", "Browser autopilot"),
 }
@@ -1867,6 +1868,13 @@ def _can_show_chat(session: RelaySession) -> bool:
     ap, bridge = session.autopilot, session.autopilot.bridge
     return (ap.linked and ap.provider != "clipboard" and bridge is not None and bridge.is_connected
             and bridge.supports(WINDOW_FEATURE))
+
+
+def _can_open_browser(session: RelaySession) -> bool:
+    """Whether opening the web UI in the PC's browser could bring the extension back: it is not connected, as when
+    Chrome is closed. From Remote nobody at the PC can press [w]."""
+    bridge = session.runner.ctx.bridge
+    return session.workspace_ui is not None and bridge is not None and not bridge.is_connected
 
 
 def _web_actions(session: RelaySession) -> list[list[str]]:
@@ -1888,6 +1896,7 @@ def _web_actions(session: RelaySession) -> list[list[str]]:
         "run_again": held is not None and held.reason == "repeat",
         "retag": held is not None and held.reason == "tag",
         "link_held": held is not None and held.reason == "unlinked",
+        "open_browser": _can_open_browser(session),
         "resume_last": _resume_offer(session) is not None,
     }
     return [[action, label, section] for action, (label, section) in WEB_ACTIONS.items() if available[action]]
@@ -1961,6 +1970,8 @@ def _web_action(session: RelaySession, action: str) -> None:
         _decide_held(session, action)
     elif action == "resume_last":
         _resume_last_chat(session)
+    elif action == "open_browser":
+        _open_browser(session)
     elif action == "show_chat":
         _show_chat(session)
     elif action == "reload_chat":
@@ -1970,6 +1981,24 @@ def _web_action(session: RelaySession, action: str) -> None:
             chat_log.submit("", new_chat=True)  # as the New chat button: the startup prompt, in a new chat
         except ValueError as exc:
             chat_log.add("notice", str(exc))
+
+
+def _open_browser(session: RelaySession) -> None:
+    """Open the web UI in the PC's default browser, as [w] does. That starts Chrome when it is closed; its extension
+    then connects, and the next message, or Show the chat window, finds this terminal's chat again."""
+    chat_log, ui = session.chat_log, session.workspace_ui
+    if not _can_open_browser(session):
+        chat_log.add("notice", "The chatcode bridge extension is connected already." if ui is not None
+                     else "This terminal has no web UI to open.")
+        return
+    if not webbrowser.open(ui.url):
+        console.print("[yellow]Could not open the browser on this PC.[/yellow]")
+        chat_log.add("notice", "Could not open the browser on the PC. Start Chrome there, or press W in the terminal.",
+                     alert=True)
+        return
+    console.print(f"[cyan]Opened {escape(ui.url)} in the browser to reconnect Chrome.[/cyan]")
+    chat_log.add("notice", "Opened chatcode's page in the browser on the PC. Once the chatcode bridge extension "
+                           "connects, messages go to the chat again.")
 
 
 def _show_chat(session: RelaySession) -> None:
