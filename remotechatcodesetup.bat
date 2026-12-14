@@ -250,7 +250,8 @@ echo   ChatCode Remote on %COMPUTERNAME%: %REMOTE_URL%
 echo ============================================================
 echo On your phone, signed in to Tailscale as %TS_USER%:
 echo   - Open %REMOTE_URL% in Chrome and choose Install.
-echo     Each PC has its own address, so each one gets its own app.
+echo     Each PC has its own address, so each one gets its own app, named after the PC.
+echo     To change the name, tap Rename PC on the Sessions screen before Install.
 echo On this PC:
 echo   - In each Chrome profile you use, load the chatcode bridge extension once:
 echo     chrome://extensions ^> Developer mode ^> Load unpacked ^> "%DEST%\chrome-extension"

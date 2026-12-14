@@ -4,7 +4,7 @@ body { margin:auto; max-width:760px; display:flex; flex-direction:column; height
 header,.bar,form { display:flex; align-items:center; gap:10px }
 header { padding:14px 16px; border-bottom:1px solid #30415b }
 header img { border-radius:24% }
-header strong { flex:1; white-space:nowrap; letter-spacing:-.4px }
+header strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:-.4px }
 header span,small { color:#76e3ce }
 button,input,textarea { font:inherit; border:1px solid #405572; border-radius:12px; color:inherit; background:#192b45; min-height:46px; padding:10px 13px }
 button { cursor:pointer; font-weight:600; font-size:14px }
@@ -12,7 +12,7 @@ button:disabled { opacity:.55 }
 button:active { background:#344c70 }
 .primary { background:#78e6cc; color:#0a2b31; border:0 }
 main { width:100%; padding:36px 20px; overflow:auto }
-#alert-info { font-size:14px; margin:4px 0 12px }
+#alert-info,#pc-info { font-size:14px; margin:4px 0 12px }
 #alerts[aria-pressed=true] { color:#78e6cc; border-color:#78e6cc }
 #login { max-width:480px; margin:4vh auto 0 }
 small,label { font-size:12px; font-weight:700; letter-spacing:1.2px }

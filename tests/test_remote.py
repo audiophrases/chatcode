@@ -184,6 +184,78 @@ def test_remote_launch_opens_the_pc_browser(tmp_path, monkeypatch):
     assert not args.no_open and not args.no_ui and not args.no_bridge and Path(args.cwd) == tmp_path
 
 
+def test_pc_names_tell_phone_apps_apart():
+    from win_gemini_cli.remote import clean_pc_name, default_pc_name
+
+    # Windows names new PCs DESKTOP-XXXXXXX and LAPTOP-XXXXXXXX; a name someone chose is kept.
+    assert default_pc_name("DESKTOP-IFDOQ0C") == "Desktop"
+    assert default_pc_name("laptop-ab12cd34") == "Laptop"
+    assert default_pc_name("Studio-PC") == "Studio-PC"
+    assert default_pc_name("DESKTOP-WITH-A-LONG-CUSTOM-NAME") == "DESKTOP-WITH-A-LONG-CUST"
+    assert default_pc_name("") == "PC"
+    assert clean_pc_name("  Living \t room  ") == "Living room"
+    for bad in ("", "   ", "x" * 25, "a\x00b", None, 5):
+        with pytest.raises(ValueError):
+            clean_pc_name(bad)
+
+
+def test_pc_name_in_manifest_access_and_rename(shared, monkeypatch):
+    from win_gemini_cli import remote
+
+    hub = shared[0]
+    monkeypatch.setattr(remote.socket, "gethostname", lambda: "LAPTOP-AB12CD34")
+    with httpx.Client(base_url=hub.origin, headers={"Origin": hub.origin}, trust_env=False) as c:
+        manifest = c.get("/manifest.webmanifest")
+        assert manifest.headers["content-type"] == "application/manifest+json"
+        assert manifest.json()["name"] == "ChatCode Laptop" and manifest.json()["short_name"] == "Laptop"
+        assert manifest.json()["display"] == "standalone" and len(manifest.json()["icons"]) == 4
+        assert c.get("/access").json() == {"owner": False, "pc": "Laptop"}
+        assert c.post("/name", json={"name": "Studio"}).status_code == 403
+        c.headers["Authorization"] = "Bearer " + c.post("/pair", json={"code": hub.code}).json()["token"]
+        assert c.post("/name", json={"name": "  Studio   PC "}).json() == {"pc": "Studio PC"}
+        for bad in ("x" * 25, "", 5):
+            assert c.post("/name", json={"name": bad}).status_code == 400
+        assert c.get("/manifest.webmanifest").json()["name"] == "ChatCode Studio PC"
+    with RemoteHub(hub.data, port=0) as restarted:
+        assert restarted.pc_name() == "Studio PC"
+    (hub.data / remote.NAME_FILE).write_text("not json", encoding="utf8")
+    assert hub.pc_name() == "Laptop"
+
+
+def test_phone_page_shows_and_renames_the_pc(shared, monkeypatch):
+    from playwright.sync_api import sync_playwright, expect
+    from win_gemini_cli import remote
+
+    chrome = next((Path(os.getenv("LOCALAPPDATA", "")) / "ms-playwright").glob("chromium-*/chrome-win64/chrome.exe"), None)
+    if not chrome:
+        pytest.skip("Needs Chromium")
+    hub = shared[0]
+    monkeypatch.setattr(remote.socket, "gethostname", lambda: "DESKTOP-ABCDEFG")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=str(chrome))
+        try:
+            page = browser.new_page(viewport={"width": 360, "height": 740}, has_touch=True, is_mobile=True)
+            page.set_default_timeout(5000)
+            page.goto(hub.origin)
+            expect(page.locator("header strong")).to_have_text("ChatCode Desktop")
+            expect(page).to_have_title("ChatCode Desktop")
+            page.fill("#code", hub.code)
+            page.click("#pair button")
+            page.once("dialog", lambda dialog: dialog.accept("Laptop"))
+            page.click("#rename")
+            # Outside the installed app the page reloads, so that Install reads the new name.
+            expect(page.locator("#pc-info")).to_contain_text("This PC is now Laptop.")
+            expect(page.locator("header strong")).to_have_text("ChatCode Laptop")
+            expect(page).to_have_title("ChatCode Laptop")
+            assert hub.pc_name() == "Laptop"
+            page.once("dialog", lambda dialog: dialog.accept("x" * 25))
+            page.click("#rename")
+            expect(page.locator("#error")).to_have_text("Name this PC with 1 to 24 characters.")
+            assert hub.pc_name() == "Laptop"
+        finally:
+            browser.close()
+
+
 def test_private_https_origin_and_expiry(tmp_path):
     with RemoteHub(tmp_path, port=0, hostname="desktop.example.ts.net") as hub:
         threading.Thread(target=hub.serve_forever, daemon=True).start()

@@ -8,7 +8,7 @@ const node = (tag, text) => {
 let current = "", revision = 0, generation = 0, timer, installPrompt;
 let token = localStorage.getItem("remoteToken") || "";
 const drafts = new Map(), commitDrafts = new Map();
-let owner = false, projects = [], starting = false;
+let owner = false, projects = [], starting = false, pcName = "";
 
 function error(text = "") {
   $("error").textContent = text;
@@ -416,6 +416,35 @@ $("leave").onclick = async () => {
     error("Local access cleared. Stop the hub on your PC to revoke access.");
   }
 };
+// Each PC has its own hub, page and phone app: its name tells them apart.
+function named(name) {
+  pcName = typeof name === "string" ? name : "";
+  $("pc-name").textContent = pcName || "Remote";
+  document.title = "ChatCode " + (pcName || "Remote");
+}
+const renamedNote = name => "This PC is now " + name + ". If its app is already on your home screen, it can keep " +
+  "the old name for a while: to rename it now, remove the app and install it again.";
+$("rename").onclick = async () => {
+  const name = prompt("Name this PC, for example Laptop or Desktop. Its phone app, page and alerts show this name.", pcName);
+  if (name === null || name.trim() === pcName) return;
+  error();
+  $("rename").disabled = true;
+  try {
+    named((await api("/name", {name})).pc);
+    if (matchMedia("(display-mode: standalone)").matches) {
+      $("pc-info").textContent = renamedNote(pcName);
+      $("pc-info").hidden = false;
+    } else {
+      // Chrome reads the manifest once per page load: reload so that Install uses the new name.
+      sessionStorage.setItem("renamed", pcName);
+      location.reload();
+    }
+  } catch (e) {
+    error(e.message);
+  } finally {
+    $("rename").disabled = false;
+  }
+};
 window.addEventListener("beforeinstallprompt", event => {
   event.preventDefault();
   installPrompt = event;
@@ -485,7 +514,15 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
   alertState(false, "Cannot register notifications. Reload to try again."));
 async function connect() {
   try {
-    owner = (await api("/access")).owner;
+    const access = await api("/access");
+    owner = access.owner;
+    named(access.pc);
+    const renamed = sessionStorage.getItem("renamed");
+    if (renamed) {
+      sessionStorage.removeItem("renamed");
+      $("pc-info").textContent = renamedNote(renamed);
+      $("pc-info").hidden = false;
+    }
     if (owner) { token = "tailscale"; setupAlerts(); }
     show();
   } catch (e) {

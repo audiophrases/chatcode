@@ -118,6 +118,8 @@ class PushAlerts:
         return {"enabled": True}
 
     def send(self, device, payload):
+        # The title names the PC, so alerts from several PCs' hubs can be told apart.
+        payload = {**payload, "title": "ChatCode " + self.hub.pc_name()}
         with PushSession() as session:
             webpush(subscription_info=device, data=json.dumps(payload), requests_session=session,
                     vapid_private_key=self.signing_key(), vapid_claims={"sub": "https://localhost"},

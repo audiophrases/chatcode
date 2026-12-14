@@ -192,7 +192,9 @@ To use one-time pairing instead, omit `--remote-owner`. Enter the printed code w
 
 ### Set up another PC
 
-Each PC runs its own hub at its own address, `https://<pc-name>.<tailnet>.ts.net:8443`, so the phone gets one app per PC. To set up a PC, open PowerShell on it and run:
+Each PC runs its own hub at its own address, `https://<pc-name>.<tailnet>.ts.net:8443`, so the phone gets one app per PC. Each app is named after its PC, as are its page and its alerts: **ChatCode Desktop** or **ChatCode Laptop** when Windows chose the computer name (DESKTOP-… or LAPTOP-…), otherwise **ChatCode** and the computer name. To change it, tap **Rename PC** on the Sessions screen before you choose **Install**. The home-screen label shows the PC's name alone, because launchers cut longer labels. An app that is already installed can keep its old name for a while; remove it and install it again to rename it at once.
+
+To set up a PC, open PowerShell on it and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/audiophrases/chatcode/master/remotechatcodesetup.bat -OutFile "$env:TEMP\remotechatcodesetup.bat"; & "$env:TEMP\remotechatcodesetup.bat"

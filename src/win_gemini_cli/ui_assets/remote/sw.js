@@ -15,9 +15,9 @@ const alerts = {
   attention: "A session needs your attention.",
 };
 self.addEventListener("push", event => {
-  const {kind, session} = event.data.json();
+  const {kind, session, title} = event.data.json();
   if (!Object.hasOwn(alerts, kind)) return;
-  event.waitUntil(self.registration.showNotification("ChatCode", {
+  event.waitUntil(self.registration.showNotification(typeof title === "string" && title.slice(0, 40) || "ChatCode", {
     body: alerts[kind], icon: "/192.png", tag: kind + "-" + (session || "test"),
     data: {session}, renotify: true,
   }));

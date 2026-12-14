@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -42,8 +43,25 @@ def available_controls(status):
 
 
 FILES = {"/git.js": ("git.js", "text/javascript"), "/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
-         "/remote.css": ("remote.css", "text/css"), "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+         "/remote.css": ("remote.css", "text/css"),
          "/sw.js": ("sw.js", "text/javascript"), "/192.png": ("192.png", "image/png"), "/512.png": ("512.png", "image/png")}
+
+NAME_FILE = "remote-name.json"
+NAME_LIMIT = 24
+
+
+def default_pc_name(host=None):
+    """Windows names a new PC DESKTOP-XXXXXXX or LAPTOP-XXXXXXXX; those become Desktop or Laptop."""
+    host = host if host is not None else socket.gethostname()
+    match = re.fullmatch(r"(desktop|laptop)-[a-z0-9]{5,10}", host, re.IGNORECASE)
+    return match[1].capitalize() if match else host[:NAME_LIMIT] or "PC"
+
+
+def clean_pc_name(value):
+    name = " ".join(value.split()) if isinstance(value, str) else ""
+    if not name or len(name) > NAME_LIMIT or not name.isprintable():
+        raise ValueError(f"Name this PC with 1 to {NAME_LIMIT} characters.")
+    return name
 
 
 class RemoteHub(ThreadingHTTPServer):
@@ -75,6 +93,31 @@ class RemoteHub(ThreadingHTTPServer):
         if self.alerts:
             self.alerts.stop.set()
         super().server_close()
+
+    def pc_name(self):
+        # Each PC's phone app, page and alerts carry its name, so apps for several PCs can be told apart.
+        try:
+            return clean_pc_name(json.loads((self.data / NAME_FILE).read_text("utf8"))["name"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return default_pc_name()
+
+    def rename(self, value):
+        name = clean_pc_name(value)
+        path = self.data / NAME_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"name": name}), encoding="utf8")
+            tmp.replace(path)
+        return name
+
+    def manifest(self):
+        manifest = json.loads((ASSETS / "remote" / "manifest.webmanifest").read_text("utf8"))
+        name = self.pc_name()
+        # Launchers cut home-screen labels at about 12 characters, which would leave "ChatCode…" on every
+        # PC's app. The label shows the PC's name alone beside the ChatCode icon.
+        manifest.update(name="ChatCode " + name, short_name=name)
+        return manifest
 
     def shared(self):
         found = {}
@@ -141,17 +184,20 @@ class RemoteRequest(WorkspaceRequest):
             if not write and url.path in FILES:
                 name, mime = FILES[url.path]
                 return self.respond(200, (ASSETS / "remote" / name).read_bytes(), mime)
+            if not write and url.path == "/manifest.webmanifest":
+                # Chrome fetches the manifest without the page's headers; it holds only the PC's name.
+                return self.respond(200, json.dumps(hub.manifest()).encode(), "application/manifest+json")
             if hub.owner:
                 # Serve removes client-supplied identity headers and supplies the signed-in user.
                 if (self.headers.get_all("Tailscale-User-Login") != [hub.owner]
                         or self.headers.get("X-ChatCode-Remote") != "1"):
                     return self.refuse("Connect through Tailscale using the PC owner's account.")
                 if not write and url.path == "/access":
-                    return self.respond(200, {"owner": True})
+                    return self.respond(200, {"owner": True, "pc": hub.pc_name()})
                 if url.path in ("/pair", "/disconnect"):
                     return self.refuse("This hub uses Tailscale account access.")
             elif not write and url.path == "/access":
-                return self.respond(200, {"owner": False})
+                return self.respond(200, {"owner": False, "pc": hub.pc_name()})
             if write and url.path == "/pair":
                 body = self.read_object(1024)
                 if body is None:
@@ -181,6 +227,11 @@ class RemoteRequest(WorkspaceRequest):
                     return
                 hub.token = ""
                 return self.respond(200, {"ok": True})
+            if write and url.path == "/name":
+                body = self.read_object(1024)
+                if body is None:
+                    return
+                return self.respond(200, {"pc": hub.rename(body.get("name"))})
             if write and url.path == "/folders":
                 body = self.read_object(131072)
                 if body is None:

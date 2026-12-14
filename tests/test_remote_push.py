@@ -38,6 +38,7 @@ def test_owner_push(tmp_path, monkeypatch):
         hub.alerts.stop.set()
         hub.alerts.worker.join()
         hub.alerts.stop.clear()
+        hub.rename("Studio")
         ui.share_id = "a" * 32
         item = SimpleNamespace(share_id=ui.share_id, shared_port=ui.server_port)
         for server in (hub, ui):
@@ -53,7 +54,8 @@ def test_owner_push(tmp_path, monkeypatch):
                 assert client.post("/push", json={"subscription":invalid, "enabled":True}).status_code == 400
                 response = client.post("/push", json={"subscription":sub, "enabled":True})
                 assert response.json() == {"enabled":True}, response.text
-                assert sent == [{"kind":"test"}]
+                # The title names the PC, so alerts from several PCs can be told apart.
+                assert sent == [{"kind":"test", "title":"ChatCode Studio"}]
                 chat.ask(options=["yes", "no"], web=True)
                 chat.add("assistant", "secret", final=True)
                 chat.add("notice", "private filename", alert=True)
@@ -61,7 +63,8 @@ def test_owner_push(tmp_path, monkeypatch):
                 hub.alerts.check(item)
                 hub.alerts.check(item)
                 assert sorted(sent[1:], key=lambda msg: msg["kind"]) == [
-                    {"kind":kind, "session":ui.share_id} for kind in ("approval", "attention", "finished")]
+                    {"kind":kind, "session":ui.share_id, "title":"ChatCode Studio"}
+                    for kind in ("approval", "attention", "finished")]
                 with RemoteHub(tmp_path, port=0, hostname="pc.test.ts.net", owner=owner) as restarted:
                     assert restarted.alerts.public_key() == key
                     assert restarted.alerts.register({"subscription":sub})["enabled"]
@@ -96,20 +99,24 @@ def test_phone_notification_opens_session(tmp_path):
             worker = page.context.service_workers[0]
             target = worker.evaluate("""async sid => {
               let shown, target;
-              self.registration.showNotification = async (_, options) => { shown = options; };
+              const titles = [];
+              self.registration.showNotification = async (name, options) => { titles.push(name); shown = options; };
               self.clients.openWindow = async url => { target = url; };
-              const push = new Event("push");
-              push.data = {json: () => ({kind:"approval", session:sid})};
-              push.waitUntil = () => {};
-              self.dispatchEvent(push);
+              for (const data of [{kind:"test"}, {kind:"approval", session:sid, title:"ChatCode Laptop"}]) {
+                const push = new Event("push");
+                push.data = {json: () => data};
+                push.waitUntil = () => {};
+                self.dispatchEvent(push);
+              }
               const click = new Event("notificationclick");
               click.notification = {data:shown.data, close:() => {}};
               click.waitUntil = () => {};
               self.dispatchEvent(click);
-              return [shown.body, target];
+              return [titles, shown.body, target];
             }""", sid)
-            assert target == ["A tool needs your approval.", "/#session=" + sid]
-            page.goto(hub.origin + target[1])
+            # An older hub sends no title.
+            assert target == [["ChatCode", "ChatCode Laptop"], "A tool needs your approval.", "/#session=" + sid]
+            page.goto(hub.origin + target[2])
             expect(page.locator("#project")).to_have_text("Project")
         finally:
             browser.close()
