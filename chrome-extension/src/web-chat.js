@@ -211,7 +211,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       fail(`${site} is still answering. No new message was sent.`, 'before-typing');
     }
     // A chat just opened in a minimized window can take a while to draw its page.
-    const editor = await waitFor(getEditor, 20_000);
+    let editor = await waitFor(getEditor, 20_000);
     if (location.href !== start) fail(`The ${site} tab changed address while waiting for the message box.`, 'before-typing');
     if (!editor) {
       const why = obstacle();
@@ -333,7 +333,25 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         editor.dispatchEvent(new Event('input', { bubbles: true }));
       }
     }
-    const ownsDraft = () => location.href === start && getEditor() === editor && normalize(textOf(editor)) === normalize(value);
+    const richEditor = editor.isContentEditable;
+    const expectedDraft = normalize(value);
+    const draftProblem = () => {
+      if (location.href !== start) return 'the tab changed address';
+      const current = getEditor();
+      if (!current) return 'the message box disappeared';
+      // ChatGPT can rebuild its rich-text editor after input. Only follow a replacement
+      // inside the original composer, and only after checking the entire draft.
+      if (current !== editor && (!chatgpt || editor.isConnected || !composer.contains(current) ||
+          !richEditor ||
+          !current.isContentEditable || current.matches('[data-codex-composer="true"]') !== editor.matches('[data-codex-composer="true"]'))) {
+        return 'the message box changed';
+      }
+      const actual = normalize(textOf(current));
+      if (actual !== expectedDraft) return `the draft changed (${actual.length} of ${expectedDraft.length} normalized characters)`;
+      editor = current;
+      return '';
+    };
+    const ownsDraft = () => !draftProblem();
     if (!ownsDraft()) fail(`${site}'s message box did not take the whole message.`);
     const imagesReady = () => {
       if (!images.length) return true;
@@ -377,13 +395,16 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       return [];
     };
     const send = await waitFor(() => {
+      // Resolve a remounted editor before looking for its form and send button.
+      if (chatgpt && !editor.isConnected && !ownsDraft()) return null;
       const buttons = sendButtons();
       if (buttons.length > 1) throw new Error(`More than one send button matched on ${site}. Set the send button selector.`);
       // No send button at all: most chats send on Enter.
       if (!codexComposer && !images.length && !buttons.length && Date.now() - waitedFrom >= 1000) return 'enter';
       return buttons.find(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
     }, images.length || codexComposer ? 15_000 : 4000);
-    if (!ownsDraft()) fail(`Could not confirm the same message box still holds the full draft on ${site}.`);
+    const problem = draftProblem();
+    if (problem) fail(`Could not confirm the full draft on ${site} because ${problem}.`);
     if (!imagesReady()) fail(`${site} no longer shows all attachments ready to send.`);
     if (busy()) fail(`${site} started answering before the draft could be sent.`);
     if (!send) fail(`${site}'s send button did not become available for the draft.`);

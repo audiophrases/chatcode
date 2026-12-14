@@ -407,7 +407,8 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
       <button type="button" id="action" aria-label="Start Voice">Voice</button></div></form></main>
     <script>
     window.submissions = 0;
-    const thread = document.getElementById('thread'), editor = document.querySelector('.ProseMirror');
+    const thread = document.getElementById('thread');
+    let editor = document.querySelector('.ProseMirror');
     const action = document.getElementById('action'), cards = document.getElementById('cards');
     const make = (tag, text, attrs = {}) => {
       const el = document.createElement(tag);
@@ -461,7 +462,14 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
     for (let i = 1; i <= 3; i++) thread.append(turn('earlier-' + i, 'Earlier question ' + i, 'Earlier answer ' + i));
     const ready = () => action.setAttribute('aria-label', editor.innerText.trim() ? 'Send prompt' : 'Start Voice');
     editor.addEventListener('input', ready);
-    editor.addEventListener('paste', event => {
+    // Rebuild the editor after the bridge's initial draft check, preserving its contents.
+    editor.addEventListener('input', () => setTimeout(() => {
+      const replacement = editor.cloneNode(true);
+      editor.replaceWith(replacement);
+      editor = replacement;
+      editor.addEventListener('input', ready);
+    }, 50), {once: true});
+    cards.parentElement.addEventListener('paste', event => {
       event.preventDefault();
       for (const file of event.clipboardData.files) {
         const card = make('span', undefined, { class: 'group/resource-card' });
