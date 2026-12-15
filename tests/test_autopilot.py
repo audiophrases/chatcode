@@ -1043,6 +1043,9 @@ def test_testing_loop_continues_after_progress_and_stops_at_final_report(tmp_pat
     assert "win-gemini-ok" in bridge.sent[-1]["text"]
     cli._handle_chat_reply(session, _reply(code='{"final_answer":"Blocked: the app has no screen."}'))
     assert not session.testing_task and len(bridge.sent) == 3
+    from win_gemini_cli.remote_push import event_kind
+    answers = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"]
+    assert [event_kind(e) for e in answers] == [None, "finished"]
 
 
 def test_stale_replies_and_cross_source_duplicates():
@@ -1210,6 +1213,22 @@ def test_final_answer_is_shown_and_nothing_is_sent(tmp_path: Path, clipboard_spy
     out = capsys.readouterr().out
     assert "The repo has 3 files [/bold] and a README." in out and "Reply complete" in out
     assert bridge.sent == [] and clipboard_spy == []
+    from win_gemini_cli.remote_push import event_kind
+    answer = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"][-1]
+    assert answer["final"] is True and event_kind(answer) == "finished"
+
+
+def test_plain_answer_after_tool_results_triggers_completion_alert(tmp_path, clipboard_spy):
+    from win_gemini_cli.remote_push import event_kind
+    bridge = FakeNeonBridge()
+    session = _session(tmp_path, bridge)
+    cli._handle_chat_reply(session, _reply(code=CALL_JSON))
+    assert session.runner.total_calls == 1
+    assert not any(event_kind(e) == "finished" for e in session.chat_log.snapshot()["entries"])
+    cli._handle_chat_reply(session, _reply("Done. The task is complete.", turn_id="t2"))
+    finished = [e for e in session.chat_log.snapshot()["entries"] if event_kind(e) == "finished"]
+    assert len(finished) == 1 and finished[0]["text"] == "Done. The task is complete."
+    assert len(bridge.sent) == 1
 
 
 def test_an_answer_the_page_gave_as_markdown_is_shown_formatted(tmp_path: Path, clipboard_spy: list[str], capsys):
@@ -1221,6 +1240,7 @@ def test_an_answer_the_page_gave_as_markdown_is_shown_formatted(tmp_path: Path, 
     cli._handle_chat_reply(session, _reply(code='{"final_answer": "**Done**: 2 files.\\nNo errors."}', turn_id="t3"))
     first, older, final = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"]
     assert first["text"] == markdown
+    assert first["final"] is True and older["final"] is True
     html = first["html"]
     assert "<h2>Files</h2>" in html and '<th class="align-right">Records</th>' in html and "style=" not in html
     assert "<td><code>a.csv</code></td>" in html and "Not &lt;b&gt;bold&lt;/b&gt;" in html  # the page's HTML is text
@@ -2773,3 +2793,4 @@ def test_visuals_and_commentary_survive_browser_tool_reply(tmp_path, clipboard_s
                                      "code_blocks": [{"code": CALL_JSON}]})
     answer = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"][-1]
     assert answer["visuals"] == [src] and answer["text"] == "**93%** drafted."
+    assert not answer.get("final")

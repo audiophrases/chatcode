@@ -1222,11 +1222,12 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     if parsed.kind == "ignored":
         if source == "browser":
             _print_chat_answer(text, markdown=markdown)
+            continuing = session.testing_task and session.autopilot.active
             if markdown.strip():
-                chat_log.add("assistant", markdown.strip(), markdown=True, **media)
+                chat_log.add("assistant", markdown.strip(), markdown=True, final=not continuing, **media)
             else:
-                chat_log.add("assistant", text.strip(), **media)
-            if session.testing_task and session.autopilot.active:
+                chat_log.add("assistant", text.strip(), final=not continuing, **media)
+            if continuing:
                 followup = _format_followup_task(
                     "Send the next tool calls, or return JSON with final_answer and the evidence or blocker.", runner.ctx)
                 _deliver(session, followup, "the testing follow-up", automatic=True)
