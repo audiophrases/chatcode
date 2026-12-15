@@ -229,10 +229,19 @@ function transcript(data) {
     if (old) old.replaceWith(card);
     else box.append(card);
   }
+  const draft = status.waiting?.draft;
+  const previous = $("entry-draft");
+  const draftChanged = draft !== previous?.dataset.text;
+  if (draft && (draftChanged || data.entries.length)) {
+    const card = message({id: "draft", role: "assistant", state: "writing", text: draft}, current);
+    card.dataset.text = draft;
+    previous?.remove();
+    box.append(card);
+  } else if (!draft) previous?.remove();
   while (box.childElementCount > 200) box.firstElementChild.remove();
   // Rebuilt only when something changed, so that a button is not replaced under a finger.
   if (changed || data.entries.length) noticeActions();
-  if (follow && data.entries.length) box.scrollTop = box.scrollHeight;
+  if (follow && (data.entries.length || draftChanged)) box.scrollTop = box.scrollHeight;
   revision = data.rev;
   $("send").disabled = $("composer").dataset.busy === "1";
 }

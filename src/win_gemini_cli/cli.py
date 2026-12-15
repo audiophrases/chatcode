@@ -1485,9 +1485,12 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     pending = session.chat_log.pending_target()
     target = ap.target
     waiting = ap.waiting()
+    report = (waiting or {}).get("report") or {}
+    draft = report.get("text") if report.get("chars") else None
     return {"delivery": via, "label": label, "mode": session.runner.mode.value, "pair": _pair_status(session),
             # stalled: the page has said nothing for minutes, which the phone's alerts report.
-            "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"],
+            "waiting": {**({"draft": draft} if isinstance(draft, str) and draft else {}),
+                        "text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"],
                         "stalled": bool(waiting["reports"] and waiting["silent"] >= STALL_ALERT_SEC)} if waiting else None,
             "actions": _web_actions(session),
             "paused": not ap.enabled and _can_switch_autopilot(session) is None,
@@ -2344,12 +2347,10 @@ def _waiting_text(name: str, waiting: dict[str, Any]) -> str:
         if report.get("busy"):
             return f"{name} is working on an answer ({waited}): no answer text on its page yet."
         return f"No answer from {name} on its page yet ({waited})."
-    text = " ".join(str(report.get("text") or "").split())
-    found = f' It starts: "{text[:100]}{"…" if len(text) > 100 else ""}"' if text else ""
     if report.get("busy"):
-        return f"{name} is answering ({waited}): {chars:,} characters so far, and it shows a stop button.{found}"
+        return f"{name} is answering ({waited}): {chars:,} characters so far, and it shows a stop button."
     return (f"{name}'s answer has {chars:,} characters ({waited}). It counts as finished once it stops changing for "
-            f"3 seconds.{found}")
+            "3 seconds.")
 
 
 def _read_multiline_from_stdin() -> str:

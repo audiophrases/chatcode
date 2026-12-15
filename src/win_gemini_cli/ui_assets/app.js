@@ -606,16 +606,26 @@ function renderChat(changed = []) {
     const [id, element] = chat.nodes.entries().next().value;
     element.remove(); chat.nodes.delete(id); chat.entries.delete(id);
   }
-  const placeholder = log.querySelector(".chat-empty");
-  if (!chat.nodes.size && !placeholder) log.replaceChildren(chatPlaceholder());
-  else if (chat.nodes.size && placeholder) placeholder.remove();
-  else if (placeholder && changed === true) placeholder.replaceWith(chatPlaceholder());
-  if (nearBottom) log.scrollTop = log.scrollHeight;
-
   const status = chat.status || {};
   // While the chat site's answer is awaited: what its page shows so far, and a way to stop waiting. Or, with the
   // browser autopilot off, a way to turn it back on.
   const waiting = chat.available && status.waiting;
+  // Keep the draft outside the revision history, unread counts and saved messages.
+  let draft = log.querySelector(".chat-draft");
+  if (waiting?.draft) {
+    if (!draft) {
+      draft = node("div", "msg assistant chat-draft");
+      draft.append(node("div", "msg-body"), node("div", "msg-meta", "Assistant · Writing…"));
+    }
+    const body = draft.firstElementChild;
+    if (body.textContent !== waiting.draft) body.textContent = waiting.draft;
+    if (log.lastElementChild !== draft) log.append(draft);
+  } else draft?.remove();
+
+  const placeholder = log.querySelector(".chat-empty");
+  if (chat.nodes.size || waiting?.draft) placeholder?.remove();
+  else if (!placeholder || changed === true) log.replaceChildren(chatPlaceholder());
+
   const paused = chat.available && !waiting && status.paused;
   const retrieve = chat.available && (status.actions || []).some(([action]) => action === "retrieve");
   // Above the message box, when messages do not go straight into the chat the strip above names: where they go
@@ -642,6 +652,7 @@ function renderChat(changed = []) {
       button.disabled = Boolean(chat.acting);
     }
   }
+  if (nearBottom) log.scrollTop = log.scrollHeight;
   if (!waiting) chat.finishing = false;
   $("chat-finish").disabled = Boolean(chat.finishing);
   const last = Math.max(0, ...chat.entries.keys());

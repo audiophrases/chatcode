@@ -499,12 +499,13 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     assert waiting()["text"] == "ChatGPT is working on an answer (0 s): no answer text on its page yet."
     long = "Here is what\n\n" + "x" * 120
     ap.note_progress({**report, "chars": len(long), "text": long, "code_blocks": []})
-    assert waiting()["text"] == ('ChatGPT is answering (0 s): 134 characters so far, and it shows a stop button. '
-                                 f'It starts: "Here is what {"x" * 87}…"')
+    assert waiting()["draft"] == long
+    assert waiting()["text"] == "ChatGPT is answering (0 s): 134 characters so far, and it shows a stop button."
     ap.note_progress({**report, "chars": 12, "text": "Here is what", "code_blocks": []})
     ap.note_progress({**report, "chars": 12, "busy": False})  # the answer has not changed since: its text stays
     assert waiting()["text"] == ('ChatGPT\'s answer has 12 characters (0 s). It counts as finished once it stops '
-                                 'changing for 3 seconds. It starts: "Here is what"')
+                                 'changing for 3 seconds.')
+    assert waiting()["draft"] == "Here is what"
     ap.sent_at -= 75
     ap.progress_at -= 12  # the page has not reported for 12 seconds
     assert waiting()["text"].startswith("ChatGPT's page stopped reporting 12 s ago: it may have reloaded.")
