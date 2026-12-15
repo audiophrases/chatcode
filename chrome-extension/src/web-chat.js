@@ -6,7 +6,8 @@
 //   ChatGPT takes a message back, with "Sign in to continue"). That report is marked `paused`: chatcode waits for
 //   the user and does not send the message again;
 // - the tab went to another conversation;
-// - no answer could be found on the page within 3 minutes, or none finished within 10.
+// - no answer could be found on the page within 3 minutes, or none finished within 10 (marked `timed_out`; the
+//   watch goes on past 10 minutes while the page still works on the answer, for up to an hour).
 // With retrieve=true it only reads a completed reply to the latest, exactly matching message.
 // While it waits it reports what it sees (wg:chat-progress). chatcode's "Use the answer so far" sets
 // __webAIChatFinish to the delivery's id (src/background.js), and the answer then on the page is reported as it is.
@@ -764,13 +765,18 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       }
     };
     const watchUntilAnswered = async () => {
-      const deadline = Date.now() + 10 * 60_000;
+      // A long answer, such as whole files written out (ChatGPT, Dec 2026), can take more than 10 minutes. After 10
+      // minutes the watch goes on while the page still works on it (its answer grows, or it shows a stop button),
+      // and stops once it has made no progress for 2 minutes, or after an hour. Either way chatcode then looks for
+      // the answer below the message from time to time (timed_out), rather than taking the message as dropped.
+      const started = Date.now(), deadline = started + 10 * 60_000, lastChance = started + 60 * 60_000;
       let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
       let completeBatch = '', completeSince = 0;
       let awaySince = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
-        if (Date.now() > deadline) {
-          await report({ error: `${site} did not finish an answer within 10 minutes.` });
+        if (Date.now() > deadline && (Date.now() - since >= 2 * 60_000 || Date.now() > lastChance)) {
+          const minutes = Math.round((Date.now() - started) / 60_000);
+          await report({ error: `${site} did not finish an answer within ${minutes} minutes.`, timed_out: true });
           return;
         }
         // Pages re-render as they settle (a new chat's page may show the message twice, or not at all, for a moment),

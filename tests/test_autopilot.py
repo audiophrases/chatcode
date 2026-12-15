@@ -666,6 +666,54 @@ def test_auto_recovery_retries_without_resending(tmp_path, clipboard_spy):
     assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
 
 
+def test_an_answer_that_outlasts_the_watch_is_found_even_after_a_resend_finds_the_chat_answering(tmp_path, clipboard_spy):
+    """Live, Dec 15 2026: ChatGPT took more than 10 minutes to write an answer of whole files. The watch gave up, and
+    chatcode took the message as dropped; a resend found ChatGPT still answering, and that ended the looking for the
+    answer, which then sat finished on the page for an hour."""
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    ap = session.autopilot
+    ap.note_reply({})
+    result = "[WINDOWS TOOL RESULT | chatcode-relay/v1]\n\nStaged sail, sailing and row."
+    assert cli._deliver(session, result, "[WINDOWS TOOL RESULT]", automatic=True) == "browser"
+    delivery = ap.pending_delivery
+    assert delivery and not clipboard_spy
+
+    # The watch ends before the answer does: chatcode keeps looking for it, copies nothing, and does not offer to send
+    # the message again, which would find the chat still answering.
+    cli._handle_chat_reply(session, {"provider": "web", "tab": {"id": ap.tab_id}, "chat_path": "https://chatgpt.com/c/1",
+                                     "delivery_id": delivery, "finished_at": time.time() * 1000,
+                                     "error": "ChatGPT did not finish an answer within 62 minutes.", "timed_out": True})
+    notice = session.chat_log.snapshot()["entries"][-1]
+    assert notice["text"] == ("ChatGPT did not finish an answer within 62 minutes. chatcode stopped watching the answer "
+                              "as it comes, and now looks for it below the message every 30 seconds, for up to 20 "
+                              "minutes, without sending anything again.")
+    assert notice["actions"] == ["retrieve", "show_chat"] and not notice.get("alert") and not clipboard_spy
+    assert ap.pending_delivery is None and ap.recover_after is not None and ap.retrieve_needed
+    assert '"event": "answer_timed_out"' in session.runner.log_path.read_text(encoding="utf-8")
+    # An older extension says the same without timed_out.
+    assert cli._ANSWER_TIMED_OUT.search("ChatGPT did not finish an answer within 10 minutes.")
+
+    ap.recover_after = 0
+    bridge.fail_retrieve = ("The chat is still answering. Try again when it has finished.", {})
+    cli._try_auto_recovery(session)
+    assert bridge.methods[-1] == "chat.retrieve"
+    # Sent again from the menu, it is not typed in: the chat is still answering ...
+    bridge.fail, bridge.fail_data = "ChatGPT is still answering. No new message was sent.", {"stage": "before-typing"}
+    cli._web_action(session, "resend")
+    assert bridge.methods[-1] == "chat.send"
+    # ... and the looking goes on: once the answer is complete, it is found.
+    assert ap.recover_after is not None and ap.recovery_attempts == 1
+    assert "finds the answer below it by itself" in session.chat_log.snapshot()["entries"][-1]["text"]
+    bridge.fail = bridge.fail_data = bridge.fail_retrieve = None
+    ap.recover_after = 0
+    cli._try_auto_recovery(session)
+    assert bridge.methods[-1] == "chat.retrieve"
+    assert session.chat_log.snapshot()["entries"][-1]["text"] == "Recovered answer."
+
+
 def test_web_duplicate_detection_preserves_spaces_inside_arguments():
     ap = ChatAutopilot(FakeNeonBridge(), provider="web")
     assert not ap.seen_from_other_source(CALL_JSON, "clipboard")

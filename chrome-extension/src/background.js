@@ -1607,7 +1607,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       send(link, { type: 'event', event: 'chat_reply', data: {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id, finished_at: Date.now(),
         // paused: the page could not find the message again, and nothing is to be sent again without the user.
-        ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}) }
+        // timed_out: the answer did not finish while watched; it may still come, below the message.
+        ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}), ...(msg.timed_out === true ? { timed_out: true } : {}) }
           : { text: msg.text, code_blocks: msg.code_blocks, markdown: typeof msg.markdown === 'string' ? msg.markdown : '' }),
       } });
     }

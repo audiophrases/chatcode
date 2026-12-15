@@ -1,6 +1,7 @@
 """Exercise the unpacked extension against a local, non-Gemini single-page chat."""
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -1039,6 +1040,86 @@ def test_a_message_gone_from_a_chatgpt_page_is_looked_for_again_before_anything_
     else:
         assert reply["text"] == "Answer to " + text and "error" not in reply
         assert in_view  # the user's earlier place gave way to the answer
+
+
+# A chatgpt.com stand-in whose answer takes as long as the test says: it shows a stop button until done() is called.
+# Its clock (Date.now) runs as far ahead as the test moves window.skew.
+LONG_ANSWER_PAGE = """<!doctype html><meta charset="utf-8">
+    <main><div id="thread"></div>
+    <form id="composer"><textarea id="prompt-textarea"></textarea><button type="submit" data-testid="send-button">Send</button></form></main>
+    <script>
+    const realNow = Date.now.bind(Date);
+    window.skew = 0;
+    Date.now = () => realNow() + window.skew;
+    const thread = document.getElementById('thread'), editor = document.getElementById('prompt-textarea');
+    let answer, stop;
+    window.write = text => { answer.textContent = text; };
+    window.done = text => { answer.textContent = text; stop.remove(); };
+    document.getElementById('composer').onsubmit = event => {
+        event.preventDefault();
+        const mine = document.createElement('article');
+        mine.innerHTML = '<div data-message-author-role="user"></div>';
+        mine.firstChild.textContent = editor.value;
+        editor.value = '';
+        const theirs = document.createElement('article');
+        theirs.innerHTML = '<div data-message-author-role="assistant"></div>';
+        answer = theirs.firstChild;
+        stop = document.createElement('button');
+        stop.type = 'button';
+        stop.dataset.testid = 'stop-button';
+        stop.textContent = 'Stop';
+        thread.append(mine, theirs);
+        document.getElementById('composer').append(stop);
+    };
+    </script>"""
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_an_answer_still_being_written_after_ten_minutes_is_waited_for(finishes):
+    """Live, Dec 15 2026: ChatGPT wrote whole files into its answers and took more than 10 minutes over one. The watch
+    gave up at 10 minutes and chatcode took the message as dropped. It now waits while the page still works on the
+    answer, for up to an hour, and says when it stopped watching an answer that may still come (timed_out)."""
+    script = (Path(__file__).resolve().parents[1] / "chrome-extension/src/web-chat.js").read_text(encoding="utf-8")
+    text = "[WINDOWS TOOL RESULT | chatcode-relay/v1]\nshell ok: 3 files"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+        try:
+            page = browser.new_page()
+            page.route("https://chatgpt.com/__chatcode/web-chat.js",
+                       lambda route: route.fulfill(content_type="text/javascript", body=script))
+            page.route("https://chatgpt.com/c/**", lambda route: route.fulfill(content_type="text/html", body=LONG_ANSWER_PAGE))
+            page.goto("https://chatgpt.com/c/42")
+            sent = page.evaluate("""async ([text, selectors]) => {
+                window.messages = [];
+                Object.defineProperty(chrome, 'runtime', { configurable: true, value: { sendMessage: msg => {
+                    messages.push(msg);
+                    return new Promise(resolve => setTimeout(() => resolve({}), msg.type === 'wg:tick' ? msg.ms : 0));
+                } } });
+                const { deliverToChat } = await import('/__chatcode/web-chat.js');
+                return deliverToChat({ url: location.href, text, selectors, submit: true, site: 'ChatGPT', delivery_id: 'd1' });
+            }""", [text, BUILT_IN["chatgpt"].selectors])
+            assert sent["submitted"] is True, sent
+            replies = lambda: [m for m in page.evaluate("messages") if m["type"] == "wg:chat-reply"]
+            # Time passes as it does: a little at a time, with the page answering all along.
+            for step in range(1, 8):
+                page.evaluate("([step]) => { skew += 100_000; write('Writing the files, part ' + step); }", [step])
+                page.wait_for_timeout(350)
+            assert page.evaluate("skew") > 11 * 60_000 and not replies()  # past 10 minutes, still watched
+            if finishes:
+                page.evaluate("done('All seven files are written.')")
+                page.wait_for_function("messages.some(m => m.type === 'wg:chat-reply')", timeout=10_000)
+                reply, = replies()
+                assert reply["text"] == "All seven files are written." and "error" not in reply
+            else:
+                while page.evaluate("skew") <= 60 * 60_000 and not replies():
+                    page.evaluate("skew += 100_000")
+                    page.wait_for_timeout(350)
+                page.wait_for_function("messages.some(m => m.type === 'wg:chat-reply')", timeout=10_000)
+                reply, = replies()
+                assert reply["timed_out"] is True and "text" not in reply
+                assert re.fullmatch(r"ChatGPT did not finish an answer within 6\d minutes\.", reply["error"]), reply
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize("path, expected", [("/plain/new", "Got {} characters."),

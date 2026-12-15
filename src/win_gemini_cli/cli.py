@@ -945,6 +945,8 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
     if isinstance(data.get("error"), str) and data["error"].strip():
         if data.get("paused") is True:
             _chat_paused(session, data["error"].strip())
+        elif data.get("timed_out") is True or _ANSWER_TIMED_OUT.search(data["error"]):
+            _chat_still_answering(session, data["error"].strip())
         else:
             _chat_did_not_answer(session, data["error"].strip())
         return
@@ -1066,6 +1068,34 @@ def _send_unsent(session: RelaySession, exc: BridgeError) -> bool:
         console.print(f"[yellow]{escape(message)}[/yellow]")
         session.chat_log.add("notice", message, actions=["show_chat", "resend"], alert=True)
     return True
+
+
+# What an extension before timed_out says when an answer did not finish while it watched.
+_ANSWER_TIMED_OUT = re.compile(r"did not finish an answer within \d+ minutes")
+
+
+def _chat_still_answering(session: RelaySession, error: str) -> None:
+    """The page's watch ended before the answer finished: a long answer can take longer than the watch. The message
+    is in the chat, so nothing is copied or sent again: chatcode looks for the answer below it from time to time, as
+    after a failed delivery, and says so. Sending it again now would only find the chat still answering."""
+    ap = session.autopilot
+    ap.pending_delivery = None
+    if ap.can_retrieve:
+        # The looking starts now, in full: any looks while the page went quiet during the watch found it answering.
+        ap.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
+        ap.recovery_attempts, ap.recovery_error = 0, ""
+        minutes = round(MAX_RECOVERY_ATTEMPTS * RECOVERY_INTERVAL_SEC / 60)
+        tail = (f" chatcode stopped watching the answer as it comes, and now looks for it below the message every "
+                f"{int(RECOVERY_INTERVAL_SEC)} seconds, for up to {minutes} minutes, without sending anything again.")
+        actions = ["retrieve", "show_chat"]
+    else:
+        tail = (" Check the chat: once its answer is complete, copy it and run its tool calls from the clipboard. Send "
+                "the message again only if the chat does not have it.")
+        actions = ["show_chat", "clipboard", "resend"]
+    _log_delivery(session, "answer_timed_out", error=error[:300], recovering=ap.can_retrieve)
+    message = error[:1000] + tail
+    console.print(f"[yellow]{escape(message)}[/yellow]")
+    session.chat_log.add("notice", message, actions=actions)
 
 
 def _chat_did_not_answer(session: RelaySession, error: str) -> None:

@@ -301,6 +301,11 @@ class ChatAutopilot:
             if not self.bridge.supports(feature):
                 raise BridgeError("Reload the updated chatcode bridge extension to send attachments.")
             params["images"] = _encode_previews(images)
+        # The same message sent again to the same chat, while the answer to the copy already there is looked for: should
+        # this send fail, as while the chat still answers that copy, the looking goes on.
+        looking = ((self.recover_after, self.recovery_attempts, self.recovery_error)
+                   if self.provider == "web" and submit and not new_chat and self.recover_text == text
+                   and self.recover_after is not None else None)
         if self.provider == "web":
             if new_chat or submit:
                 self.pending_delivery = None
@@ -348,6 +353,8 @@ class ChatAutopilot:
             # a message sent before, either, as an answer below that one would do.
             if self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") != "attachments":
                 self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
+            elif looking is not None:
+                self.recover_after, self.recovery_attempts, self.recovery_error = looking
             raise
         finally:
             self.sending = False
