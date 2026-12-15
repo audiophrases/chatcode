@@ -216,6 +216,8 @@ def test_remote_launch_opens_the_pc_browser(tmp_path, monkeypatch):
     assert command[command.index("-m") + 1] == "win_gemini_cli" and seen["env"]["CHATCODE_LAUNCH_ID"] == "c" * 32
     args = cli.build_arg_parser().parse_args(command[command.index("-m") + 2:])
     assert not args.no_open and not args.no_ui and not args.no_bridge and Path(args.cwd) == tmp_path
+    assert args.mode == cli.build_arg_parser().parse_args([]).mode == "auto"
+    assert "--mode" not in command
 
 
 def test_pc_names_tell_phone_apps_apart():

@@ -90,7 +90,7 @@ def launch(folder: Path, launch_id: str):
     if executable.name.lower() == "pythonw.exe":
         executable = executable.with_name("python.exe")
     return subprocess.Popen(
-        [str(executable), "-I", "-m", "win_gemini_cli", "--cwd", str(folder), "--mode", "tiered"],
+        [str(executable), "-I", "-m", "win_gemini_cli", "--cwd", str(folder)],
         env={**os.environ, "CHATCODE_LAUNCH_ID": launch_id},
         cwd=Path(sys.executable).parent, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )
