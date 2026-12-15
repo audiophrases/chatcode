@@ -31,6 +31,8 @@ from .autopilot import (
     DEFAULT_MAX_AUTO_TURNS,
     MAX_RECOVERY_ATTEMPTS,
     PROGRESS_SILENCE_SEC,
+    RECOVERY_INTERVAL_SEC,
+    STALL_ALERT_SEC,
     ChatAutopilot,
     preview_mime,
     reply_to_relay_text,
@@ -1023,6 +1025,17 @@ def _try_auto_recovery(session: RelaySession) -> None:
             ap.recovery_error = str(exc)
             console.print(f"[dim]Looking for the answer without sending the message again "
                           f"({ap.recovery_attempts}/{MAX_RECOVERY_ATTEMPTS}): {escape(str(exc))}[/dim]")
+        if ap.recovery_attempts >= MAX_RECOVERY_ATTEMPTS:
+            # The last look: the relay waits for the user from here on, so they hear it, on the phone too.
+            minutes = round(MAX_RECOVERY_ATTEMPTS * RECOVERY_INTERVAL_SEC / 60)
+            _log_delivery(session, "recovery_gave_up", attempts=ap.recovery_attempts)
+            reason = str(exc)[:300].rstrip()
+            message = (f"chatcode looked for {ap.name}'s answer for {minutes} minutes without sending the message "
+                       f"again, and stopped looking: {reason}{'' if reason.endswith('.') else '.'} Check the chat: if "
+                       "it shows the answer, retry retrieving it. Send the message again only if the chat does not "
+                       "have it.")
+            console.print(f"[yellow]{escape(message)}[/yellow]")
+            session.chat_log.add("notice", message, actions=["retrieve", "show_chat", "resend"], alert=True)
         return
     _log_delivery(session, "answer_recovered", attempt=ap.recovery_attempts)
     console.print("[green]Recovered the missing reply without resending the message.[/green]")
@@ -1075,7 +1088,9 @@ def _chat_did_not_answer(session: RelaySession, error: str) -> None:
             )
     tail = (" The message was copied to the clipboard: paste it into the chat yourself, or start a new chat or pick "
             "another one." if copied else " Start a new chat, or pick another one.")
-    session.chat_log.add("notice", error + tail, actions=["retrieve", "resend"] if session.autopilot.can_retrieve else ["resend"])
+    # The relay stops here until someone acts, so the phone hears about it too.
+    session.chat_log.add("notice", error + tail, actions=["retrieve", "resend"] if session.autopilot.can_retrieve else ["resend"],
+                         alert=True)
 
 
 def _chat_paused(session: RelaySession, error: str) -> None:
@@ -1432,7 +1447,9 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     target = ap.target
     waiting = ap.waiting()
     return {"delivery": via, "label": label, "mode": session.runner.mode.value, "pair": _pair_status(session),
-            "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"]} if waiting else None,
+            # stalled: the page has said nothing for minutes, which the phone's alerts report.
+            "waiting": {"text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"],
+                        "stalled": bool(waiting["reports"] and waiting["silent"] >= STALL_ALERT_SEC)} if waiting else None,
             "actions": _web_actions(session),
             "paused": not ap.enabled and _can_switch_autopilot(session) is None,
             "modes": [[mode.value, name, note] for mode, (name, note) in _MODES.items()],

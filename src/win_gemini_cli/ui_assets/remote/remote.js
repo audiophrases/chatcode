@@ -112,6 +112,12 @@ function message(entry, id) {
     image.alt = "Attached image";
     card.append(image);
   }
+  if (entry.role === "notice" && Array.isArray(entry.actions) && entry.actions.length) {
+    card.dataset.actions = JSON.stringify(entry.actions.filter(action => typeof action === "string"));
+    const row = node("div", "");
+    row.className = "notice-actions";
+    card.append(row);
+  }
   for (const call of entry.calls || []) {
     const details = node("details", "");
     details.append(node("summary", call.tool + " · " + call.status), node("pre", call.args));
@@ -149,6 +155,10 @@ const warnings = {
   new_chat: "Start a fresh conversation in this session?",
   resume: "Resume autopilot and send any waiting message?",
   finish: "Use the answer received so far? It may be incomplete.",
+  run_held: "Run the held tool calls on this PC? The chat sent them for another session.",
+  run_again: "Run the same tool calls again? They already ran once.",
+  link_held: "Link the chat that sent the held tool calls to this session, and run them?",
+  retag: "Ask the chat to send its tool calls with this session's tag?",
 };
 $("controls").onclick = () => $("menu").showModal();
 $("close-menu").onclick = () => $("menu").close();
@@ -175,22 +185,43 @@ async function control(action, label) {
   }
 }
 
+let offered = {};
+// True when the controls on offer changed.
 function updateControls(controls = {}) {
   const options = $("options"), key = JSON.stringify(controls);
+  offered = controls;
   $("controls").hidden = !Object.keys(controls).length;
   if ($("controls").hidden) $("menu").close();
-  if (options.dataset.key === key) return;
+  if (options.dataset.key === key) return false;
   options.dataset.key = key;
   options.replaceChildren(...Object.entries(controls).map(([action, label]) => {
     const button = node("button", label);
     button.onclick = () => control(action, label);
     return button;
   }));
+  return true;
+}
+
+// The newest notice that suggests what to do, with nothing said in the chat since, carries those of its suggestions
+// that the session offers now as buttons. An older one's would act on a newer message than the one it is about.
+function noticeActions() {
+  const notices = [...$("messages").querySelectorAll("article.notice[data-actions]")];
+  for (const row of $("messages").querySelectorAll(".notice-actions")) row.replaceChildren();
+  let latest = notices.at(-1);
+  for (let next = latest?.nextElementSibling; latest && next; next = next.nextElementSibling)
+    if (next.matches("article.user, article.assistant")) latest = null;
+  if (!latest) return;
+  const buttons = JSON.parse(latest.dataset.actions).filter(action => Object.hasOwn(offered, action)).map(action => {
+    const button = node("button", offered[action]);
+    button.onclick = () => control(action, offered[action]);
+    return button;
+  });
+  latest.querySelector(".notice-actions").replaceChildren(...buttons);
 }
 
 function transcript(data) {
   const box = $("messages"), status = data.status;
-  updateControls(status.controls);
+  const changed = updateControls(status.controls);
   const follow = box.scrollHeight - box.clientHeight - box.scrollTop < 70;
   $("status").textContent = [status.target_name, status.mode, status.label, status.waiting?.text].filter(Boolean).join(" · ") || "Connected";
   for (const entry of data.entries) {
@@ -199,6 +230,8 @@ function transcript(data) {
     else box.append(card);
   }
   while (box.childElementCount > 200) box.firstElementChild.remove();
+  // Rebuilt only when something changed, so that a button is not replaced under a finger.
+  if (changed || data.entries.length) noticeActions();
   if (follow && data.entries.length) box.scrollTop = box.scrollHeight;
   revision = data.rev;
   $("send").disabled = $("composer").dataset.busy === "1";

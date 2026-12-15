@@ -40,7 +40,7 @@ def test_owner_push(tmp_path, monkeypatch):
         hub.alerts.stop.clear()
         hub.rename("Studio")
         ui.share_id = "a" * 32
-        item = SimpleNamespace(share_id=ui.share_id, shared_port=ui.server_port)
+        item = SimpleNamespace(share_id=ui.share_id, shared_port=ui.server_port, folder=str(tmp_path / "GuitarDrop"))
         for server in (hub, ui):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -62,9 +62,12 @@ def test_owner_push(tmp_path, monkeypatch):
                 chat.add("assistant", "work in progress")
                 hub.alerts.check(item)
                 hub.alerts.check(item)
+                # Each alert names the session's folder and says what happened.
+                title = "ChatCode Studio · GuitarDrop"
                 assert sorted(sent[1:], key=lambda msg: msg["kind"]) == [
-                    {"kind":kind, "session":ui.share_id, "title":"ChatCode Studio"}
-                    for kind in ("approval", "attention", "finished")]
+                    {"kind":"approval", "session":ui.share_id, "title":title},
+                    {"kind":"attention", "session":ui.share_id, "title":title, "body":"private filename"},
+                    {"kind":"finished", "session":ui.share_id, "title":title, "body":"secret"}]
                 with RemoteHub(tmp_path, port=0, hostname="pc.test.ts.net", owner=owner) as restarted:
                     assert restarted.alerts.public_key() == key
                     assert restarted.alerts.register({"subscription":sub})["enabled"]
@@ -72,6 +75,69 @@ def test_owner_push(tmp_path, monkeypatch):
                 assert not hub.alerts.devices
         finally:
             hub.shutdown()
+            ui.shutdown()
+
+
+def test_alerts_say_what_happened_offer_controls_and_follow_a_session_to_its_end(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr("win_gemini_cli.remote_push.PushAlerts.send", lambda self, device, payload: sent.append(payload))
+    chat = ChatLog()
+    chat.known_actions = frozenset({"show_chat", "resend", "retrieve", "reload_chat", "run_held"})
+    chat.describe = lambda: {"actions": [["show_chat"], ["resend"], ["retrieve"], ["run_held"]]}
+    with RemoteHub(tmp_path, port=0, hostname="pc.test.ts.net", owner="owner@example.com") as hub, \
+            WorkspaceServer(tmp_path, chat=chat) as ui:
+        hub.alerts.stop.set()
+        hub.alerts.worker.join()
+        hub.alerts.stop.clear()
+        hub.alerts.devices = {"phone": {"endpoint": "phone"}}
+        ui.share_id = "b" * 32
+        item = SimpleNamespace(share_id=ui.share_id, shared_port=ui.server_port, folder=str(tmp_path / "Communicator"))
+        threading.Thread(target=ui.serve_forever, daemon=True).start()
+        try:
+            sid = ui.share_id
+            hub.alerts.check(item)
+            assert sent == []
+            # An urgent notice offers the controls it suggests that the session offers, up to two, but never one that
+            # runs tool calls or only works at the PC.
+            chat.add("notice", "The last message is still unsent in ChatGPT's message box.",
+                     actions=["show_chat", "run_held", "resend", "retrieve", "reload_chat"], alert=True)
+            chat.ask(options=["yes", "no"], web=True, tool="win_powershell", args="Get-ChildItem   C:\\Users")
+            chat.add("assistant", "All batches are now complete! " + "word " * 100, final=True)
+            hub.alerts.check(item)
+            alerts = {alert["kind"]: alert for alert in sent}
+            assert alerts["attention"] == {
+                "kind": "attention", "session": sid, "folder": "Communicator",
+                "body": "The last message is still unsent in ChatGPT's message box.",
+                "actions": [["resend", "Resend last message"], ["retrieve", "Retrieve answer"]]}
+            assert alerts["approval"]["body"] == "win_powershell needs your approval: Get-ChildItem C:\\Users"
+            body = alerts["finished"]["body"]
+            assert len(body) == 180 and body.startswith("All batches are now complete! word") and body.endswith("…")
+
+            # The chat page stopped reporting while the answer is awaited: said once for each stall.
+            sent.clear()
+            waiting = {"text": "ChatGPT's page stopped reporting 200 s ago: it may have reloaded.", "can_finish": True,
+                       "stalled": True}
+            chat.describe = lambda: {"actions": [["reload_chat"]], "waiting": waiting}
+            hub.alerts.check(item)
+            hub.alerts.check(item)
+            assert sent == [{"kind": "stalled", "session": sid, "folder": "Communicator", "body": waiting["text"],
+                             "actions": [["reload_chat", "Reload chat on PC"], ["finish", "Finish answer now"]]}]
+            waiting["stalled"] = False
+            hub.alerts.check(item)
+            waiting["stalled"] = True
+            hub.alerts.check(item)
+            assert [alert["kind"] for alert in sent] == ["stalled", "stalled"]
+
+            # The session leaves the registry: after two checks that miss it, the phone hears that it ended, once.
+            sent.clear()
+            hub.alerts.ended({sid: item})
+            hub.alerts.ended({})
+            assert sent == []
+            hub.alerts.ended({})
+            hub.alerts.ended({})
+            assert sent == [{"kind": "ended", "session": sid, "folder": "Communicator",
+                             "body": "The session in Communicator has ended."}]
+        finally:
             ui.shutdown()
 
 
@@ -116,6 +182,47 @@ def test_phone_notification_opens_session(tmp_path):
             }""", sid)
             # An older hub sends no title.
             assert target == [["ChatCode", "ChatCode Laptop"], "A tool needs your approval.", "/#session=" + sid]
+
+            # An alert's buttons ask the PC for a control at once; the answer replaces the alert.
+            alert, requests, answers = worker.evaluate("""async sid => {
+              const shown = [], requests = [];
+              let reply = {status: 200, body: {ok: true}};
+              self.registration.showNotification = async (name, options) => { shown.push([name, options]); };
+              self.fetch = async (url, init) => {
+                requests.push([url, init.method, init.headers["X-ChatCode-Remote"], init.body]);
+                return new Response(JSON.stringify(reply.body), {status: reply.status});
+              };
+              const push = new Event("push");
+              push.data = {json: () => ({kind: "attention", session: sid, title: "ChatCode Laptop · Communicator",
+                body: "The last message is still unsent.", actions: [["run_held", "Run held tool calls"],
+                ["resend", "Resend last message"], ["retrieve", "Retrieve answer"], ["finish", "Finish answer now"]]})};
+              push.waitUntil = () => {};
+              self.dispatchEvent(push);
+              const alert = shown[0][1];
+              const tap = async action => {
+                let done;
+                const click = new Event("notificationclick");
+                click.action = action;
+                click.notification = {data: alert.data, tag: alert.tag, close: () => {}};
+                click.waitUntil = promise => { done = promise; };
+                self.dispatchEvent(click);
+                await done;
+              };
+              await tap("resend");
+              reply = {status: 409, body: {error: "Control no longer available. Check the session."}};
+              await tap("retrieve");
+              await tap("run_held");  // not one of the alert's buttons: it opens the session instead
+              return [{body: alert.body, actions: alert.actions, tag: alert.tag}, requests,
+                      shown.slice(1).map(([name, options]) => [name, options.body, options.tag])];
+            }""", sid)
+            assert alert == {"body": "The last message is still unsent.", "tag": "attention-" + sid,
+                             "actions": [{"action": "resend", "title": "Resend last message"},
+                                         {"action": "retrieve", "title": "Retrieve answer"}]}
+            assert requests == [[f"/session/{sid}/control", "POST", "1", json.dumps({"action": action}, separators=(",", ":"))]
+                                for action in ("resend", "retrieve")]
+            title = "ChatCode Laptop · Communicator"
+            assert answers == [[title, "Resend last message requested. Tap to follow the session.", "attention-" + sid],
+                               [title, "Control no longer available. Check the session.", "attention-" + sid]]
             page.goto(hub.origin + target[2])
             expect(page.locator("#project")).to_have_text("Project")
         finally:

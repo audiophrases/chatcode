@@ -67,6 +67,15 @@ def test_remote_boundaries(shared):
         assert c.get(route + "chat").json()["status"]["controls"] == {"open_browser": "Reopen browser on PC"}
         assert c.post(route + "control", json={"action": "open_browser"}).is_success
         assert chat.take_actions() == ["open_browser"]
+        # Held tool calls and the tool reminder can be decided from the phone too; the PC's clipboard cannot.
+        chat.known_actions |= {"remind_tools", "run_held", "retag", "copy"}
+        chat.describe = lambda: {"actions": [["remind_tools"], ["run_held"], ["retag"], ["copy"]]}
+        assert c.get(route + "chat").json()["status"]["controls"] == {
+            "remind_tools": "Remind AI about its tools", "run_held": "Run held tool calls",
+            "retag": "Ask chat to use this session's tag"}
+        assert c.post(route + "control", json={"action": "run_held"}).is_success
+        assert c.post(route + "control", json={"action": "copy"}).status_code == 400
+        assert chat.take_actions() == ["run_held"]
         chat.describe = lambda: {}
         assert c.post(route + "chat", json={"text": "test"}).is_success
         assert chat.take()[0][1] == "test"
@@ -124,10 +133,24 @@ def test_mobile_pair_chat_and_approval(shared):
         page.get_by_text("Allow once").click()
         page.get_by_text("Answered").wait_for()
         assert chat.answer_for(entry) == "yes"
+        # The newest urgent notice offers, as buttons, what it suggests and the session offers now.
+        chat.known_actions = frozenset({"pause", "resume", "show_chat", "resend"})
+        chat.describe = lambda: {"actions": [["pause"], ["resend"]]}
+        chat.add("notice", "Earlier trouble.", actions=["resend"], alert=True)
+        chat.add("notice", "The last message is still unsent.", actions=["show_chat", "resend"], alert=True)
+        buttons = page.locator(".notice-actions button")
+        buttons.first.wait_for()
+        assert buttons.all_inner_texts() == ["Resend last message"]
+        page.once("dialog", lambda dialog: dialog.accept())
+        buttons.first.click()
+        page.get_by_text("Resend last message requested").wait_for()
+        assert chat.take_actions() == ["resend"]
         page.fill("#draft", "Check my changes")
         page.click("#send")
         page.locator("article.user").wait_for()
         assert chat.take()[0][1] == "Check my changes"
+        # The chat moved on: the notice's buttons would now act on a newer message.
+        buttons.first.wait_for(state="detached")
         page.click("#attach")
         page.click("#choose-images")
         page.set_input_files("#images", {"name": "photo.png", "mimeType": "image/png", "buffer": picture.getvalue()})

@@ -31,8 +31,14 @@ REMOTE_CONTROLS = {
     "open_browser": "Reopen browser on PC", "show_chat": "Open chat on PC", "reload_chat": "Reload chat on PC",
     "resume_last": "Continue last chat", "retrieve": "Retrieve answer",
     "resend": "Resend last message", "new_chat": "Start a new chat",
-    "finish": "Finish answer now",
+    "finish": "Finish answer now", "remind_tools": "Remind AI about its tools",
+    "run_held": "Run held tool calls", "run_again": "Run repeated tool calls again",
+    "retag": "Ask chat to use this session's tag", "link_held": "Link that chat and run held calls",
 }
+
+# Controls an alert on the phone can offer as buttons, without opening the app: each asks the relay to look again or
+# send again, as the alert's notice suggests. Running held tool calls, which the app asks to confirm, is not among them.
+ALERT_CONTROLS = ("retrieve", "resend", "reload_chat", "finish", "resume", "open_browser")
 
 
 def available_controls(status):

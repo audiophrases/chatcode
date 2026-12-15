@@ -404,6 +404,7 @@ def test_a_chat_site_that_drops_the_message_is_reported_and_the_message_copied(t
     notice =session.chat_log.snapshot()["entries"][-1]
     assert notice["role"] == "notice" and notice["text"].startswith("ChatGPT took the message back")
     assert "copied to the clipboard" in notice["text"]
+    assert notice["alert"]  # the relay waits for the user: the phone hears about it
     # A reply that turns up afterwards no longer runs anything.
     cli._handle_chat_reply(session, {**failure, "error": None, "text": "", "code_blocks": [{"code": CALL_JSON}]})
     assert len(bridge.sent) == 1
@@ -486,7 +487,7 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     ap = session.autopilot
     delivery = ap.pending_delivery
     waiting = lambda: session.chat_log.snapshot()["status"]["waiting"]
-    assert waiting() == {"text": "Waiting for ChatGPT to answer (0 s).", "can_finish": True}
+    assert waiting() == {"text": "Waiting for ChatGPT to answer (0 s).", "can_finish": True, "stalled": False}
 
     report = {"provider": "web", "tab": {"id": 77, "title": "ChatGPT"}, "chat_path": "https://chatgpt.com/c/1",
               "delivery_id": delivery, "chars": 0, "busy": True, "guessed": False}
@@ -505,6 +506,11 @@ def test_the_chat_view_shows_what_the_chat_page_sees_and_can_take_the_answer_so_
     ap.sent_at -= 75
     ap.progress_at -= 12  # the page has not reported for 12 seconds
     assert waiting()["text"].startswith("ChatGPT's page stopped reporting 12 s ago: it may have reloaded.")
+    # The phone hears of it only after minutes: Chrome slows a minimised window's page to once a minute.
+    assert not waiting()["stalled"]
+    ap.progress_at -= 180
+    assert waiting()["stalled"]
+    ap.progress_at += 180
     kept = ap.progress
     ap.progress = None
     assert waiting()["text"].startswith("Waiting for ChatGPT to answer (1 min 15 s), but its page has not reported")
@@ -674,7 +680,10 @@ def test_an_extension_without_progress_reports_shows_only_that_the_answer_is_awa
     cli._deliver_web_messages(session)
     assert session.chat_log.snapshot()["status"]["waiting"] == {
         "text": "Waiting for ChatGPT to answer (0 s). Reload the chatcode bridge extension to see its progress.",
-        "can_finish": False}
+        "can_finish": False, "stalled": False}
+    # Without reports there is no telling a stalled page from a long answer: the phone is not told it stalled.
+    session.autopilot.sent_at -= 600
+    assert not session.chat_log.snapshot()["status"]["waiting"]["stalled"]
 
 
 def test_messages_typed_before_a_switch_go_to_the_chat_they_were_typed_for(tmp_path, clipboard_spy):
@@ -1213,7 +1222,15 @@ def test_looking_for_a_missing_answer_goes_on_for_twenty_minutes_and_says_each_r
         ap.recover_after = 0
         cli._try_auto_recovery(session)
     assert bridge.methods.count("chat.retrieve") == MAX_RECOVERY_ATTEMPTS == 40
-    assert capsys.readouterr().out.count("still answering") == 1
+    out = _flat(capsys.readouterr().out)
+    assert out.count("still answering") == 2  # each look's reason once, and in the last look's notice
+    # The last look: the relay waits for the user from here on, and says so once, on the phone too.
+    notices = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice" and "stopped looking" in e["text"]]
+    assert len(notices) == 1 and notices[0]["alert"]
+    assert notices[0]["text"].startswith("chatcode looked for ChatGPT's answer for 20 minutes without sending the "
+                                         "message again, and stopped looking: The chat is still answering.")
+    assert notices[0]["actions"] == ["retrieve", "show_chat", "resend"]
+    assert '"event": "recovery_gave_up"' in session.runner.log_path.read_text(encoding="utf-8")
 
 
 def test_a_message_found_unsent_in_the_chats_box_is_sent_again_once(tmp_path, clipboard_spy):

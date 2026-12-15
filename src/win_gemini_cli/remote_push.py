@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+from pathlib import Path
 
 import requests
 from cryptography.hazmat.primitives import serialization
@@ -48,6 +49,37 @@ def event_kind(entry):
     return None
 
 
+# An alert's text: Android shows about two lines of it, and the rest once the alert is expanded.
+BODY_LIMIT = 180
+# The checks in a row that must miss a session before the phone hears that it ended, so that one unreadable
+# registry file does not end it.
+ENDED_AFTER_MISSES = 2
+
+
+def brief(text, limit=BODY_LIMIT):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def alert_body(kind, entry):
+    """What an alert says, from the entry it is about: the tool that waits, the answer's start or the notice."""
+    if kind in ("approval", "terminal"):
+        tool = brief(entry.get("tool"), 60)
+        if not tool:
+            return ""
+        args = brief(entry.get("args"), 100)
+        where = "needs your approval" if kind == "approval" else "needs approval at the PC"
+        return f"{tool} {where}" + (f": {args}" if args else ".")
+    return brief(entry.get("text"))
+
+
+def alert_controls(wanted, controls):
+    """Up to two buttons for an alert, [action, label], from the controls it suggests that the session offers now."""
+    from .remote import ALERT_CONTROLS
+    return [[action, controls[action]] for action in dict.fromkeys(wanted)
+            if action in ALERT_CONTROLS and action in controls][:2]
+
+
 class PushSession(requests.Session):
     def post(self, url, **kwargs):
         return super().post(url, allow_redirects=False, **kwargs)
@@ -60,6 +92,9 @@ class PushAlerts:
         self.stop = threading.Event()
         self.started = time.time()
         self.cursors = {}
+        self.folders = {}  # each checked session's folder name, for its alerts, and for one that ends
+        self.stalled = {}  # the sessions whose chat page the phone has heard stalled
+        self.missing = {}  # the checks in a row that missed each session
         account = hashlib.sha256(hub.owner.encode()).hexdigest()[:24]
         self.folder = hub.data / "push" / account
         self.devices = {}
@@ -113,19 +148,43 @@ class PushAlerts:
             tmp.replace(path)
             if not self.devices:
                 self.started = time.time()
-                self.cursors.clear()
+                for seen in (self.cursors, self.folders, self.stalled, self.missing):
+                    seen.clear()
             self.devices[endpoint] = device
         return {"enabled": True}
 
     def send(self, device, payload):
-        # The title names the PC, so alerts from several PCs' hubs can be told apart.
-        payload = {**payload, "title": "ChatCode " + self.hub.pc_name()}
+        # The title names the PC, so alerts from several PCs' hubs can be told apart, and the session's folder, so
+        # alerts from several sessions can.
+        payload = dict(payload)
+        folder = payload.pop("folder", "")
+        payload["title"] = "ChatCode " + self.hub.pc_name() + (f" · {folder}" if folder else "")
         with PushSession() as session:
             webpush(subscription_info=device, data=json.dumps(payload), requests_session=session,
                     vapid_private_key=self.signing_key(), vapid_claims={"sub": "https://localhost"},
                     timeout=8, ttl=300, headers={"Urgency": "high"})
 
+    def broadcast(self, alerts):
+        """Send each alert, {"kind", "session", "folder", "body", "actions"}, to every device with alerts on."""
+        with self.lock:
+            devices = list(self.devices.values())
+        for alert in alerts:
+            payload = {key: value for key, value in alert.items() if value}
+            for device in devices:
+                if self.stop.is_set():
+                    return
+                try:
+                    self.send(device, payload)
+                except WebPushException as exc:
+                    if getattr(exc.response, "status_code", None) in (404, 410):
+                        self.remove(device["endpoint"])
+                    else:
+                        logging.warning("ChatCode push was rejected by the push service.")
+                except Exception:
+                    logging.warning("ChatCode push could not be delivered.")
+
     def check(self, item):
+        from .remote import available_controls
         sid = item.share_id
         since = self.cursors.get(sid, 0)
         conn = http.client.HTTPConnection("127.0.0.1", item.shared_port, timeout=3)
@@ -138,26 +197,48 @@ class PushAlerts:
         finally:
             conn.close()
         self.cursors[sid] = data["rev"]
-        events = set()
+        folder = Path(getattr(item, "folder", "") or "").name
+        self.folders[sid] = folder
+        status = data.get("status") if isinstance(data.get("status"), dict) else {}
+        controls = available_controls(status)
+        latest = {}  # the newest entry of each kind: one alert says it, as Android shows one alert per kind anyway
         for entry in data["entries"]:
             kind = event_kind(entry)
             if kind and (entry["time"] >= self.started or (not since and kind in ("approval", "terminal"))):
-                events.add(kind)
-        with self.lock:
-            devices = list(self.devices.values())
-        for kind in events:
-            for device in devices:
-                if self.stop.is_set():
-                    return
-                try:
-                    self.send(device, {"kind": kind, "session": sid})
-                except WebPushException as exc:
-                    if getattr(exc.response, "status_code", None) in (404, 410):
-                        self.remove(device["endpoint"])
-                    else:
-                        logging.warning("ChatCode push was rejected by the push service.")
-                except Exception:
-                    logging.warning("ChatCode push could not be delivered.")
+                latest[kind] = entry
+        alerts = []
+        for kind, entry in latest.items():
+            wanted = entry.get("actions") if kind == "attention" and isinstance(entry.get("actions"), list) else []
+            alerts.append({"kind": kind, "session": sid, "folder": folder, "body": alert_body(kind, entry),
+                           "actions": alert_controls(wanted, controls)})
+        # The chat page stopped saying what it shows, while this session waits for its answer: the watch may have
+        # died with a reload, and nothing else would tell anyone. Said once for each stall.
+        waiting = status.get("waiting") if isinstance(status.get("waiting"), dict) else {}
+        stalled = bool(waiting.get("stalled"))
+        if stalled and not self.stalled.get(sid):
+            alerts.append({"kind": "stalled", "session": sid, "folder": folder, "body": brief(waiting.get("text")),
+                           "actions": alert_controls(("reload_chat", "finish"), controls)})
+        self.stalled[sid] = stalled
+        self.broadcast(alerts)
+
+    def ended(self, sessions):
+        """Tell the phone about sessions gone from this PC's registry, closed or crashed, after missing them twice."""
+        alerts = []
+        for sid in list(self.cursors):
+            if sid in sessions:
+                self.missing.pop(sid, None)
+                continue
+            self.missing[sid] = self.missing.get(sid, 0) + 1
+            if self.missing[sid] < ENDED_AFTER_MISSES:
+                continue
+            self.cursors.pop(sid, None)
+            self.missing.pop(sid, None)
+            self.stalled.pop(sid, None)
+            folder = self.folders.pop(sid, "")
+            # Its id opens the app, which says that the session has ended.
+            alerts.append({"kind": "ended", "session": sid, "folder": folder,
+                           "body": f"The session in {folder} has ended." if folder else "A session has ended."})
+        self.broadcast(alerts)
 
     def run(self):
         while not self.stop.wait(4):
@@ -165,9 +246,7 @@ class PushAlerts:
                 continue
             try:
                 sessions = self.hub.shared()
-                for sid in list(self.cursors):
-                    if sid not in sessions:
-                        self.cursors.pop(sid, None)
+                self.ended(sessions)
                 for item in sessions.values():
                     try:
                         self.check(item)

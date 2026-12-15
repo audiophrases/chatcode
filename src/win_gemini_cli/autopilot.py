@@ -23,6 +23,9 @@ PROGRESS_FEATURE = "chat_progress"
 RETRIEVE_FEATURE = "chat_retrieve"
 # A watch that has said nothing for this long has stopped: chat pages report every 2 seconds.
 PROGRESS_SILENCE_SEC = 10.0
+# A watch silent this long has stalled for good, as far as the phone's alerts go: Chrome slows the timers of a
+# minimised window to once a minute, so a shorter silence can be only that.
+STALL_ALERT_SEC = 180.0
 # Looking for the answer to a message whose delivery went wrong, without sending it again: every 30 seconds for 20
 # minutes. That covers a long answer, and a message the user sent by hand from the box or the clipboard.
 RECOVERY_INTERVAL_SEC = 30.0
