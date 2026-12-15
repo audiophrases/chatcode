@@ -515,6 +515,31 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
     </script>"""
 
 
+@pytest.mark.parametrize("extra", ["\u200b", "\ufeff", "X", " "])
+def test_chatgpt_rechecks_reformatted_tool_result(extra):
+    script = (Path(__file__).resolve().parents[1] / "chrome-extension/src/web-chat.js").read_text(encoding="utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+        page = browser.new_page()
+        page.route("https://chatgpt.com/c/**", lambda route: route.fulfill(content_type="text/html", body=KEYED_CHATGPT_PAGE))
+        page.goto("https://chatgpt.com/c/test")
+        page.evaluate(script.replace("export async function deliverToChat", "window.deliver = async function") + "; void 0")
+        result = page.evaluate("""async ([extra, selectors]) => {
+            Object.defineProperty(chrome, 'runtime', {value: {sendMessage: async () => ({})}});
+            editor.addEventListener('input', () => queueMicrotask(() => {
+                editor.innerText = editor.innerText.replace('abc', 'a' + extra + 'bc');
+            }), {once: true});
+            return window.deliver({url: location.href, text: '[WINDOWS TOOL RESULT | chatcode-relay/v1] abc',
+                selectors, submit: true, site: 'ChatGPT', delivery_id: 'test'});
+        }""", [extra, BUILT_IN["chatgpt"].selectors])
+        count = page.evaluate("submissions")
+        browser.close()
+    if extra in ("\u200b", "\ufeff"):
+        assert result.get("submitted") and count == 1, result
+    else:
+        assert count == 0 and "draft changed" in result["error"], result
+
+
 def test_an_answer_chatgpt_has_not_drawn_yet_is_read_from_the_page(tmp_path):
     """Live, Dec 2026: the answer, a code block alone, was on screen in a background window, but not drawn; chatcode
     found no answer within 3 minutes, and looking for it later found none either."""

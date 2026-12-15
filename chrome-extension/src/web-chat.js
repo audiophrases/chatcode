@@ -373,6 +373,18 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     }
     const richEditor = editor.isContentEditable;
     const expectedDraft = normalize(value);
+    const matchesDraft = (box, actual) => {
+      if (actual === expectedDraft) return true;
+      if (!chatgpt || !richEditor || !submit || before) return false;
+      // Check the editor's paragraphs directly if rendered line breaks differ.
+      // Keep every character, including any invisible markers in the original.
+      const copy = box.cloneNode(true);
+      copy.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+      copy.querySelectorAll('p, div, pre, li').forEach(block => block.append('\n'));
+      const plain = copy.textContent;
+      return normalize(plain) === expectedDraft || (!/[\u200b\ufeff]/u.test(value) &&
+        normalize(plain.replace(/[\u200b\ufeff]/gu, '')) === expectedDraft);
+    };
     const draftProblem = () => {
       if (location.href !== start) return 'the tab changed address';
       const current = getEditor();
@@ -385,7 +397,13 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         return 'the message box changed';
       }
       const actual = normalize(textOf(current));
-      if (actual !== expectedDraft) return `the draft changed (${actual.length} of ${expectedDraft.length} normalized characters)`;
+      if (!matchesDraft(current, actual)) {
+        let i = 0;
+        while (i < actual.length && actual[i] === expectedDraft[i]) i++;
+        const kind = i === actual.length ? 'end' : /\s/u.test(actual[i]) ? 'space' :
+          /\p{Cf}/u.test(actual[i]) ? 'format' : 'visible';
+        return `the draft changed (${actual.length} of ${expectedDraft.length} normalized characters, ${kind} at ${i})`;
+      }
       editor = current;
       return '';
     };
