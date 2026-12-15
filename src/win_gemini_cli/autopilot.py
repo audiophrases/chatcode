@@ -306,6 +306,10 @@ class ChatAutopilot:
         looking = ((self.recover_after, self.recovery_attempts, self.recovery_error)
                    if self.provider == "web" and submit and not new_chat and self.recover_text == text
                    and self.recover_after is not None else None)
+        # The answer awaited before this message: should the page take none of this one ("before-typing"), as while
+        # the chat still answers, the page still watches for that answer, and chatcode waits for it again.
+        earlier = (self.pending_delivery, self.recover_text, self.recover_after, self.recovery_attempts,
+                   self.recovery_error)
         if self.provider == "web":
             if new_chat or submit:
                 self.pending_delivery = None
@@ -351,7 +355,14 @@ class ChatAutopilot:
             # pasted from the clipboard. Look for an answer below it from time to time, never sending it again. Not when
             # the page took it back out of the box ("attachments"): it goes again at once, without its files. Not for
             # a message sent before, either, as an answer below that one would do.
-            if self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") != "attachments":
+            untouched = (self.provider == "web" and submit and not new_chat and exc.data.get("stage") == "before-typing"
+                         and (earlier[0] is not None or earlier[2] is not None))
+            if untouched:
+                (self.pending_delivery, self.recover_text, self.recover_after, self.recovery_attempts,
+                 self.recovery_error) = earlier
+                if distinct_prompt:
+                    self.attempted_prompts.discard(prompt_key)  # never in the chat: sent later, it is new there
+            elif self.provider == "web" and submit and distinct_prompt and exc.data.get("stage") != "attachments":
                 self.recover_after = time.monotonic() + PROGRESS_SILENCE_SEC
             elif looking is not None:
                 self.recover_after, self.recovery_attempts, self.recovery_error = looking
@@ -447,6 +458,16 @@ class ChatAutopilot:
         return bool(self.provider == "web" and self.active and self.linked and not self.closed
                     and self.bridge is not None and self.bridge.supports(RETRIEVE_FEATURE)
                     and self.chat_path and self.recover_text)
+
+    @property
+    def answer_awaited(self) -> bool:
+        """Whether the chat works on a message from this terminal, or chatcode still looks for the answer to one. A
+        message typed then would find the chat answering, and chatcode would lose track of that answer: it waits."""
+        if self.provider != "web" or not self.active:
+            return False
+        looking = (self.recover_after is not None and self.can_retrieve
+                   and self.recovery_attempts < MAX_RECOVERY_ATTEMPTS)
+        return self.sending or self.pending_delivery is not None or looking
 
     @property
     def retrieve_needed(self) -> bool:

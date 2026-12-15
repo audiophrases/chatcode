@@ -166,15 +166,16 @@ class ChatLog:
                 raise ValueError("Earlier messages are still waiting for the terminal. Try again once they are sent.")
             self._queued.append((0, "", False, target, ()))
 
-    def take(self, limit: int | None = None) -> list[tuple[int, str, bool, tuple[Path, ...]]]:
+    def take(self, limit: int | None = None, *, plain: bool = False) -> list[tuple[int, str, bool, tuple[Path, ...]]]:
         """Remove and return the queued messages, oldest first and at most ``limit``, as (entry id, text, new chat,
         images to attach).
 
-        Stops at a queued chat switch: take_switch() returns that.
+        Stops at a queued chat switch: take_switch() returns that. With ``plain``, also at a message for a new chat.
         """
         taken = []
         with self._lock:
-            while self._queued and self._queued[0][3] is None and (limit is None or len(taken) < limit):
+            while (self._queued and self._queued[0][3] is None and not (plain and self._queued[0][2])
+                   and (limit is None or len(taken) < limit)):
                 entry_id, text, new_chat, _, images = self._queued.popleft()
                 taken.append((entry_id, text, new_chat, images))
         return taken

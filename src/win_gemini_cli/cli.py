@@ -439,6 +439,9 @@ class RelaySession:
     gemini_reminder_sent: bool = False
     # A message left on the clipboard when the autopilot paused itself; [g] sends it once resumed.
     held_outbound: tuple[str, str, tuple[Path, ...]] | None = None
+    # Messages typed in the web UI while the chat worked on chatcode's last message, as (entry id, text, images): they
+    # go with the next tool result, or on their own once the chat is done.
+    held_messages: list[tuple[int, str, tuple[Path, ...]]] = field(default_factory=list)
     last_images: tuple[Path, ...] = ()
     testing_task: bool = False
     active_goal: str = ""
@@ -574,6 +577,7 @@ def _deliver(
     ap = session.autopilot
     session.last_images = images
     if new_chat:
+        _drop_held_messages(session)
         task = text.partition("\n## Task\n")[2]
         session.active_goal = " ".join(task.split())[:240]
     if new_chat or (not automatic and text.startswith((BOOTSTRAP_HEADER, RECONNECT_HEADER, USER_TASK_HEADER))):
@@ -692,7 +696,7 @@ def _deliver(
         # The web UI's user may not be watching the terminal.
         fallback = (" The message was copied to the clipboard instead: check the chat, then paste it there if it is missing."
                     if via == "clipboard" else " Copy the message from the terminal.")
-        if ap.recover_after is not None and ap.can_retrieve:
+        if ap.recover_after is not None and ap.can_retrieve and ap.recover_text == text:
             fallback += (" Once it is in the chat, chatcode finds the answer below it by itself: there is no need to copy "
                          "the answer.")
         session.chat_log.add("notice", f"Could not type into {ap.name}: {browser_error}{fallback}",
@@ -1339,8 +1343,11 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
             console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", "red"), _why_failed(out.output)))
 
     images = tuple(Path(path) for out in outcomes for path in out.previews)
+    # What the user typed in the web UI meanwhile goes with the result, in their words.
+    notes, note, pictures = _take_held_messages(session)
+    images += pictures
     result_block, full_output = prepare_tool_results(
-        outcomes, runner.ctx, attachment_budget=session.autopilot.text_attachment_budget(images),
+        outcomes, runner.ctx, note, attachment_budget=session.autopilot.text_attachment_budget(images),
     )
     plain = None
     if full_output is not None:
@@ -1350,6 +1357,8 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     via = _deliver(session, result_block, "[WINDOWS TOOL RESULT]", automatic=source == "browser", images=images,
                    plain=plain, compact=session.compact_results and all(out.status == "ok" for out in outcomes))
     chat_log.update(tool_entry, delivery=via)
+    for entry_id in notes:
+        chat_log.update(entry_id, state=via)
 
     if any(out.call.tool == "win_screenshot" and out.artifacts and not out.previews for out in outcomes):
         console.print(r"[cyan]Screenshot saved. Press \[i] to copy it, or the chat can request image_view.[/cyan]")
@@ -1598,6 +1607,8 @@ def _adopt_chat(
         same_chat = target == ap.target and chat_path and chat_path == ap.chat_path and bool(
             last_chats.conversation_url(target, chat_path))
         previous = session.active_goal
+        if not same_chat:
+            _drop_held_messages(session)
         session.changed_conversation()
         if same_chat:
             session.active_goal = previous
@@ -1897,6 +1908,7 @@ def _apply_target(session: RelaySession, target: ChatTarget, *, start_chat: bool
     ap, ctx = session.autopilot, session.runner.ctx
     if target == ap.target:
         return
+    _drop_held_messages(session)
     session.changed_conversation()
     ap.switch(target, enabled=ctx.bridge is not None and session.auto_watch)
     if ctx.bridge is not None:
@@ -1929,30 +1941,96 @@ def _deliver_web_messages(session: RelaySession) -> None:
     while True:
         target = session.chat_log.take_switch()
         if target is not None:
+            _send_held_messages(session)
             _apply_target(session, target)
             continue
         queued = session.chat_log.take()
         if not queued:
-            return
+            break
         for entry_id, text, new_chat, images in queued:
-            pasted = f" (+{len(images)} image{'s' if len(images) > 1 else ''})" if images else ""
-            console.print(Text.assemble(("Web UI: ", "bold cyan"), (text or "start a new chat") + pasted))
-            if images:
-                # [i] copies them, should they have to be pasted into the chat by hand.
-                session.runner.last_artifacts = [str(path) for path in images]
-                text = text or ("Look at the attached image." if len(images) == 1 else "Look at the attached images.")
+            text = _typed_message(session, text, new_chat, images)
             if new_chat:
+                _send_held_messages(session)
                 prompt = build_bootstrap_prompt(get_all_tools(), ctx, task=text or None)
                 session.relink = False
                 via = _deliver(session, prompt, "the bootstrap prompt (new chat)", new_chat=True, images=images)
-            else:
-                via = _deliver(session, _task_message(session, text), "your task", images=images)
-            session.chat_log.update(entry_id, state=via)
-            if images and via == "clipboard":
-                which = "image" if len(images) == 1 else "images"
-                session.chat_log.add("notice", f"The {which} did not go with the message. Paste the message into the "
-                                               f"chat, then add the {which}: press I in the terminal to copy "
-                                               f"{'it' if len(images) == 1 else 'each one'}, or paste your screenshot again.")
+                session.chat_log.update(entry_id, state=via)
+                _note_images_not_sent(session, images, via)
+                continue
+            _hold_or_send(session, entry_id, text, images)
+    _send_held_messages(session)
+
+
+def _hold_or_send(session: RelaySession, entry_id: int, text: str, images: tuple[Path, ...] = ()) -> None:
+    """Send a message the user typed, or hold it while the chat answers chatcode's last message: typed in then, it
+    would find the chat busy, and the answer being written would be lost. It waits for the next tool result, or for
+    the chat to finish."""
+    session.held_messages.append((entry_id, text, images))
+    if session.autopilot.answer_awaited:
+        session.chat_log.update(entry_id, state="held")
+        console.print("[dim]Held while the chat answers: it goes with the next tool result, or on its own once the "
+                      "chat is done.[/dim]")
+    _send_held_messages(session)
+
+
+def _typed_message(session: RelaySession, text: str, new_chat: bool, images: tuple[Path, ...]) -> str:
+    """Show a message typed in the web UI in the terminal, and return its text, worded for pictures sent alone."""
+    pasted = f" (+{len(images)} image{'s' if len(images) > 1 else ''})" if images else ""
+    console.print(Text.assemble(("Web UI: ", "bold cyan"), (text or ("start a new chat" if new_chat else "")) + pasted))
+    if images:
+        # [i] copies them, should they have to be pasted into the chat by hand.
+        session.runner.last_artifacts = [str(path) for path in images]
+        text = text or ("Look at the attached image." if len(images) == 1 else "Look at the attached images.")
+    return text
+
+
+def _send_held_messages(session: RelaySession) -> None:
+    """Send the messages held while the chat worked, as one, once it no longer does: it answered without a tool call,
+    or chatcode stopped waiting for its answer. A tool result before that takes them along (_take_held_messages)."""
+    held = session.held_messages
+    if not held or session.autopilot.answer_awaited:
+        return
+    session.held_messages = []
+    images = tuple(path for _, _, paths in held for path in paths)
+    via = _deliver(session, _task_message(session, "\n\n".join(text for _, text, _ in held)), "your task", images=images)
+    for entry_id, _, _ in held:
+        session.chat_log.update(entry_id, state=via)
+    _note_images_not_sent(session, images, via)
+
+
+def _take_held_messages(session: RelaySession) -> tuple[list[int], str | None, tuple[Path, ...]]:
+    """The messages held while the chat worked, and those typed while its tool calls ran, for the tool result to take
+    along as its user note: their entries, their text, and their pictures."""
+    ap = session.autopilot
+    if ap.provider == "web" and ap.active:
+        for entry_id, text, new_chat, images in session.chat_log.take(plain=True):
+            session.held_messages.append((entry_id, _typed_message(session, text, new_chat, images), images))
+    held, session.held_messages = session.held_messages, []
+    note = "\n\n".join(text for _, text, _ in held) or None
+    return [entry_id for entry_id, _, _ in held], note, tuple(path for _, _, paths in held for path in paths)
+
+
+def _drop_held_messages(session: RelaySession) -> None:
+    """A new chat, or another chat, before the last one finished: the messages held for that one were written for it,
+    so they are not sent anywhere, and the chat view says so."""
+    held, session.held_messages = session.held_messages, []
+    if not held:
+        return
+    for entry_id, _, _ in held:
+        session.chat_log.update(entry_id, state="failed")
+    quoted = ", ".join(f"“{' '.join(text.split())[:60]}”" for _, text, _ in held)
+    message = (f"Not sent: {quoted}. {'It was' if len(held) == 1 else 'They were'} held for the last chat, which you "
+               "left before it finished. Send again what you still want to ask.")
+    console.print(f"[yellow]{escape(message)}[/yellow]")
+    session.chat_log.add("notice", message)
+
+
+def _note_images_not_sent(session: RelaySession, images: tuple[Path, ...], via: str) -> None:
+    if images and via == "clipboard":
+        which = "image" if len(images) == 1 else "images"
+        session.chat_log.add("notice", f"The {which} did not go with the message. Paste the message into the "
+                                       f"chat, then add the {which}: press I in the terminal to copy "
+                                       f"{'it' if len(images) == 1 else 'each one'}, or paste your screenshot again.")
 
 
 def _can_switch_autopilot(session: RelaySession) -> str | None:
@@ -2386,8 +2464,7 @@ def _handle_command_action(key: str, session: RelaySession) -> bool:
         _flush_keyboard_buffer()
         task = input("Task / follow-up (blank to cancel): ").strip()
         if task:
-            via = _deliver(session, _task_message(session, task), "your task")
-            session.chat_log.add("user", task, state=via)
+            _hold_or_send(session, session.chat_log.add("user", task, state="queued"), task)
         return True
 
     if key == "b":

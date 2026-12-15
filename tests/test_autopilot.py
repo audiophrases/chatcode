@@ -374,7 +374,9 @@ def test_picking_a_chat_in_the_web_ui_starts_a_relay_chat_there(tmp_path, clipbo
     # Remembered for the next run.
     assert chat_targets.load(session.target_file).id == "chatgpt"
 
-    # A follow-up goes to the same ChatGPT tab; a new chat reuses its window.
+    # Once the chat has answered, a follow-up goes to the same ChatGPT tab; a new chat reuses its window.
+    cli._handle_chat_reply(session, {"provider": "web", "tab": {"id": 77}, "chat_path": "https://chatgpt.com/c/1",
+                                     "delivery_id": ap.pending_delivery, "text": "Ready.", "code_blocks": []})
     session.chat_log.submit("list my files")
     session.chat_log.submit("", new_chat=True)
     cli._deliver_web_messages(session)
@@ -641,6 +643,137 @@ def test_retrieve_is_offered_only_when_the_send_failed_or_the_page_went_quiet(tm
     assert ap.recover_after is None
 
 
+def _chatgpt_relay(tmp_path: Path) -> tuple[FakeNeonBridge, cli.RelaySession, dict[str, Any]]:
+    """A web session whose startup prompt is in ChatGPT, and the start of a reply from its tab."""
+    bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
+    session = _web_session(tmp_path, bridge)
+    session.chat_log.change_target({"target": "chatgpt"})
+    cli._deliver_web_messages(session)
+    reply = {"provider": "web", "tab": {"id": session.autopilot.tab_id}, "chat_path": "https://chatgpt.com/c/1"}
+    return bridge, session, reply
+
+
+def _state(session: cli.RelaySession, entry_id: int) -> str:
+    return next(e for e in session.chat_log.snapshot()["entries"] if e["id"] == entry_id)["state"]
+
+
+def test_a_message_typed_while_the_chat_answers_goes_with_the_next_tool_result(tmp_path, clipboard_spy):
+    """A question typed in the web UI while ChatGPT wrote its answer to a tool result used to be typed in at once: it
+    found ChatGPT still answering and went to the clipboard, and chatcode stopped waiting for the answer being written.
+    The tool calls in that answer never ran, and chatcode looked for the question's answer instead."""
+    (tmp_path / "next.txt").write_text("more", encoding="utf-8")
+    bridge, session, reply = _chatgpt_relay(tmp_path)
+    ap = session.autopilot
+    cli._handle_chat_reply(session, {**reply, "delivery_id": ap.pending_delivery, "text": "",
+                                     "code_blocks": [{"code": CALL_JSON}]})
+    results, sends = ap.pending_delivery, len(bridge.sent)
+    assert results and bridge.sent[-1]["text"].startswith("[WINDOWS TOOL RESULT")
+
+    question = session.chat_log.submit("how close are we to completion?")
+    cli._deliver_web_messages(session)
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == sends and ap.pending_delivery == results and _state(session, question) == "held"
+
+    # The answer to the result comes, with more tool calls: the question goes with their result, in the user's words.
+    cli._handle_chat_reply(session, {**reply, "delivery_id": results, "text": "",
+                                     "code_blocks": [{"code": CALL_JSON.replace("hello.txt", "next.txt")}]})
+    assert len(bridge.sent) == sends + 1 and _state(session, question) == "browser"
+    sent = bridge.sent[-1]["text"]
+    assert sent.startswith("[WINDOWS TOOL RESULT") and "user_note: how close are we to completion?" in sent
+    assert "more" in sent and not session.held_messages
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == sends + 1  # sent once
+
+
+def test_messages_held_while_the_chat_answers_go_together_once_it_is_done(tmp_path, clipboard_spy, monkeypatch):
+    bridge, session, reply = _chatgpt_relay(tmp_path)
+    ap = session.autopilot
+    awaited, sends = ap.pending_delivery, len(bridge.sent)
+    first, second = session.chat_log.submit("one thing"), session.chat_log.submit("and another")
+    cli._deliver_web_messages(session)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "and from the terminal")  # [t]
+    assert cli._handle_command_action("t", session)
+    third = session.chat_log.snapshot()["entries"][-1]["id"]
+    assert len(bridge.sent) == sends
+    assert [_state(session, e) for e in (first, second, third)] == ["held", "held", "held"]
+
+    # The chat answers without a tool call: nothing more is coming, so the messages go, as one.
+    cli._handle_chat_reply(session, {**reply, "delivery_id": awaited, "text": "Done.", "code_blocks": []})
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == sends + 1 and bridge.sent[-1]["text"].startswith(USER_TASK_HEADER)
+    assert bridge.sent[-1]["text"].endswith("\n\none thing\n\nand another\n\nand from the terminal")
+    assert [_state(session, e) for e in (first, second, third)] == ["browser"] * 3 and not session.held_messages
+
+    # With nothing awaited, a message goes at once, as before.
+    ap.pending_delivery = ap.recover_after = None
+    third = session.chat_log.submit("a third")
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1]["text"].endswith("\n\na third") and _state(session, third) == "browser"
+
+
+def test_messages_held_for_a_chat_left_before_it_finished_are_not_sent_elsewhere(tmp_path, clipboard_spy):
+    bridge, session, _ = _chatgpt_relay(tmp_path)
+    question = session.chat_log.submit("how far along are you?")
+    cli._deliver_web_messages(session)
+    assert _state(session, question) == "held"
+    session.chat_log.submit("start over", new_chat=True)
+    cli._deliver_web_messages(session)
+    assert bridge.sent[-1]["new_chat"] and bridge.sent[-1]["text"].endswith("## Task\nstart over")
+    assert "how far along" not in bridge.sent[-1]["text"] and _state(session, question) == "failed"
+    notice = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"][-1]
+    assert notice["text"].startswith("Not sent: “how far along are you?”. It was held for the last chat")
+    assert not session.held_messages
+
+    # Likewise when another site is picked.
+    other = session.chat_log.submit("and this?")
+    session.chat_log.change_target({"target": "claude"})
+    cli._deliver_web_messages(session)
+    assert _state(session, other) == "failed" and bridge.sent[-1]["url"] == "https://claude.ai/new"
+    assert "and this?" not in bridge.sent[-1]["text"]
+
+
+def test_a_message_typed_while_tool_calls_run_goes_with_their_result(tmp_path, clipboard_spy, monkeypatch):
+    bridge, session, reply = _chatgpt_relay(tmp_path)
+    ap = session.autopilot
+    typed: list[int] = []
+    execute = RelayRunner.execute_batch
+
+    def run(self, *args, **kwargs):
+        typed.append(session.chat_log.submit("also check the logs"))
+        return execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(RelayRunner, "execute_batch", run)
+    cli._handle_chat_reply(session, {**reply, "delivery_id": ap.pending_delivery, "text": "",
+                                     "code_blocks": [{"code": CALL_JSON}]})
+    sent = bridge.sent[-1]["text"]
+    assert sent.startswith("[WINDOWS TOOL RESULT") and "user_note: also check the logs" in sent
+    assert _state(session, typed[0]) == "browser"
+    sends = len(bridge.sent)
+    cli._deliver_web_messages(session)
+    assert len(bridge.sent) == sends
+
+
+def test_a_send_the_page_does_not_type_leaves_the_earlier_answer_awaited(tmp_path, clipboard_spy):
+    """A message the chat page took none of, as while the chat still answers, used to end the wait for the answer to
+    the message before it: that answer, and the tool calls in it, were ignored when they came."""
+    bridge, session, reply = _chatgpt_relay(tmp_path)
+    ap = session.autopilot
+    awaited, recover_text = ap.pending_delivery, ap.recover_text
+    bridge.fail, bridge.fail_data = "ChatGPT is still answering. No new message was sent.", {"stage": "before-typing"}
+    assert cli._deliver(session, "Are you there?", "a question") == "clipboard"
+    assert ap.pending_delivery == awaited and ap.recover_text == recover_text
+    assert "no need to copy the answer" not in session.chat_log.snapshot()["entries"][-1]["text"]  # not that message's
+
+    bridge.fail = bridge.fail_data = None
+    cli._handle_chat_reply(session, {**reply, "delivery_id": awaited, "text": "", "code_blocks": [{"code": CALL_JSON}]})
+    assert bridge.sent[-1]["text"].startswith("[WINDOWS TOOL RESULT")
+    # Typed in at least in part, the new message may be in the chat: its answer is the one looked for, as before.
+    results = ap.pending_delivery
+    bridge.fail, bridge.fail_data = "Could not confirm the full draft on ChatGPT.", {"stage": "typing"}
+    cli._deliver(session, "Are you there?", "a question")
+    assert ap.pending_delivery is None and ap.recover_text.endswith("Are you there?") and results
+
+
 def test_auto_recovery_retries_without_resending(tmp_path, clipboard_spy):
     bridge = FakeNeonBridge(features=("neon", "web_chat", "chat_targets", "chat_progress", "chat_retrieve"))
     session = _web_session(tmp_path, bridge)
@@ -741,9 +874,15 @@ def test_messages_typed_before_a_switch_go_to_the_chat_they_were_typed_for(tmp_p
     session.chat_log.change_target({"target": "claude"})
     session.chat_log.submit("for claude")
     cli._deliver_web_messages(session)
-    assert bridge.methods == ["neon.send", "chat.send", "chat.send"]
+    assert bridge.methods == ["neon.send", "chat.send"]
     assert "for gemini" in bridge.sent[0]["text"]
     assert bridge.sent[1]["new_chat"] and bridge.sent[1]["url"] == "https://claude.ai/new"
+    # The message for Claude waits for Claude to answer the startup prompt.
+    ap = session.autopilot
+    cli._handle_chat_reply(session, {"provider": "web", "tab": {"id": 77}, "chat_path": "https://claude.ai/chat/1",
+                                     "delivery_id": ap.pending_delivery, "text": "Ready.", "code_blocks": []})
+    cli._deliver_web_messages(session)
+    assert bridge.methods == ["neon.send", "chat.send", "chat.send"]
     assert "for claude" in bridge.sent[2]["text"] and bridge.sent[2]["tab_id"] == 77
 
 
@@ -2148,6 +2287,8 @@ def test_linking_an_open_chat_makes_it_this_terminals_and_tells_it_how_to_reach_
     assert '`"session": "mine-0000"`' in sent["text"] and sent["text"].endswith("## Task\ncarry on with the refactor")
     assert not session.chat_log.snapshot()["status"]["pair"]["relink"]
     # Only once.
+    cli._handle_chat_reply(session, {"provider": "web", "tab": {"id": 90}, "chat_path": "https://chatgpt.com/c/old",
+                                     "delivery_id": ap.pending_delivery, "text": "On it.", "code_blocks": []})
     session.chat_log.submit("and run the tests")
     cli._deliver_web_messages(session)
     assert bridge.sent[-1]["text"].startswith(USER_TASK_HEADER) and bridge.sent[-1]["tab_id"] == 90

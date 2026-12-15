@@ -427,7 +427,7 @@ function openDiscard(entry) {
 
 // ------------------------------------------------------------------ chat
 
-const userStates = {queued:"Waiting for the terminal…", browser:"Sent to the chat", clipboard:"Copied. Paste it into your chat.", failed:"Not delivered. Copy it from the terminal."};
+const userStates = {queued:"Waiting for the terminal…", held:"Held while the chat answers: it goes with the next tool result, or once the chat is done.", browser:"Sent to the chat", clipboard:"Copied. Paste it into your chat.", failed:"Not delivered. Copy it from the terminal."};
 const resultStates = {browser:"Results sent to the chat", clipboard:"Results copied. Paste them into your chat.", failed:"Results not delivered. Copy them from the terminal."};
 
 function clock(seconds) {

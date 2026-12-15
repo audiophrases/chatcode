@@ -159,6 +159,12 @@ class ChatPage(BaseHTTPRequestHandler):
                     setTimeout(() => document.body.append(reply), 6000);
                     return;
                 }
+                if (opened.startsWith('/typed-after')) {
+                    // The user types in the box while the answer is written.
+                    setTimeout(() => { editor.value = 'my own question'; }, 300);
+                    setTimeout(() => document.body.append(reply), 2500);
+                    return;
+                }
                 if (opened.startsWith('/elsewhere')) {
                     // The tab moved on to another conversation of yours before the answer came.
                     setTimeout(() => { user.textContent = 'a question about something else'; }, 300);
@@ -1299,6 +1305,30 @@ def test_a_message_chatcode_left_unsent_is_replaced_but_the_users_own_draft_is_k
             assert ap.tab_id == caught.value.data["tab"]["id"] and ap.chat_path == url + "/mine"
             shown = bridge.request("chat.show", {"tab_id": ap.tab_id})
             assert shown["opened"] is False and shown["tab"]["id"] == ap.tab_id
+    finally:
+        bridge.stop()
+
+
+def test_a_message_the_page_does_not_type_leaves_the_earlier_answer_awaited(tmp_path):
+    """A message the chat page types none of (here the box holds the user's own words; as well, the chat still
+    answers) used to end the extension's watch for the answer to the message before it: that answer never came."""
+    bridge = BrowserBridge(port=0, chat_provider="web")
+    bridge.start()
+    try:
+        with _browser_with_extension(tmp_path, bridge.port) as url:
+            ap = ChatAutopilot(bridge, target=custom_target(url + "/typed-after", SELECTORS))
+            _wait_until(lambda: ap.available, 15)
+            ap.send("first message", new_chat=True)
+            first = ap.pending_delivery
+            time.sleep(1)  # the user has typed in the box
+            with pytest.raises(BridgeError, match="already holds text that chatcode did not type") as caught:
+                ap.send("second message")
+            assert caught.value.data.get("stage") == "before-typing" and ap.pending_delivery == first
+            replies: list[dict] = []
+            _wait_until(lambda: replies.extend(_chat_replies(bridge)) or replies, 12)
+            (reply,) = replies
+            assert reply["delivery_id"] == first and reply["text"] == "Reply to first message"
+            assert ap.accepts_reply(reply)
     finally:
         bridge.stop()
 

@@ -246,11 +246,14 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     const LEFTOVER = /^\s*(?:#\s*)?(?:(?:CHATCODE RELAY|WIN-GEMINI-RELAY) BOOTSTRAP|\[(?:USER TASK|WINDOWS TOOL RESULT|RELAY PARSE ERROR|CHATCODE RECONNECT|SESSION CHANGE) \| (?:chatcode|win-gemini)-relay\/v1\])/;
     const leftover = submit && LEFTOVER.test(draft) ? draft : '';
     const before = leftover ? '' : draft;
-    if (submit && busy()) throw new Error(`${site} is still answering. Wait for it to finish, then send again.`);
+    // Nothing is typed yet ("before-typing"): a watch for the answer to an earlier message goes on.
+    if (submit && busy()) {
+      throw Object.assign(new Error(`${site} is still answering. Wait for it to finish, then send again.`), { stage: 'before-typing' });
+    }
     if (submit && before.trim()) {
       const words = before.trim().replace(/\s+/g, ' ');
-      throw new Error(`${site}'s message box already holds text that chatcode did not type ("${words.length > 60 ? words.slice(0, 59) + '…' : words}"). ` +
-        `Send or clear it in the ${site} window, then send again.`);
+      throw Object.assign(new Error(`${site}'s message box already holds text that chatcode did not type ("${words.length > 60 ? words.slice(0, 59) + '…' : words}"). ` +
+        `Send or clear it in the ${site} window, then send again.`), { stage: 'before-typing' });
     }
     const codexComposer = chatgpt && editor.matches('[data-codex-composer="true"]') && editor.closest('[data-composer-footer-responsive]');
     const form = codexComposer || editor.closest('form, [data-type="unified-composer"], [data-testid="composer"]');

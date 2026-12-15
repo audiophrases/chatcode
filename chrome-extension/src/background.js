@@ -769,6 +769,9 @@ async function webChatSend(params, link) {
   }
   const delivery = { id: params.delivery_id, tab: tab.id, origin: url.origin, site };
   if (images.length && originOf(tab.url) !== url.origin) throw new Error('The image destination changed.');
+  // The answer awaited before this message. Should the page type none of this one ("before-typing"), as while the chat
+  // still answers, the page still watches for that answer: its report goes to the terminal as before.
+  const earlier = link.pendingChat;
   if (submit) link.pendingChat = delivery;
   try {
     const stuck = `${site} did not answer in time. Chrome may have paused its window to save power: open it once, then send again.`;
@@ -789,7 +792,9 @@ async function webChatSend(params, link) {
     refreshStatus();
     return { ...injection.result, tab: tabSummary(current) };
   } catch (error) {
-    if (link.pendingChat === delivery) link.pendingChat = null;
+    if (link.pendingChat === delivery) {
+      link.pendingChat = error.stage === 'before-typing' && earlier?.tab === delivery.tab ? earlier : null;
+    }
     // The tab stays the terminal's chat, in its color, so the user sees which window it is and sending again, or a
     // new chat, uses it again rather than opening another window.
     const current = await chrome.tabs.get(tab.id).catch(() => null);
