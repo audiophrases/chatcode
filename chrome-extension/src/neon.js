@@ -217,7 +217,7 @@
     if (document.hidden && (expectReply || tracked.size)) pump();
   }
 
-  function finish(response, entry) {
+  async function finish(response, entry) {
     handled.add(response);
     tracked.delete(response);
     const answeredSend = expectReply;
@@ -229,18 +229,22 @@
       reportedTurns.add(turn);
     }
     expectReply = false;
-    const { text, code_blocks } = readResponse(response);
+    const { text, code_blocks, markdown } = readResponse(response);
     const promptIsRelay = RELAY_PROMPT_RE.test(promptFor(response).slice(0, 600));
     const replyIsRelay = RELAY_REPLY_RE.test(text) || code_blocks.some((block) => RELAY_REPLY_RE.test(block.code));
     // An ordinary Gemini conversation is none of chatcode's business.
     if (!answeredSend && !promptIsRelay && !replyIsRelay) return;
+    const path = location.pathname;
+    const elements = globalThis.__chatcodeVisuals?.([response]) || [];
+    const visuals = elements.length ? await globalThis.__chatcodeCapture(elements) : [];
     notify({
       type: MSG_REPLY,
       reply: {
         turn_id: turn,
-        chat_path: location.pathname,
-        text,
-        code_blocks,
+        chat_path: path,
+        text: text || (visuals.length ? 'Visual answer' : ''),
+        code_blocks, markdown,
+        ...(visuals.length ? { visuals } : {}),
         prompt_is_relay: promptIsRelay,
         answered_send: answeredSend,
       },

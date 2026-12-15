@@ -1,0 +1,6 @@
+button.answer-visual { display:block; max-width:100%; margin:10px 0 0; padding:0; border:0; border-radius:9px; overflow:hidden; background:white; cursor:zoom-in }
+button.answer-visual img { display:block; max-width:100%; max-height:420px; margin:0; object-fit:contain }
+dialog.answer-viewer { padding:16px; max-width:96vw; max-height:96vh; border:0; border-radius:14px; background:#172437; color:white }
+dialog.answer-viewer::backdrop { background:#09101ccd }
+.answer-viewer a { margin-left:20px; color:#bcdcff }
+.answer-viewer img { display:block; margin-top:12px; max-width:88vw; max-height:78vh; background:white; object-fit:contain }

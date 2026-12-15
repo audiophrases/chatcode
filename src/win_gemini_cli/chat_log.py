@@ -14,6 +14,7 @@ still goes to the chat it was typed for, and one typed after it goes to the new 
 from __future__ import annotations
 
 import base64
+import re
 import threading
 import time
 from collections import deque
@@ -27,6 +28,21 @@ MAX_ENTRIES = 200
 MAX_TEXT = 20_000
 MAX_QUEUED = 10
 MAX_IMAGES = 4  # pasted into one message
+
+
+def answer_visuals(data: dict[str, Any]) -> list[str]:
+    """Accept only bounded, embedded raster images. Never pass a chat page URL to a viewer."""
+    values = data.get("visuals")
+    if not isinstance(values, list):
+        return []
+    result = []
+    left = 4_000_000
+    for value in values[:6]:
+        if (isinstance(value, str) and len(value) <= left and
+                re.fullmatch(r"data:image/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}", value)):
+            result.append(value)
+            left -= len(value)
+    return result
 
 
 class ChatLog:
@@ -68,6 +84,15 @@ class ChatLog:
         self._next_id += 1
         self._entries.append(entry)
         del self._entries[:-MAX_ENTRIES]
+        if fields.get("visuals"):
+            # Bound the transcript on long sessions. Replace entries so open snapshots stay consistent.
+            budget = 24_000_000
+            for index in range(len(self._entries) - 1, -1, -1):
+                old = self._entries[index]
+                if old.get("visuals"):
+                    budget -= sum(map(len, old["visuals"]))
+                    if budget < 0:
+                        self._entries[index] = {**old, "visuals": [], "rev": self._rev, "visuals_expired": True}
         return entry["id"]
 
     def add(self, role: str, text: str = "", **fields: Any) -> int:

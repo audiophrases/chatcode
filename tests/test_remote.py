@@ -164,6 +164,17 @@ def test_mobile_pair_chat_and_approval(shared):
         page.set_input_files("#file", {"name": "phone notes.txt", "mimeType": "text/plain", "buffer": b"notes"})
         page.get_by_text("Added phone notes.txt", exact=False).wait_for()
         assert (ui.root / "phone notes.txt").read_bytes() == b"notes"
+        import base64
+        src = "data:image/png;base64," + base64.b64encode(picture.getvalue()).decode()
+        chat.describe = lambda: {"waiting": {"draft": "Progress", "draft_markdown": "**Progress**", "visuals": [src]}}
+        page.wait_for_selector("#entry-draft strong")
+        page.click("#entry-draft .answer-visual")
+        assert page.get_by_text("Download", exact=True).get_attribute("href") == src
+        page.keyboard.press("Escape")
+        chat.describe = lambda: {}
+        chat.add("assistant", "## Finished", markdown=True, visuals=[src])
+        page.wait_for_selector("article.assistant h2")
+        assert page.locator("article.assistant img").count() == 1
         assert page.evaluate("document.body.scrollWidth") == 360
         page.reload()
         page.wait_for_selector(".card")

@@ -540,15 +540,8 @@ function chatEntry(e) {
     }
     body.append(list);
     if (e.delivery) meta.push(resultStates[e.delivery] || "");
-  } else if (e.role === "assistant" && typeof e.html === "string") {
-    // An answer the relay formatted from the chat's Markdown (src/win_gemini_cli/markdown_view.py): HTML written in
-    // it was turned into text there, and links go only to web and mail addresses. They open outside this page.
-    body.classList.add("markdown");
-    body.innerHTML = e.html;
-    for (const link of body.querySelectorAll("a[href]")) {
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-    }
+  } else if (e.role === "assistant") {
+    answerBody(body, e, $("chat-log"));
     meta.unshift(e.final ? "Final answer" : "Assistant");
     wrap.classList.toggle("final", Boolean(e.final));
   } else {
@@ -568,14 +561,9 @@ function chatEntry(e) {
       }
       body.prepend(pictures);
     }
-    if (e.role === "user") {
-      if (e.new_chat) meta.push("New chat");
-      meta.push(userStates[e.state] || "");
-      wrap.classList.toggle("failed", e.state === "failed");
-    } else {
-      meta.unshift(e.final ? "Final answer" : "Assistant");
-      wrap.classList.toggle("final", Boolean(e.final));
-    }
+    if (e.new_chat) meta.push("New chat");
+    meta.push(userStates[e.state] || "");
+    wrap.classList.toggle("failed", e.state === "failed");
   }
   if (e.truncated) meta.push("Shortened here. The terminal has the full text.");
   wrap.append(body, node("div", "msg-meta", meta.filter(Boolean).join(" · ")));
@@ -618,7 +606,7 @@ function renderChat(changed = []) {
       draft.append(node("div", "msg-body"), node("div", "msg-meta", "Assistant · Writing…"));
     }
     const body = draft.firstElementChild;
-    if (body.textContent !== waiting.draft) body.textContent = waiting.draft;
+    answerBody(body, {text: waiting.draft, html: waiting.draft_html, visuals: waiting.visuals}, log);
     if (log.lastElementChild !== draft) log.append(draft);
   } else draft?.remove();
 

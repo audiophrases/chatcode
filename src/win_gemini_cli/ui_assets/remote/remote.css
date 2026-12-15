@@ -98,3 +98,15 @@ h2 { font-size:15px; color:#bccce3; margin:0 }
 #start-folder { flex:1 }
 #folders button { display:block; width:100%; text-align:left; overflow-wrap:anywhere; margin-bottom:5px }
 #projects h2 { font-size:17px }
+
+article .markdown { white-space:normal }
+article .markdown > :first-child { margin-top:0 }
+article .markdown > :last-child { margin-bottom:0 }
+article .markdown a { color:#a3d6ff }
+article .markdown :is(table,pre) { display:block; overflow:auto; max-width:100%; border-collapse:collapse }
+article .markdown :is(td,th) { padding:5px 8px; border:1px solid #536781 }
+article .markdown pre { padding:10px; background:#101f34; border-radius:8px }
+article .align-center { text-align:center }
+article .align-right { text-align:right }
+article .align-left { text-align:left }
+article .markdown blockquote { border-left:3px solid #7590af; padding-left:12px; margin-left:0; color:#bccce3 }

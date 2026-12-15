@@ -358,7 +358,7 @@ def test_codex_local_chat_reads_only_the_submitted_turns_final_answer(tmp_path):
             message.innerHTML = 'JSON <code data-language="json"></code>';
             message.querySelector('code').textContent = window.batch;
           }
-          answer.append(message); turn.append(answer);
+          answer.append(message, document.createElement('canvas')); turn.append(answer);
         }, 5200);
       };
       editor.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); send.click(); } };
@@ -389,6 +389,13 @@ def test_codex_local_chat_reads_only_the_submitted_turns_final_answer(tmp_path):
             assert reply["code_blocks"] == [{"lang": "json", "code": batch}], reply.get("text")
             assert all(e.data["text"] == reply["text"] for e in events if e.kind == "chat_progress" and e.data.get("text"))
             retrieved = bridge.request("chat.retrieve", params)
+            assert any(e.data.get("visuals") for e in events if e.kind == "chat_progress")
+            assert retrieved["visuals"] == reply["visuals"]
+            page.locator('[data-content-search-turn-key="turn-1"] [data-local-conversation-final-assistant] '
+                         '[data-markdown-text-style]').evaluate("el => el.remove()")
+            image_only = bridge.request("chat.retrieve", params)
+            assert image_only["visuals"] == reply["visuals"] and not image_only["code_blocks"]
+            assert reply["visuals"][0].startswith("data:image/webp;base64,")
             assert retrieved["code_blocks"] == reply["code_blocks"]
             assert retrieved["text"] == reply["text"]
             with pytest.raises(BridgeError, match="does not exactly match"):
@@ -1497,3 +1504,87 @@ def test_popup_detects_excluded_port_and_resets(tmp_path):
                 context.close()
     finally:
         bridge.stop()
+
+
+def test_answer_images_charts_and_progress_cards():
+    import base64
+    import io
+    script = Path(__file__).resolve().parents[1] / "chrome-extension/src/markdown.js"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+        page = browser.new_page()
+        picture = io.BytesIO()
+        Image.new("RGB", (160, 80), "red").save(picture, "PNG")
+        page.context.add_cookies([{"name": "signed-in", "value": "yes", "url": "https://chatgpt.com"}])
+        page.route("https://chatgpt.com/test", lambda route: route.fulfill(content_type="text/html", body="<main/>"))
+
+        def photo(route):
+            if "signed-in=yes" in (route.request.header_value("cookie") or ""):
+                route.fulfill(content_type="image/png", body=picture.getvalue())
+            else:
+                route.fulfill(status=403)
+
+        page.route("https://chatgpt.com/photo", photo)
+        page.route("https://other.invalid/photo", lambda route: route.fulfill(content_type="image/png", body=picture.getvalue()))
+        page.goto("https://chatgpt.com/test")
+        page.set_content("""<canvas id="outside"></canvas><section>
+          <canvas width="120" height="70"></canvas><img width="120" height="70">
+          <svg width="200" height="80"><rect width="100%" height="100%" fill="blue"/></svg>
+          <div data-d-component="card" style="width:300px">
+            <div style="background:green;width:93%;height:12px" data-d-has-width="true"></div>
+            <div>Approved 173</div>
+          </div><svg width="16" height="16"></svg><canvas hidden></canvas>
+          <img src="https://other.invalid/photo"><img src="/photo"></section>""")
+        page.add_script_tag(path=str(script))
+        original, images = page.evaluate("""async () => {
+          const image = document.querySelector("img");
+          image.src = outside.toDataURL();
+          await image.decode();
+          return [image.src, await __chatcodeCapture(__chatcodeVisuals([document.querySelector("section")]))];
+        }""")
+        browser.close()
+    # The cross-origin image has no CORS permission. The signed-in same-origin one still arrives.
+    assert len(images) == 5 and images[1] == original
+
+    def pixels(src):
+        return Image.open(io.BytesIO(base64.b64decode(src.split(",")[1]))).convert("RGB")
+    assert pixels(images[2]).getpixel((50, 40))[2] > 230
+    assert pixels(images[4]).getpixel((50, 40))[0] > 230
+    bar = pixels(images[3])
+    assert bar.getpixel((250, 5))[0] < 30 and bar.getpixel((295, 5))[0] > 230
+
+
+def test_local_answer_viewer(tmp_path):
+    import base64
+    import io
+    from win_gemini_cli.chat_log import ChatLog
+    from win_gemini_cli.web_ui import WorkspaceServer
+
+    picture = io.BytesIO()
+    Image.new("RGB", (380, 110), "green").save(picture, "PNG")
+    src = "data:image/png;base64," + base64.b64encode(picture.getvalue()).decode()
+    log = ChatLog(lambda: {"waiting": {"draft": "Progress", "draft_html": "<strong>Progress</strong>",
+                                       "visuals": [src], "text": "Writing"}})
+    with WorkspaceServer(tmp_path, chat=log) as server, sync_playwright() as pw:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            browser = pw.chromium.launch(executable_path=_chromium(), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(6000)
+            page.goto(server.url)
+            page.click("#nav-chat")
+            page.wait_for_selector(".chat-draft strong")
+            page.click(".chat-draft .answer-visual")
+            with page.expect_download() as save:
+                page.click(".answer-viewer a")
+            assert save.value.path().read_bytes() == picture.getvalue()
+            page.keyboard.press("Escape")
+            log.describe = lambda: {}
+            log.add("assistant", "## Finished", markdown=True, visuals=[src])
+            page.wait_for_selector(".msg.assistant h2")
+            assert page.locator(".msg.assistant img").count() == 1
+            browser.close()
+        finally:
+            server.shutdown()
+            thread.join()

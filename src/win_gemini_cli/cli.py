@@ -48,9 +48,10 @@ from .bridge import (
     BrowserBridge,
     extension_origin,
 )
-from .chat_log import ChatLog
+from .chat_log import MAX_TEXT, ChatLog, answer_visuals
 from .chat_targets import ChatTarget
 from .last_chats import LastChat
+from .markdown_view import markdown_html
 from .models import ApprovalMode, ExecutionContext, RiskLevel, ToolCall, ToolCallOutcome, ToolSpec
 from .protocol import (
     BOOTSTRAP_HEADER,
@@ -1014,7 +1015,7 @@ def _act_on_chat_reply(session: RelaySession, data: dict[str, Any]) -> None:
         session.chat_log.add("notice", notice)
         _deliver(session, message, what, automatic=True)
         return
-    _handle_inbound_text(text, session, source="browser", markdown=markdown)
+    _handle_inbound_text(text, session, source="browser", markdown=markdown, visuals=answer_visuals(data))
 
 
 def _try_auto_recovery(session: RelaySession) -> None:
@@ -1194,24 +1195,27 @@ def _note_recheck(session: RelaySession, data: dict[str, Any]) -> None:
     )
 
 
-def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard", markdown: str = "") -> None:
+def _handle_inbound_text(text: str, session: RelaySession, source: str = "clipboard", markdown: str = "",
+                         visuals: list[str] | None = None) -> None:
     """Act on a message from the chat.
 
     ``source`` is "clipboard" (the watcher), "browser" (the extension read it from the chat) or "manual"
     ([p] and [m], which always run even if the same JSON was handled moments ago). ``markdown`` is the same message
-    as the chat page showed it, formatted (extension's "markdown"), for showing an answer that has no tool calls.
+    as the chat page showed it, formatted (extension's "markdown"), for displaying the answer and any commentary before tool calls.
     """
     try:
-        _act_on_inbound_text(text, session, source, markdown)
+        _act_on_inbound_text(text, session, source, markdown, visuals)
     except Exception as exc:  # copied text can be anything: a bug costs this message, not the session
         what = {"clipboard": "the copied text", "browser": "the chat's reply"}.get(source, "the pasted text")
         _report_handler_error(session, what, exc)
 
 
-def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown: str = "") -> None:
+def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown: str = "",
+                         visuals: list[str] | None = None) -> None:
     runner, relay_state, chat_log = session.runner, session.relay_state, session.chat_log
     if source == "clipboard":
         _note_clipboard_replaced(session, text)
+    media = {"visuals": visuals} if visuals else {}
     parsed = parse_relay_message(text, from_chat=source == "browser")
     if source == "browser" or parsed.kind != "ignored":
         session.awaiting_paste = False  # the chat has answered
@@ -1219,9 +1223,9 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         if source == "browser":
             _print_chat_answer(text, markdown=markdown)
             if markdown.strip():
-                chat_log.add("assistant", markdown.strip(), markdown=True)
+                chat_log.add("assistant", markdown.strip(), markdown=True, **media)
             else:
-                chat_log.add("assistant", text.strip())
+                chat_log.add("assistant", text.strip(), **media)
             if session.testing_task and session.autopilot.active:
                 followup = _format_followup_task(
                     "Send the next tool calls, or return JSON with final_answer and the evidence or blocker.", runner.ctx)
@@ -1274,7 +1278,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         session.testing_task = False
         _print_chat_answer(parsed.final_answer or "", title="Final answer")
         # The chat writes its final answer in Markdown, as it would on its page.
-        chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True, markdown=True)
+        chat_log.add("assistant", (parsed.final_answer or "").strip(), final=True, markdown=True, **media)
         return
 
     # parsed.kind == "tool_calls"
@@ -1294,6 +1298,14 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         console.print(f"[bold cyan]Tool note:[/bold cyan] {escape(parsed.thought)}")
     for warn in parsed.warnings:
         console.print(f"[yellow]Parser note:[/yellow] {escape(warn)}")
+
+    # Keep the prose preceding a relay block, without inserting the tool JSON into the transcript.
+    intro = ""
+    if markdown and parsed.raw_json and parsed.raw_json in markdown:
+        intro = markdown.partition(parsed.raw_json)[0].rstrip()
+        intro = re.sub(r"(?m)^`{3,}[^\n]*\Z", "", intro).strip()
+    if media or (intro and intro != parsed.thought):
+        chat_log.add("assistant", intro, markdown=True, **media)
 
     # The chat view follows the batch call by call.
     calls_view = [_chat_call(c, status="pending") for c in parsed.tool_calls]
@@ -1487,9 +1499,20 @@ def _chat_status(session: RelaySession) -> dict[str, Any]:
     waiting = ap.waiting()
     report = (waiting or {}).get("report") or {}
     draft = report.get("text") if report.get("chars") else None
+    preview = {}
+    if isinstance(draft, str) and draft:
+        preview["draft"] = draft
+        if isinstance(md := report.get("markdown"), str) and md and len(md) <= MAX_TEXT:
+            try:
+                preview["draft_html"] = markdown_html(md)
+                preview["draft_markdown"] = md
+            except Exception:
+                pass  # partial Markdown may not render yet
+        if visuals := answer_visuals(report):
+            preview["visuals"] = visuals
     return {"delivery": via, "label": label, "mode": session.runner.mode.value, "pair": _pair_status(session),
             # stalled: the page has said nothing for minutes, which the phone's alerts report.
-            "waiting": {**({"draft": draft} if isinstance(draft, str) and draft else {}),
+            "waiting": {**preview,
                         "text": _waiting_text(ap.name, waiting), "can_finish": waiting["can_finish"],
                         "stalled": bool(waiting["reports"] and waiting["silent"] >= STALL_ALERT_SEC)} if waiting else None,
             "actions": _web_actions(session),

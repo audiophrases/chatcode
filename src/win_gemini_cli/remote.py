@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from . import remote_projects
 from .sessions import SessionRegistry
 from .chat_log import MAX_IMAGES
+from .markdown_view import markdown_html
+from .chat_log import MAX_TEXT, answer_visuals
 from .web_ui import ASSETS, MESSAGE_BYTES, WorkspaceRequest
 from .workspace import UPLOAD_BYTES
 
@@ -48,7 +50,8 @@ def available_controls(status):
     return {key: label for key, label in REMOTE_CONTROLS.items() if key in offered}
 
 
-FILES = {"/git.js": ("git.js", "text/javascript"), "/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
+FILES = {"/answer.js": ("answer.js", "text/javascript"), "/answer.css": ("answer.css", "text/css"),
+         "/git.js": ("git.js", "text/javascript"), "/": ("remote.html", "text/html; charset=utf-8"), "/remote.js": ("remote.js", "text/javascript"),
          "/remote.css": ("remote.css", "text/css"),
          "/sw.js": ("sw.js", "text/javascript"), "/192.png": ("192.png", "image/png"), "/512.png": ("512.png", "image/png")}
 
@@ -327,11 +330,23 @@ class RemoteRequest(WorkspaceRequest):
                     result.pop("root", None)
                 if not write and match[2] == "chat" and reply.status == 200:
                     for entry in result["entries"]:
-                        entry.pop("html", None)
+                        # Never trust HTML supplied by a workspace on the remote hub's origin.
+                        formatted = entry.pop("html", None) is not None
+                        if entry.get("role") == "assistant":
+                            if formatted:
+                                entry["html"] = markdown_html(entry["text"][:MAX_TEXT])
+                            if "visuals" in entry:
+                                entry["visuals"] = answer_visuals(entry)
                         if entry.get("role") != "user":
                             entry.pop("images", None)
                     status = result.get("status", {})
                     result["status"] = {key: status.get(key) for key in ("mode", "target_name", "waiting", "label")}
+                    waiting = status.get("waiting") or {}
+                    waiting.pop("draft_html", None)
+                    if isinstance(md := waiting.pop("draft_markdown", None), str):
+                        waiting["draft_html"] = markdown_html(md[:MAX_TEXT])
+                    if "visuals" in waiting:
+                        waiting["visuals"] = answer_visuals(waiting)
                     result["status"]["controls"] = available_controls(status)
                 self.respond(409 if reply.status == 403 else reply.status, result)
             finally:

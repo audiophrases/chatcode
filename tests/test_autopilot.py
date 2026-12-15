@@ -2756,3 +2756,20 @@ def test_gemini_compact_default_and_full_override(tmp_path, clipboard_spy):
     result = bridge.sent[-1]["text"]
     assert "win-gemini-ok" in result
     assert result.count(GEMINI_RELAY_REMINDER) == 1 and COMPACT_REMINDER not in result
+
+
+def test_visuals_and_commentary_survive_browser_tool_reply(tmp_path, clipboard_spy):
+    _, session, reply = _chatgpt_relay(tmp_path)
+    ap = session.autopilot
+    src = "data:image/png;base64,AAAA"
+    data = {**reply, "delivery_id": ap.pending_delivery, "chars": 12, "text": "93% drafted.",
+            "visuals": [src, "https://example.com/image", "data:image/svg+xml;base64,AAAA"],
+            "markdown": "**93%** drafted."}
+    ap.note_progress(data)
+    waiting = session.chat_log.snapshot()["status"]["waiting"]
+    assert waiting["visuals"] == [src] and "<strong>93%</strong>" in waiting["draft_html"]
+    fence = "```"
+    cli._handle_chat_reply(session, {**data, "markdown": data["markdown"] + "\n\n" + fence + "json\n" + CALL_JSON + "\n" + fence,
+                                     "code_blocks": [{"code": CALL_JSON}]})
+    answer = [e for e in session.chat_log.snapshot()["entries"] if e["role"] == "assistant"][-1]
+    assert answer["visuals"] == [src] and answer["text"] == "**93%** drafted."

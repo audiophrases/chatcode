@@ -175,3 +175,146 @@
     }
   };
 })();
+
+// Capture visuals independently of Markdown and relay tool parsing. Send only embedded raster images.
+// Page URLs, page markup and other parts of the tab are never included in the visual payload.
+(() => {
+  const selector = 'img, canvas, svg, [data-d-component="card"], [role="progressbar"], progress, [data-d-component="box"][data-d-has-width]';
+  const candidates = parts => {
+    const found = new Set();
+    for (const part of parts) {
+      for (const el of part.querySelectorAll(selector)) {
+        if (el.closest('nav, pre, [data-markdown-text-tone], [hidden], [data-code-block-controls], [data-message-author-role="user"]')) continue;
+        const {width, height} = el.getBoundingClientRect();
+        if (!el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) continue;
+        if (el.matches('img, canvas, svg')) {
+          if (width < 64 || height < 40 || (el.matches('img') && !el.naturalWidth)) continue;
+          found.add(el);
+        } else {
+          const card = el.closest('[data-d-component="card"]');
+          if (card && part.contains(card) && !card.querySelector('img,canvas') &&
+              card.querySelector('[data-d-has-width], [style*="width:"], progress, [role="progressbar"]')) found.add(card);
+          else if (width >= 60 && height >= 3 && el.matches('progress,[role="progressbar"]')) found.add(el);
+          else if (!card && height >= 3 && height <= 40 && el.parentElement?.offsetWidth >= 100 &&
+                   el.parentElement.offsetHeight <= 64 &&
+                   getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)') found.add(el.parentElement);
+        }
+        if (found.size >= 6) return [...found];
+      }
+    }
+    return [...found];
+  };
+
+  // Repaint simple HTML cards (including segmented bars) from their actual layout and computed colours.
+  function paintCard(ctx, root, rect) {
+    ctx.fillStyle = 'white';
+    for (let parent = root; parent; parent = parent.parentElement) {
+      const color = getComputedStyle(parent).backgroundColor;
+      if (color.startsWith('rgb(')) { ctx.fillStyle = color; break; }
+    }
+    ctx.fillRect(0, 0, rect.width, rect.height);
+    for (const el of [root, ...root.querySelectorAll('*')].slice(0, 300)) {
+      if (!el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) || el.closest('button,script,style,[hidden]')) continue;
+      const style = getComputedStyle(el), box = el.getBoundingClientRect();
+      const x = box.left - rect.left, y = box.top - rect.top;
+      ctx.fillStyle = style.backgroundColor;
+      ctx.beginPath();
+      ctx.roundRect(x, y, box.width, box.height, parseFloat(style.borderRadius) || 0);
+      ctx.fill();
+      if (el.matches('progress, [role="progressbar"]') && !el.childElementCount) {
+        const value = el.matches('progress') ? el.position :
+          Number(el.ariaValueNow) / Number(el.ariaValueMax || 100);
+        ctx.fillStyle = '#dce4ef';
+        ctx.fillRect(x, y, box.width, box.height);
+        ctx.fillStyle = '#4285d4';
+        ctx.fillRect(x, y, box.width * Math.min(1, Math.max(0, value)), box.height);
+      }
+      ctx.fillStyle = style.color;
+      ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+      ctx.textBaseline = 'middle';
+      for (const child of el.childNodes) {
+        if (child.nodeType !== Node.TEXT_NODE || !child.data.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const r = range.getBoundingClientRect();
+        ctx.fillText(child.data.trim(), r.left - rect.left, r.top - rect.top + r.height / 2, r.width);
+      }
+    }
+  }
+
+  async function capture(el, preview, limit) {
+    const rect = el.getBoundingClientRect();
+    const w = el.naturalWidth || (el.matches('canvas') && el.width) || rect.width;
+    const h = el.naturalHeight || (el.matches('canvas') && el.height) || rect.height;
+    if (!w || !h) return;
+    let source = el;
+    if (el.matches('svg')) {
+      const nodes = [el, ...el.querySelectorAll('*')];
+      if (nodes.length > 3000) return;
+      const copy = el.cloneNode(true);
+      copy.setAttribute('width', rect.width);
+      copy.setAttribute('height', rect.height);
+      [copy, ...copy.querySelectorAll('*')].forEach((item, i) => {
+        const style = getComputedStyle(nodes[i]);
+        for (const key of ['fill','stroke','stroke-width','font-size','font-family','color','opacity'])
+          item.style.setProperty(key, style.getPropertyValue(key));
+      });
+      source = new Image();
+      source.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+      await Promise.race([source.decode(), new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('SVG decode timed out')), 1000);
+      })]);
+    }
+    if (el.matches('img') && !preview) {
+      // Preserve the original raster bytes when available from the page's own origin or a local blob.
+      const url = new URL(el.currentSrc || el.src);
+      if (url.protocol === 'data:' || (url.origin === location.origin && ['https:', 'blob:'].includes(url.protocol))) {
+        try {
+          // Use only bytes the browser already has. Don't replay signed requests just to obtain a download.
+          const response = await fetch(url, {mode:'same-origin', redirect:'error', signal:AbortSignal.timeout(900),
+            cache: url.protocol === 'https:' ? 'only-if-cached' : 'default'});
+          const mime = response.headers.get('Content-Type')?.split(';')[0];
+          if (response.ok && (url.protocol !== 'https:' || response.headers.has('Content-Length')) &&
+              /^image\/(png|jpeg|webp|gif)$/.test(mime) && Number(response.headers.get('Content-Length')) <= limit * .74) {
+            const blob = await response.blob();
+            if (blob.size <= limit * .74) {
+              const reader = new FileReader();
+              return await new Promise(resolve => {
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => resolve(null);
+                reader.readAsDataURL(blob);
+              });
+            }
+          }
+        } catch { /* use the decoded pixels instead */ }
+      }
+    }
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, (preview ? 640 : 2048) / Math.max(w,h));
+    for (const factor of [scale, scale * .55, scale * .25]) {
+      canvas.width = Math.max(1, Math.round(w * factor));
+      canvas.height = Math.max(1, Math.round(h * factor));
+      const ctx = canvas.getContext('2d');
+      ctx.scale(factor, factor);
+      if (el.matches('img,canvas,svg')) ctx.drawImage(source,0,0,w,h);
+      else paintCard(ctx, el, rect);
+      const result = canvas.toDataURL('image/webp', preview ? .76 : .94);
+      if (result.length <= limit) return result;
+    }
+  }
+
+  globalThis.__chatcodeVisuals = candidates;
+  globalThis.__chatcodeCapture = async (elements, preview = false) => {
+    const visuals = [];
+    // Leave room for the text and code blocks in the bridge's 8 MiB messages.
+    let left = preview ? 400_000 : 4_000_000;
+    for (const el of elements) {
+      if (left < 4096) break;
+      try {
+        const src = await capture(el, preview, left);
+        if (src && !visuals.includes(src)) { visuals.push(src); left -= src.length; }
+      } catch { /* e.g. cross-origin pixels: keep the rest of the answer */ }
+    }
+    return visuals;
+  };
+})();

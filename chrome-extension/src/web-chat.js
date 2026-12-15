@@ -92,7 +92,8 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     // conversation (three, Dec 2026) and draws others as it scrolls, so a turn is known by its key, never by counting.
     const keyedUserSelector = ':is([data-local-conversation-user-anchor], [data-accepted-prompt-id]) [data-user-message-bubble="true"]';
     // A thought summary ("Planned the implementation") is marked as assistant text too, but carries a tone.
-    const keyedAnswerSelector = ':is([data-local-conversation-final-assistant="true"], [data-chatgpt-assistant-response]) ' +
+    const answerContainer = ':is([data-local-conversation-final-assistant="true"], [data-chatgpt-assistant-response])';
+    const keyedAnswerSelector = answerContainer + ' ' +
       '[data-markdown-text-style="assistant-message"]:not([data-markdown-text-tone])';
     let sawKeyedTranscript = false;
     const keyedChat = () => sawKeyedTranscript ||= chatgpt &&
@@ -115,7 +116,8 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     // An answer's text as the page shows it. A page in a window nobody looks at may not have drawn its newest code
     // block yet (ChatGPT, Dec 2026, in the background: the block is on the page and on screen, but innerText has
     // nothing of it), so its text is read from the page itself then.
-    const answerText = el => el.innerText.trim() || (visible(el) ? shownText(el).replace(/\n{3,}/g, '\n\n').trim() : '');
+    const isVisual = el => el.matches('img,canvas,svg');
+    const answerText = el => isVisual(el) ? '' : el.innerText.trim() || (visible(el) ? shownText(el).replace(/\n{3,}/g, '\n\n').trim() : '');
     const expected = loose(fenceless(text));
     // ChatGPT (Dec 2026) puts only the opening of a long message of yours on the page, about its first 10,000
     // characters, with a "Show more" button for the rest. Its bubble then shows the start of this message, cut short.
@@ -134,14 +136,18 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       if (keyedChat()) {
         const turn = user?.closest('[data-content-search-turn-key]');
         if (!turn || !matchesKeyedUser(user)) return [];
-        return all(keyedAnswerSelector, turn)
-          .filter(el => el.closest('[data-content-search-turn-key]') === turn && follows(user, el));
+        const belongs = el => el.closest('[data-content-search-turn-key]') === turn && follows(user, el);
+        const messages = all(keyedAnswerSelector, turn).filter(belongs);
+        // Generated pictures can be siblings of the Markdown, or the entire answer. Do not parse
+        // text or code from the surrounding container when there is no Markdown message.
+        return messages.length ? messages : all(answerContainer, turn).filter(belongs)
+          .flatMap(el => all('img, canvas, svg', el).filter(item => item.clientWidth >= 64 && item.clientHeight >= 40));
       }
       return all(replySelector).filter(el => follows(user, el));
     };
     const codeBlocks = parts => {
       const selector = keyedChat() ? 'pre, code[data-language]' : 'pre';
-      return parts.flatMap(el => outermost([...el.querySelectorAll(selector)])).map(block => {
+      return parts.filter(el => !isVisual(el)).flatMap(el => outermost([...el.querySelectorAll(selector)])).map(block => {
         const code = block.querySelector('code') || block;
         const lang = code.dataset.codeLanguage || code.dataset.language || (code.className.match(/language-([\w-]+)/) || [])[1] || '';
         return { lang, code: code.textContent };
@@ -151,8 +157,20 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     // src/markdown.js, which src/background.js loads before this) for chatcode's chat view; '' without it.
     const replyOf = (text, parts) => {
       const convert = globalThis.__chatcodeMarkdown;
-      const markdown = typeof convert === 'function' ? parts.map(convert).filter(Boolean).join('\n\n') : '';
+      const markdown = typeof convert === 'function' ? parts.filter(el => !isVisual(el)).map(convert).filter(Boolean).join('\n\n') : '';
       return { text, code_blocks: codeBlocks(parts), markdown };
+    };
+    const visualsOf = parts => {
+      const roots = keyedChat() ? [...new Set(parts.map(el => el.closest(answerContainer) || el))] : parts;
+      return globalThis.__chatcodeVisuals?.(roots) || [];
+    };
+    const richReply = async (text, parts, elements) => {
+      const reply = replyOf(text, parts);
+      if (elements.length) {
+        reply.visuals = await globalThis.__chatcodeCapture(elements);
+        if (!reply.visuals.length && text === 'Visual answer') reply.text = 'Open the linked chat to see this visual.';
+      }
+      return reply;
     };
     // Keep the tail of this relay turn visible, including in a nested transcript with a pinned composer.
     // Remember its scroll pane in case ChatGPT temporarily removes the turn from the DOM.
@@ -198,11 +216,12 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       }
       if (busy()) return { error: 'The chat is still answering. Try again when it has finished.' };
       const parts = outermost(markedReplies(last));
-      const answer = parts.map(answerText).filter(Boolean).join('\n\n');
+      const elements = visualsOf(parts);
+      const answer = parts.map(answerText).filter(Boolean).join('\n\n') || (elements.length ? 'Visual answer' : '');
       if (!answer) return { error: 'There is no completed answer after the last relay message yet.' };
-      followTurn(parts.findLast(answerText), all(editorSelector)[0]);
+      followTurn(parts.findLast(answerText) || parts.at(-1), all(editorSelector)[0]);
       globalThis.__webAIChatDelivery = null;
-      return replyOf(answer, parts);
+      return richReply(answer, parts, elements);
     }
     // Check every selector before touching the draft: a typo fails here, with nothing typed.
     for (const [name, selector] of [['message box', editorSelector], ['reply', replySelector], ['send button', sendSelector],
@@ -691,7 +710,11 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       attachmentsUnconfirmed = !posted;
     }
     // The answer ({ text, code_blocks }), or why none is coming ({ error }).
-    const report = data => chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
+    const report = data => {
+      // The user may have sent a different turn while this answer's images were being encoded.
+      if (globalThis.__webAIChatDelivery !== deliveryId) return;
+      return chrome.runtime.sendMessage({ type: 'wg:chat-reply', delivery_id: deliveryId, chat_path: location.href, ...data });
+    };
     // What this watch sees while it waits, for chatcode's chat view: how much answer there is so far, and whether the
     // site still shows that it is answering.
     const progress = data => chrome.runtime.sendMessage({ type: 'wg:chat-progress', delivery_id: deliveryId, chat_path: location.href, ...data })
@@ -792,7 +815,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
       // the answer below the message from time to time (timed_out), rather than taking the message as dropped.
       const started = Date.now(), deadline = started + 10 * 60_000, lastChance = started + 60 * 60_000;
       let previous = '', since = Date.now(), quiet = Date.now(), shown = false, gone = 0, told = '', toldAt = 0, toldText = '';
-      let completeBatch = '', completeSince = 0;
+      let completeBatch = '', completeSince = 0, lastVisuals = [], visualCount = 0;
       let awaySince = 0;
       while (globalThis.__webAIChatDelivery === deliveryId) {
         if (Date.now() > deadline && (Date.now() - since >= 2 * 60_000 || Date.now() > lastChance)) {
@@ -830,12 +853,13 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
           }
         }
         const parts = newReplies() || [];
-        const answer = parts.map(answerText).filter(Boolean).join('\n\n');
+        const elements = guessed ? [] : visualsOf(parts);
+        const answer = parts.map(answerText).filter(Boolean).join('\n\n') || (elements.length ? 'Visual answer' : '');
         // Keep the newest answer (or, before it, the message) in view. Scrolling must never end the watch: an error
         // here, such as two message boxes after the page redraws, would leave the answer unreported.
         if (showsConversation()) {
           try {
-            const latest = parts.findLast(answerText) || userTurns().findLast(matchesPrompt);
+            const latest = parts.findLast(answerText) || parts.at(-1) || userTurns().findLast(matchesPrompt);
             followTurn(latest, composer.isConnected ? composer : getEditor());
           } catch {
             // the next pass tries again
@@ -844,7 +868,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         const working = busy();
         // "Use the answer so far" in chatcode's chat view: take what the page shows now, finished or not.
         if (globalThis.__webAIChatFinish === deliveryId && (here || !answer)) {
-          await report(answer ? replyOf(answer, parts)
+          await report(answer ? await richReply(answer, parts, elements)
             : { error: `Found no answer from ${site} on its page.${noAnswerHint}${alerts()}${obstacle()}` });
           return;
         }
@@ -863,10 +887,12 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
         const batch = batches.length === 1 && codeBlocks(parts).length === 1 ? batches[0].code : '';
         if (batch !== completeBatch || answer !== previous) { completeBatch = batch; completeSince = Date.now(); }
         if (working && batch && Date.now() - completeSince >= 8000) {
-          await report(replyOf(answer, parts));
+          await report(await richReply(answer, parts, elements));
           return;
         }
-        if (answer !== previous || working) { previous = answer; since = Date.now(); }
+        if (answer !== previous || working || visualCount !== elements.length) {
+          previous = answer; visualCount = elements.length; since = Date.now();
+        }
         if (answer || working) quiet = Date.now();
         if (!answer && Date.now() - quiet >= 3 * 60_000) {
           // Nothing on the page looks like an answer, and nothing says one is coming.
@@ -882,7 +908,7 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
               `sign in to ${site} in Chrome, then start a new chat.` });
             return;
           }
-          await report(replyOf(answer, parts));
+          await report(await richReply(answer, parts, elements));
           return;
         }
         // Tell chatcode what the page shows: at once when that changes, the answer so far at most every second, and
@@ -893,8 +919,15 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
           told = state;
           toldAt = Date.now();
           toldText = answer;
+          const update = changed ? replyOf(answer, parts) : {};
+          if (elements.length || lastVisuals.length) {
+            const visuals = elements.length ? await globalThis.__chatcodeCapture(elements, true) : [];
+            if (visuals.length !== lastVisuals.length || visuals.some((src, i) => src !== lastVisuals[i])) {
+              update.visuals = lastVisuals = visuals;
+            }
+          }
           progress({ chars: answer.length, busy: working, guessed: guessed && Boolean(answer),
-            ...(changed ? replyOf(answer, parts) : {}) });
+            ...update });
         }
         await sleep(300);
       }

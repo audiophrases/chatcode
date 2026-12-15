@@ -17,7 +17,8 @@ from .chat_log import ChatLog
 from .workspace import UPLOAD_BYTES, Workspace
 
 ASSETS = Path(__file__).with_name("ui_assets")
-STATIC_FILES = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icons.svg": "icons.svg"}
+STATIC_FILES = {"/answer.js": "remote/answer.js", "/answer.css": "remote/answer.css",
+                "/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icons.svg": "icons.svg"}
 ACTION_BYTES = 64 * 1024
 IMAGE_BYTES = 10 * 1024 * 1024  # one image pasted into the chat box
 MESSAGE_BYTES = 64 * 1024 * 1024  # a chat message with its images, as base64 in JSON

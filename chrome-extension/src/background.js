@@ -1065,6 +1065,7 @@ function forwardReply(tab, reply) {
     chat_path: String(reply?.chat_path ?? ''),
     text: String(reply?.text ?? ''),
     code_blocks: Array.isArray(reply?.code_blocks) ? reply.code_blocks : [],
+    ...(Array.isArray(reply?.visuals) ? { visuals: reply.visuals } : {}),
     markdown: typeof reply?.markdown === 'string' ? reply.markdown : '',
     prompt_is_relay: Boolean(reply?.prompt_is_relay),
     answered_send: Boolean(reply?.answered_send),
@@ -1578,6 +1579,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (link) {
       send(link, { type: 'event', event: 'chat_progress', data: {
         tab: tabSummary(sender.tab), chat_path: msg.chat_path, delivery_id: msg.delivery_id,
+        ...(Array.isArray(msg.visuals) ? { visuals: msg.visuals } : {}),
         chars: Math.max(0, Number(msg.chars) || 0), busy: msg.busy === true, guessed: msg.guessed === true,
         // The answer so far, when it changed since the last report.
         ...(typeof msg.text === 'string' ? { text: msg.text, code_blocks: Array.isArray(msg.code_blocks) ? msg.code_blocks : [],
@@ -1614,7 +1616,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // paused: the page could not find the message again, and nothing is to be sent again without the user.
         // timed_out: the answer did not finish while watched; it may still come, below the message.
         ...(error ? { error, ...(msg.paused === true ? { paused: true } : {}), ...(msg.timed_out === true ? { timed_out: true } : {}) }
-          : { text: msg.text, code_blocks: msg.code_blocks, markdown: typeof msg.markdown === 'string' ? msg.markdown : '' }),
+          : { text: msg.text, code_blocks: msg.code_blocks, ...(Array.isArray(msg.visuals) ? { visuals: msg.visuals } : {}), markdown: typeof msg.markdown === 'string' ? msg.markdown : '' }),
       } });
     }
     return undefined;

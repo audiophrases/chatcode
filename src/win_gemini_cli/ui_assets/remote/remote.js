@@ -104,7 +104,12 @@ function message(entry, id) {
       meta.append(" · ", stamp);
     }
   }
-  card.append(meta, entry.text || "");
+  card.append(meta);
+  if (entry.role === "assistant") {
+    const body = node("div", "");
+    answerBody(body, entry, $("messages"));
+    card.append(body);
+  } else card.append(entry.text || "");
   for (const src of entry.images || []) {
     if (!src.startsWith("data:image/jpeg;base64,")) continue;
     const image = node("img", "");
@@ -229,15 +234,15 @@ function transcript(data) {
     if (old) old.replaceWith(card);
     else box.append(card);
   }
-  const draft = status.waiting?.draft;
-  const previous = $("entry-draft");
-  const draftChanged = draft !== previous?.dataset.text;
-  if (draft && (draftChanged || data.entries.length)) {
-    const card = message({id: "draft", role: "assistant", state: "writing", text: draft}, current);
-    card.dataset.text = draft;
-    previous?.remove();
-    box.append(card);
-  } else if (!draft) previous?.remove();
+  const waiting = status.waiting, previous = $("entry-draft");
+  let draftChanged = Boolean(previous);
+  if (waiting?.draft) {
+    const entry = {id: "draft", role: "assistant", state: "writing", text: waiting.draft,
+      html: waiting.draft_html, visuals: waiting.visuals};
+    const card = previous || message(entry, current);
+    draftChanged = !previous || answerBody(card.lastElementChild, entry, box);
+    if (box.lastElementChild !== card) box.append(card);
+  } else previous?.remove();
   while (box.childElementCount > 200) box.firstElementChild.remove();
   // Rebuilt only when something changed, so that a button is not replaced under a finger.
   if (changed || data.entries.length) noticeActions();
