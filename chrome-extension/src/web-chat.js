@@ -124,10 +124,16 @@ export async function deliverToChat({ url, text, selectors, submit, retrieve = f
     const SHOWN_START = 2000;
     const collapsed = el => [...el.querySelectorAll('button, [role="button"]')].some(button =>
       button.getAttribute('aria-expanded') === 'false' || /^(show|read|see) more$/i.test(button.textContent.trim()));
+    // A rendered tool result can differ from the draft (e.g. code block labels).
+    // Only use the paired batch ID for a complete keyed ChatGPT user bubble.
+    const batch = chatgpt && /^\[WINDOWS TOOL RESULT \| chatcode-relay\/v1\]\r?\nBatch ([a-f0-9]{32})\r?\n/u.exec(text);
+    const batchStart = batch && text.endsWith('End batch ' + batch[1]) && loose(batch[0]);
     const exactPrompt = el => {
       if (!el || !expected) return false;
       const body = el.matches(keyedUserSelector) && el.querySelector('[data-markdown-text-tone="user-message"]');
       const shown = loose(fenceless(shownText(body || el))).replace(/…$/u, '');
+      if (batchStart && el.matches(keyedUserSelector) && shown.startsWith(batchStart) &&
+          shown.endsWith('Endbatch' + batch[1])) return true;
       return shown === expected || (shown.length >= SHOWN_START && shown.length < expected.length &&
         expected.startsWith(shown) && collapsed(el));
     };

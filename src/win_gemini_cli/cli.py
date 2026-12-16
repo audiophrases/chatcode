@@ -1361,6 +1361,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     images += pictures
     result_block, full_output = prepare_tool_results(
         outcomes, runner.ctx, note, attachment_budget=session.autopilot.text_attachment_budget(images),
+        identify_result=session.autopilot.target.id == "chatgpt",
     )
     plain = None
     if full_output is not None:

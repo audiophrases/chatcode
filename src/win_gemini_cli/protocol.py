@@ -738,11 +738,17 @@ def prepare_tool_results(
     user_note: str | None = None,
     *,
     attachment_budget: int = 0,
+    identify_result: bool = False,
 ) -> tuple[str, Path | None]:
     """Build the relay message and its optional full-output attachment for this turn."""
     cwd = ctx.cwd if ctx is not None else Path.cwd()
     session = f" | session: {ctx.session_tag}" if ctx is not None and ctx.session_tag else ""
-    header = (f"{TOOL_RESULT_HEADER}\n\ncwd: `{cwd.as_posix()}`{session} | "
+    # Identify both boundaries after ChatGPT renders the output as Markdown.
+    batch = uuid4().hex if identify_result else ""
+    start = f"\nBatch {batch}" if batch else ""
+    end = f"\n\nEnd batch {batch}" if batch else ""
+    limit = MAX_TOTAL_RESULT_CHARS - len(end)
+    header = (f"{TOOL_RESULT_HEADER}{start}\n\ncwd: `{cwd.as_posix()}`{session} | "
               f"time: {datetime.now():%H:%M:%S} | calls: {len(outcomes)}")
     if user_note and user_note.strip():
         header += f"\n\nuser_note: {user_note.strip()}"
@@ -763,18 +769,18 @@ def prepare_tool_results(
 
     outputs = [item.output or "(no output)" for item in outcomes]
     count = max(1, len(outputs))
-    per_tool_limit = min(MAX_SINGLE_TOOL_CHARS, max(2500, MAX_TOTAL_RESULT_CHARS // count))
+    per_tool_limit = min(MAX_SINGLE_TOOL_CHARS, max(2500, limit // count))
     body_overflow = any(len(output) > per_tool_limit for output in outputs)
     if not body_overflow:
         inline = render([output.strip() or "(no output)" for output in outputs])
-        if len(inline) <= MAX_TOTAL_RESULT_CHARS:
-            return inline, None
+        if len(inline) <= limit:
+            return inline + end, None
 
     char_limit = min(1200, 3600 // count)
     preview = render([_output_preview(output.strip() or "(no output)", char_limit) for output in outputs])
     preview = preview.replace("\x00", r"\0")  # Windows clipboard text ends at the first NUL.
     # Keep a single tool's raw output unless the surrounding metadata also needs to spill.
-    if len(outputs) == 1 and body_overflow and len(preview) <= MAX_TOTAL_RESULT_CHARS:
+    if len(outputs) == 1 and body_overflow and len(preview) <= limit:
         call = outcomes[0].call
         prefix = f"tool_output_{_safe_filename_part(call.id, 'call')}_{_safe_filename_part(call.tool)}"
         full_text = outputs[0]
@@ -793,12 +799,12 @@ def prepare_tool_results(
         notice = (f"[OUTPUT OVERFLOW: Full output saved to `{path.as_posix()}`. {hint}"
                   "Use fs_read for a range or fs_search for a match.]")
 
-    if len(preview) + len(notice) + 2 > MAX_TOTAL_RESULT_CHARS:
+    if len(preview) + len(notice) + 2 > limit:
         # Even the headings can overflow in a very large batch. The combined file retains every call.
-        preview = _output_preview(preview, MAX_TOTAL_RESULT_CHARS - len(notice) - 100)
+        preview = _output_preview(preview, limit - len(notice) - 100)
         if preview.count("```") % 2:
             preview += "\n```"
-    return f"{preview}\n\n{notice}", attachment
+    return f"{preview}\n\n{notice}{end}", attachment
 
 
 def format_tool_results(

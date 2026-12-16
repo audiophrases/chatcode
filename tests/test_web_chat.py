@@ -442,6 +442,7 @@ KEYED_CHATGPT_PAGE = r"""<!doctype html><meta charset="utf-8">
       text.split(/^```[^\n]*\n([\s\S]*?)\n```[ \t]*$/m).forEach((part, i) => {
         if (i % 2) {
           const pre = make('pre', undefined, { 'data-markdown-copy': 'code-block' });
+          if (text.includes('End batch ')) pre.append(make('span', 'Text'));
           pre.append(make('code', part, { 'data-language': 'text' }));
           return body.append(pre);
         }
@@ -613,7 +614,7 @@ def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_re
             # A tool result too long to show whole goes with its full output as a file, shown beside the bubble.
             relay = ExecutionContext(tmp_path, tmp_path / "caps", tmp_path / "logs")
             outcome = ToolCallOutcome(ToolCall("c1", "fs_read"), "ok", 1, "start\r\n" + "é" * 14000 + "\nend")
-            tool_result, log = prepare_tool_results([outcome], relay, attachment_budget=ap.text_attachment_budget(()))
+            tool_result, log = prepare_tool_results([outcome], relay, identify_result=True, attachment_budget=ap.text_attachment_budget(()))
             assert log is not None
             for text, files in ((prompt, ()), (tool_result, (log,))):
                 assert ap.send(text, images=files).submitted
@@ -645,6 +646,10 @@ def test_signed_in_chatgpt_chat_is_followed_by_turn_key_and_its_answer_can_be_re
             page.evaluate("() => document.querySelector('.ProseMirror').append(Object.assign(document.createElement('p'), { textContent: 'mine' }))")
             with pytest.raises(BridgeError, match="does not exactly match"):
                 bridge.request("chat.retrieve", {**params, "text": unsent})
+            assert page.locator('[data-user-message-bubble]').last.locator('pre span').first.inner_text() == "Text"
+            for altered in (tool_result.replace("Batch ", "Batch a", 1), tool_result[:-1]):
+                with pytest.raises(BridgeError, match="does not exactly match"):
+                    bridge.request("chat.retrieve", {**params, "text": altered})
             assert page.evaluate("submissions") == 2 and page.locator("[data-turn-key]").count() == 3
             ctx.close()
     finally:
