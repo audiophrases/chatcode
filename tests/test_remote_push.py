@@ -14,6 +14,23 @@ from win_gemini_cli.remote import RemoteHub
 from win_gemini_cli.web_ui import WorkspaceServer
 
 
+def test_notification_preview_formatting():
+    from win_gemini_cli.remote_push import alert_body, BODY_LIMIT
+    from win_gemini_cli.markdown_view import markdown_html
+
+    def preview(text):
+        return alert_body("finished", {"text": text, "html": markdown_html(text)})
+
+    assert preview("## Done ✅\n\n**Changes:**\n\n- Updated `remote_push.py`\n- All tests passed") == (
+        "Done ✅\n\nChanges:\n• Updated remote_push.py\n• All tests passed")
+    assert preview("3. First\n4. Second") == "3. First\n4. Second"
+    assert preview("[Open project](https://example.com)") == "Open project (https://example.com)"
+    assert preview("**" + "x" * 300 + "**") == "x" * (BODY_LIMIT - 1) + "…"
+    assert alert_body("finished", {"text": "Literal **text**\nNext line"}) == "Literal **text**\nNext line"
+    assert alert_body("approval", {"tool": "shell", "args": "Get-ChildItem   C:\\Users"}) == (
+        "shell needs your approval: Get-ChildItem C:\\Users")
+
+
 def test_owner_push(tmp_path, monkeypatch):
     client_key = ec.generate_private_key(ec.SECP256R1())
     public = client_key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
@@ -111,7 +128,7 @@ def test_alerts_say_what_happened_offer_controls_and_follow_a_session_to_its_end
                 "actions": [["resend", "Resend last message"], ["retrieve", "Retrieve answer"]]}
             assert alerts["approval"]["body"] == "win_powershell needs your approval: Get-ChildItem C:\\Users"
             body = alerts["finished"]["body"]
-            assert len(body) == 180 and body.startswith("All batches are now complete! word") and body.endswith("…")
+            assert len(body) == 240 and body.startswith("All batches are now complete! word") and body.endswith("…")
 
             # The chat page stopped reporting while the answer is awaited: said once for each stall.
             sent.clear()

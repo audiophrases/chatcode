@@ -28,7 +28,7 @@ self.addEventListener("push", event => {
   const buttons = sessionId.test(session) && Array.isArray(actions) ? actions.filter(item => Array.isArray(item) &&
     controls.has(item[0]) && typeof item[1] === "string" && item[1]).slice(0, 2) : [];
   event.waitUntil(self.registration.showNotification(name, {
-    body: typeof body === "string" && body.trim() ? body.slice(0, 240) : alerts[kind],
+    body: typeof body === "string" && body.trim() ? Array.from(body).slice(0, 240).join("") : alerts[kind],
     icon: "/192.png", tag: kind + "-" + (session || "test"), renotify: true,
     data: {session, title: name, labels: Object.fromEntries(buttons)},
     actions: buttons.map(([action, label]) => ({action, title: label.slice(0, 40)})),

@@ -15,6 +15,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from py_vapid import Vapid
 from pywebpush import WebPushException, webpush
 
+from .markdown_view import markdown_plain_text
+
 
 def validate(subscription):
     if not isinstance(subscription, dict):
@@ -50,7 +52,7 @@ def event_kind(entry):
 
 
 # An alert's text: Android shows about two lines of it, and the rest once the alert is expanded.
-BODY_LIMIT = 180
+BODY_LIMIT = 240
 # The checks in a row that must miss a session before the phone hears that it ended, so that one unreadable
 # registry file does not end it.
 ENDED_AFTER_MISSES = 2
@@ -70,7 +72,13 @@ def alert_body(kind, entry):
         args = brief(entry.get("args"), 100)
         where = "needs your approval" if kind == "approval" else "needs approval at the PC"
         return f"{tool} {where}" + (f": {args}" if args else ".")
-    return brief(entry.get("text"))
+    text = str(entry.get("text") or "")
+    if entry.get("html"):
+        text = markdown_plain_text(text)
+    # Keep meaningful line breaks in answer previews; tool arguments still use brief().
+    text = "\n".join(line.rstrip() for line in text.splitlines()).strip()
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT - 1].rstrip() + "…"
 
 
 def alert_controls(wanted, controls):
