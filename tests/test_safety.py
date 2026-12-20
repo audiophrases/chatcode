@@ -15,18 +15,36 @@ def _ctx(tmp_path: Path) -> ExecutionContext:
     )
 
 
-def test_auto_mode_asks_only_for_calls_with_a_warning(tmp_path: Path):
+def test_guarded_auto_mode_asks_only_for_calls_with_a_warning(tmp_path: Path):
     ctx = _ctx(tmp_path)
     tools = get_tool_map()
 
     def asks(tool: str, **args) -> bool:
-        return assess_tool_call(ToolCall(id="1", tool=tool, args=args), tools[tool], ApprovalMode.AUTO, set(), ctx).requires_prompt
+        return assess_tool_call(ToolCall(id="1", tool=tool, args=args), tools[tool], ApprovalMode.AUTO_GUARDED, set(), ctx).requires_prompt
 
     assert not asks("fs_write", path="notes.txt", content="x")
     assert not asks("win_powershell", command="Get-ChildItem")
     assert asks("win_powershell", command="Remove-Item build -Recurse")
     assert asks("fs_manage", action="delete", source="notes.txt", permanent=True)
     assert asks("win_kill_process", pid=1234, force=True)
+
+
+def test_full_auto_never_prompts_but_preserves_risk_classification(tmp_path: Path):
+    ctx, tools = _ctx(tmp_path), get_tool_map()
+    cases = [
+        ("fs_write", {"path": "notes.txt", "content": "x"}, False),
+        ("win_powershell", {"command": "Remove-Item build -Recurse -Force"}, True),
+        ("fs_manage", {"action": "delete", "source": "notes.txt", "permanent": True}, True),
+        ("win_kill_process", {"pid": 1234, "force": True}, False),
+    ]
+    for tool, args, high_danger in cases:
+        call = ToolCall(id="1", tool=tool, args=args)
+        assessment = assess_tool_call(call, tools[tool], ApprovalMode.AUTO, set(), ctx)
+        assert not assessment.requires_prompt
+        assert assessment.high_danger == high_danger
+        if high_danger:
+            assert assessment.reasons
+            assert not assessment.allow_session_trust
 
 
 def test_tiered_auto_approves_read_and_prompts_write(tmp_path: Path):
@@ -129,8 +147,10 @@ def test_pushes_typed_as_commands_are_warned_about_like_git_push(tmp_path: Path)
         call = ToolCall(id="1", tool="win_powershell", args={"command": command})
         return assess_tool_call(call, tools["win_powershell"], mode, set(), ctx)
 
-    forced = assess("git push --force origin feature", ApprovalMode.AUTO)
+    forced = assess("git push --force origin feature", ApprovalMode.AUTO_GUARDED)
     assert forced.high_danger and forced.requires_prompt
+    forced_auto = assess("git push --force origin feature", ApprovalMode.AUTO)
+    assert forced_auto.high_danger and not forced_auto.requires_prompt
     to_main_tiered = assess("git push origin main", ApprovalMode.TIERED)
     assert not to_main_tiered.high_danger and to_main_tiered.requires_prompt
     assert to_main_tiered.reasons == ["Pushes directly to protected/primary branch 'main'"]

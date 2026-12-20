@@ -12,6 +12,7 @@ from win_gemini_cli.tools.web import handle_web_fetch
 
 def test_tool_calls_run_without_asking_by_default():
     assert cli.build_arg_parser().parse_args([]).mode == "auto"
+    assert cli.build_arg_parser().parse_args(["--mode", "auto-guarded"]).mode == "auto-guarded"
     assert cli.build_arg_parser().parse_args(["--mode", "tiered"]).mode == "tiered"
 
 

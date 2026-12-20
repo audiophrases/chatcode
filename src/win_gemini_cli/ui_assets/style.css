@@ -165,8 +165,10 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 /* Each picker as wide as the choice it shows. */
 .mode-pick select { border: 0; background: transparent; font: inherit; color: inherit; padding: 6px 2px; cursor: pointer; max-width: 230px; field-sizing: content }
 .mode-pick select:focus-visible { outline: 2px solid #5b85ea; outline-offset: 2px }
-.mode-pick.auto { border-color: #e2b45c; background: #fff7e6; color: #7a5200 }
-.mode-pick.auto .icon { color: #b07a10 }
+.mode-pick.guarded-auto { border-color: #e2b45c; background: #fff7e6; color: #7a5200 }
+.mode-pick.guarded-auto .icon { color: #b07a10 }
+.mode-pick.auto { border-color: #dc7373; background: #fff0f0; color: #982929 }
+.mode-pick.auto .icon { color: #b83232 }
 .target-pick select { max-width: 190px }
 .target-pick.pending { border-style: dashed; color: var(--muted) }
 .site-form { display: grid; gap: 8px }
@@ -370,8 +372,10 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 :root[data-theme="dark"] #picker::file-selector-button { background: var(--control-bg); color: var(--ink-body); border: 1px solid var(--border-strong); border-radius: 5px; padding: 3px 9px; margin-right: 8px; cursor: pointer }
 :root[data-theme="dark"] kbd { background: #1d283d; border-color: #354766; color: #dce5f4 }
 /* The chat: its settings, messages, tool calls and approvals. */
-:root[data-theme="dark"] .mode-pick.auto { border-color: #7c5d22; background: #2d2410; color: #f0c56d }
-:root[data-theme="dark"] .mode-pick.auto .icon { color: #e2a73a }
+:root[data-theme="dark"] .mode-pick.guarded-auto { border-color: #7c5d22; background: #2d2410; color: #f0c56d }
+:root[data-theme="dark"] .mode-pick.guarded-auto .icon { color: #e2a73a }
+:root[data-theme="dark"] .mode-pick.auto { border-color: #a64b4b; background: #361c1c; color: #ffaaaa }
+:root[data-theme="dark"] .mode-pick.auto .icon { color: #ef8888 }
 :root[data-theme="dark"] .target-pick.pending { color: var(--muted) }
 :root[data-theme="dark"] #chat-log { background: #101725 }
 :root[data-theme="dark"] .msg.user.failed .msg-body { background: #3a1d24; color: #ffc9cf }

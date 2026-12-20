@@ -27,7 +27,8 @@ class ApprovalMode(str, Enum):
     ASK_ALL = "ask-all"
     TIERED = "tiered"  # Auto-approve READ tools; confirm WRITE, EXEC, DESKTOP
     AUTO_SAFE = "auto-safe"  # Auto-approve READ and DESKTOP inspection; confirm WRITE & EXEC
-    AUTO = "auto"  # Run every call without asking, except calls with a safety warning
+    AUTO_GUARDED = "auto-guarded"  # Run automatically except calls with a safety warning
+    AUTO = "auto"  # Run every call without an approval prompt
 
 
 @dataclass(slots=True)

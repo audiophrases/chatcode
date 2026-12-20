@@ -712,6 +712,7 @@ function renderMode(status) {
   const current = modes.find(m => m[0] === select.value);
   pick.title = current ? "Approval mode: " + current[2] : "Approval mode";
   pick.classList.toggle("auto", select.value === "auto");
+  pick.classList.toggle("guarded-auto", select.value === "auto-guarded");
   pick.hidden = !chat.available || !status.mode;
 }
 

@@ -100,7 +100,8 @@ _MODES = {
     ApprovalMode.ASK_ALL: ("Ask every time", "Every tool call waits for your approval."),
     ApprovalMode.AUTO_SAFE: ("Ask for changes, allow screenshots",
                              "Read-only tools and commands, and screenshots, run without asking. Other calls wait for your approval."),
-    ApprovalMode.AUTO: ("Auto", "Tool calls run without asking, except calls with a safety warning."),
+    ApprovalMode.AUTO_GUARDED: ("Guarded Auto", "Tool calls run without asking, except calls with a safety warning."),
+    ApprovalMode.AUTO: ("Auto", "All tool calls run without asking, including high-risk calls."),
 }
 # Each session color (sessions.COLORS) as the terminal shows it.
 _RICH_COLORS = {"green": "green", "blue": "dodger_blue1", "purple": "medium_purple1", "orange": "dark_orange",
@@ -156,8 +157,10 @@ def _print_banner(
         body.append("  (each runs only the tool calls tagged with its session)\n", style="dim")
     body.append("Approval mode: ", style="bold")
     body.append(f"{mode.value}", style="yellow")
-    if mode is ApprovalMode.AUTO:
+    if mode is ApprovalMode.AUTO_GUARDED:
         body.append(" (asks only for calls with a safety warning)", style="dim")
+    elif mode is ApprovalMode.AUTO:
+        body.append(" (no approval prompts, including high-risk calls)", style="bold red")
     body.append("  |  Tools loaded: ", style="bold")
     body.append(f"{tool_count}", style="green")
     body.append("  |  Watch: ", style="bold")
@@ -3026,8 +3029,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=[m.value for m in ApprovalMode],
         default=ApprovalMode.AUTO.value,
-        help="Tool approval policy: auto (default: run every call without asking, except calls with a safety "
-             "warning), tiered (ask before changes), ask-all, or auto-safe.",
+        help="Tool approval policy: auto (default: no approval prompts, including high-risk calls), "
+             "auto-guarded (ask only for safety warnings), tiered (ask before changes), ask-all, or auto-safe.",
     )
     parser.add_argument("--manual", action="store_true", help="Disable clipboard auto-watch and prompt manually.")
     parser.add_argument("--test-loop", action="store_true",

@@ -203,7 +203,7 @@ def assess_tool_call(
         if call.tool in {"win_powershell", "win_cmd", "test_app_start"} and re.search(r"\bgit\b.*\bpush\b", cmd_text, re.IGNORECASE):
             named = re.search(r"\b(main|master)\b", cmd_text, re.IGNORECASE)
             branch = (named.group(1) if named else get_current_branch(ctx.cwd) or "").lower()
-            if branch in {"main", "master"} and mode != ApprovalMode.AUTO:
+            if branch in {"main", "master"} and mode not in {ApprovalMode.AUTO_GUARDED, ApprovalMode.AUTO}:
                 reasons.append(f"Pushes directly to protected/primary branch '{branch}'")
         if call.tool == "win_kill_process" and call.args.get("force"):
             reasons.append("Force-terminates process without graceful shutdown")
@@ -220,7 +220,7 @@ def assess_tool_call(
             except ValueError:
                 repo_dir = ctx.cwd
             branch_name = str(call.args.get("branch") or get_current_branch(repo_dir) or "").lower()
-            if branch_name in {"main", "master"} and mode != ApprovalMode.AUTO:
+            if branch_name in {"main", "master"} and mode not in {ApprovalMode.AUTO_GUARDED, ApprovalMode.AUTO}:
                 reasons.append(f"Pushes directly to protected/primary branch '{branch_name}'")
 
     if call.tool == "fs_manage":
@@ -246,12 +246,13 @@ def assess_tool_call(
         call.tool == "win_powershell" and not reasons and is_read_only_command(str(call.args.get("command", ""))))
 
     # Determine whether we prompt the user
-    if high_danger:
+    if mode == ApprovalMode.AUTO:
+        requires_prompt = False
+    elif high_danger:
         requires_prompt = True
     elif mode == ApprovalMode.ASK_ALL:
         requires_prompt = True
-    elif mode == ApprovalMode.AUTO:
-        # Any warning (a push to main, a forced kill, ...) still asks; everything else runs.
+    elif mode == ApprovalMode.AUTO_GUARDED:
         requires_prompt = bool(reasons)
     elif mode == ApprovalMode.TIERED:
         if looks_only:

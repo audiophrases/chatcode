@@ -1705,7 +1705,7 @@ def test_web_ui_chat_records_the_conversation_and_delivers_messages(tmp_path: Pa
     status = session.chat_log.snapshot()["status"]
     # Typed into the chat: the strip pairing this terminal with it says which chat, so there is nothing to add.
     assert (status["delivery"], status["label"], status["mode"]) == ("browser", "", "tiered")
-    assert [mode for mode, _name, _note in status["modes"]] == ["tiered", "ask-all", "auto-safe", "auto"]
+    assert [mode for mode, _name, _note in status["modes"]] == ["tiered", "ask-all", "auto-safe", "auto-guarded", "auto"]
 
     task = session.chat_log.submit("read hello.txt")
     cli._deliver_web_messages(session)
@@ -1841,14 +1841,14 @@ def test_the_web_ui_can_only_deny_a_high_risk_call(tmp_path, clipboard_spy, monk
     assert (tmp_path / "keep.txt").exists()
 
 
-def test_auto_mode_runs_calls_without_asking_unless_they_carry_a_warning(tmp_path, clipboard_spy, monkeypatch, capsys):
+def test_guarded_auto_runs_calls_without_asking_unless_they_carry_a_warning(tmp_path, clipboard_spy, monkeypatch, capsys):
     session = _session(tmp_path, FakeNeonBridge())
     asked = []
     monkeypatch.setattr(cli, "_prompt_confirmation", lambda call, *_: asked.append(call.tool) or "no")
-    session.chat_log.change_mode("auto")  # as the web UI's mode menu does
-    assert session.runner.mode is ApprovalMode.AUTO
+    session.chat_log.change_mode("auto-guarded")  # as the web UI's mode menu does
+    assert session.runner.mode is ApprovalMode.AUTO_GUARDED
     cli._deliver_web_messages(session)  # the main loop reports the change in the terminal
-    assert "Approval mode: auto" in capsys.readouterr().out
+    assert "Approval mode: auto-guarded" in capsys.readouterr().out
     cli._deliver_web_messages(session)
     assert "Approval mode" not in capsys.readouterr().out  # reported once
 
@@ -1860,10 +1860,12 @@ def test_auto_mode_runs_calls_without_asking_unless_they_carry_a_warning(tmp_pat
     assert asked == ["win_powershell"] and (tmp_path / "x.txt").exists()
 
     notices = [e["text"] for e in session.chat_log.snapshot()["entries"] if e["role"] == "notice"]
-    assert notices == ["Approval mode: Auto. Tool calls run without asking, except calls with a safety warning."]
+    assert notices == ["Approval mode: Guarded Auto. Tool calls run without asking, except calls with a safety warning."]
     with pytest.raises(ValueError, match="listed approval modes"):
         session.chat_log.change_mode("yolo")
-    assert cli._handle_command_action("a", session)  # [a] cycles on from auto back to tiered
+    assert cli._handle_command_action("a", session)
+    assert session.runner.mode is ApprovalMode.AUTO
+    assert cli._handle_command_action("a", session)
     assert session.runner.mode is ApprovalMode.TIERED
 
 
