@@ -62,7 +62,7 @@ def _tool_call_example(session: str | None = None) -> str:
 # does most of the work; the others do what a shell does badly (edits the user can review) or cannot do (seeing
 # the screen, pages open in Chrome). Every tool still runs when a chat asks for it by name.
 PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
-    ("shell", "command, timeout_sec", "run PowerShell"),
+    ("shell", "command, timeout_sec, shell", "run PowerShell (optional shell: auto, pwsh or powershell for legacy 5.1)"),
     ("fs_read", "path, start_line, end_line", "read a line range"),
     ("fs_edit", "path, old_text, new_text, replace_all", "replace exact text"),
     ("fs_write", "path, content", "create or overwrite a file"),
@@ -656,11 +656,14 @@ def build_bootstrap_prompt(
         f'- Keep `"session": "{ctx.session_tag}"` in every block.\n'
         if ctx.session_tag else ""
     )
-    where = f"in the folder `{ctx.cwd.as_posix()}`, with PowerShell ({ctx.default_shell})"
+    from .tools.shell import shell_environment
+
+    where = f"in the folder `{ctx.cwd.as_posix()}`"
     opening = (f"{RECONNECT_HEADER}\nThis conversation is now linked to chatcode: from here on it can use a Windows PC "
                f"{where}. Where earlier messages say otherwise, such as another session tag, follow these instructions."
                if relink else f"{BOOTSTRAP_HEADER}\nThis chat can use a Windows PC through chatcode, {where}.")
-    return f"""{opening}{overview and chr(10) + overview}
+    return f"""{opening}
+{shell_environment(ctx.default_shell)}{overview and chr(10) + overview}
 
 Send tool calls in a JSON block and wait for results. Batch independent calls.
 {_tool_call_example(ctx.session_tag)}
@@ -821,11 +824,14 @@ def format_tool_results(
 
 def format_session_change(ctx: ExecutionContext) -> str:
     """Ask a chat that tags its tool calls for another session to use this terminal's tag from now on."""
+    from .tools.shell import shell_environment
+
     return (
         f"{SESSION_CHANGE_HEADER}\n"
         f"This conversation now works with the chatcode terminal in the folder `{ctx.cwd.as_posix()}`. Put "
         f'`"session": "{ctx.session_tag}"` in every tool-call block from here on, and send your last tool calls '
         "again with it.\n"
+        f"{shell_environment(ctx.default_shell)}\n"
         f"{_tool_call_example(ctx.session_tag)}"
     )
 

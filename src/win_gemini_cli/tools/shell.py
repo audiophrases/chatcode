@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import ctypes
+import json
+import os
+import platform
+import re
 import shutil
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -12,25 +18,73 @@ from ..models import ExecutionContext, RiskLevel, ToolExecutionOutput, ToolSpec
 from .common import fail, get_int, get_str, resolve_windows_path
 
 
+def _installed_pwsh() -> str | None:
+    """Find stable PowerShell installations even when the relay has a stale PATH."""
+    roots = dict.fromkeys(os.environ.get(key) for key in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"))
+    candidates = []
+    for root in roots:
+        if not root:
+            continue
+        try:
+            for directory in (Path(root) / "PowerShell").iterdir():
+                if not re.fullmatch(r"\d+(?:\.\d+)*", directory.name):
+                    continue
+                version = tuple(map(int, directory.name.split(".")))
+                exe = directory / "pwsh.exe"
+                if version[0] >= 7 and exe.is_file():
+                    candidates.append((version, str(exe)))
+        except OSError:
+            continue
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
 def find_powershell_executable(preferred: str = "auto") -> str:
-    """Resolve PowerShell executable path (pwsh 7+ preferred, fallback to powershell.exe)."""
+    """Prefer PowerShell 7+ on PATH or in standard install directories; preserve explicit legacy selection."""
     pref = preferred.lower().strip()
-    if pref == "powershell":
-        return shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
-    if pref == "pwsh":
-        found = shutil.which("pwsh")
+    if pref != "powershell":
+        found = shutil.which("pwsh") or shutil.which("pwsh.exe") or _installed_pwsh()
         if found:
             return found
-    return (
-        shutil.which("pwsh")
-        or shutil.which("powershell.exe")
-        or shutil.which("powershell")
-        or "powershell.exe"
-    )
+    return shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
 
 
-def powershell_args(command: str, shell: str) -> list[str]:
-    exe = find_powershell_executable(shell)
+@lru_cache(maxsize=8)
+def powershell_version(executable: str) -> tuple[str, str]:
+    """Probe the selected executable once per relay process, without loading profiles."""
+    try:
+        result = subprocess.run(
+            [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+             "@{version=$PSVersionTable.PSVersion.ToString();edition=$PSVersionTable.PSEdition}|ConvertTo-Json -Compress"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=True,
+            stdin=subprocess.DEVNULL,
+        )
+        info = json.loads(result.stdout)
+        return str(info["version"]), str(info["edition"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return "", ""
+
+
+def powershell_label(executable: str) -> str:
+    version, edition = powershell_version(executable)
+    name = "Windows PowerShell" if edition == "Desktop" else "PowerShell"
+    return f"{name} {version} ({edition})" if version and edition else f"PowerShell ({Path(executable).name}; version unknown)"
+
+
+def shell_environment(preferred: str = "auto") -> str:
+    executable = find_powershell_executable(preferred)
+    try:
+        administrator = "yes" if ctypes.windll.shell32.IsUserAnAdmin() else "no"
+    except (AttributeError, OSError):
+        administrator = "unknown"
+    architecture = os.environ.get("PROCESSOR_ARCHITEW6432") or platform.machine() or "unknown"
+    system = platform.system()
+    os_version = f"{system} {platform.release()} (build {platform.version()})" if system == "Windows" else f"{system} {platform.version()}"
+    return (f"Shell: {powershell_label(executable)}; executable: `{executable}`; "
+            f"administrator: {administrator}; OS: {os_version}; architecture: {architecture}.")
+
+
+def powershell_args(command: str, shell: str, *, executable: str | None = None) -> list[str]:
+    exe = executable or find_powershell_executable(shell)
     wrapped = (
         "$ProgressPreference = 'SilentlyContinue'; "
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
@@ -45,11 +99,13 @@ def execute_powershell(
     cwd: Path,
     timeout_sec: int = 30,
     shell: str = "auto",
+    *,
+    executable: str | None = None,
 ) -> tuple[int, str, str, int]:
     """Run a PowerShell command with UTF-8 output encoding and non-interactive flags."""
     t0 = time.perf_counter()
     proc = subprocess.run(
-        powershell_args(command, shell),
+        powershell_args(command, shell, executable=executable),
         cwd=str(cwd),
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -99,8 +155,10 @@ def handle_win_powershell(args: dict[str, Any], ctx: ExecutionContext) -> ToolEx
         return fail("Argument 'shell' must be one of: auto, pwsh, powershell.")
 
     try:
-        rc, out, err, elapsed = execute_powershell(command, run_cwd, timeout_sec=timeout_sec, shell=shell)
-        return _format_exec_result("PowerShell", run_cwd, rc, out, err, elapsed)
+        executable = find_powershell_executable(shell)
+        label = powershell_label(executable)
+        rc, out, err, elapsed = execute_powershell(command, run_cwd, timeout_sec=timeout_sec, shell=shell, executable=executable)
+        return _format_exec_result(label, run_cwd, rc, out, err, elapsed)
     except subprocess.TimeoutExpired as exc:
         partial_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         partial_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
