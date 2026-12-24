@@ -56,12 +56,11 @@ def manage(action: str, data: Path) -> int:
             set_startup(path, data, True)
             if not window:
                 remote_startup.start()
-                for _ in range(80):
-                    if gui.FindWindow(WINDOW, NAME):
-                        break
+                deadline = time.monotonic() + 30
+                while not gui.FindWindow(WINDOW, NAME):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Tray startup could not be verified within 30 seconds. Check --remote-startup status before retrying.")
                     time.sleep(.1)
-                else:
-                    raise RuntimeError("The tray app did not start. Check the ChatCode installation.")
         print(f"{NAME} sign-in startup: {'enabled' if startup_enabled() else 'disabled'}")
         print(f"Tray app: {'running' if gui.FindWindow(WINDOW, NAME) else 'stopped'}")
         return 0
