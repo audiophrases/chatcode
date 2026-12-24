@@ -59,6 +59,8 @@ class ToolExecutionOutput:
     error: str | None = None
     artifacts: list[str] = field(default_factory=list)
     previews: list[str] = field(default_factory=list)  # artifacts explicitly selected for this chat message
+    status: Literal["warning", "timeout"] | None = None
+    exit_code: int | None = None
 
 
 @dataclass(slots=True)
@@ -100,8 +102,9 @@ class ToolCallOutcome:
     """Recorded execution outcome for one tool call in a relay turn."""
 
     call: ToolCall
-    status: Literal["ok", "error", "denied"]
+    status: Literal["ok", "warning", "error", "timeout", "denied"]
     duration_ms: int
     output: str
     artifacts: list[str] = field(default_factory=list)
     previews: list[str] = field(default_factory=list)
+    exit_code: int | None = None

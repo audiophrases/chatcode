@@ -223,7 +223,7 @@ dialog h2 { font-size: 1.35rem }dialog p { color: var(--muted); margin: 9px 0 16
 .tool-error { flex-basis: 100%; color: #b03847; white-space: normal; overflow-wrap: anywhere; padding-left: 1.6em }
 .tool-calls .args { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 }
 .tool-time { color: var(--muted); flex: none }
-.tool-status { font-weight: 600; flex: none }.tool-status.ok { color: #1d7a4b }.tool-status.error { color: #b03847 }.tool-status.denied { color: #966300 }.tool-status.running { color: #4a64b0 }.tool-status.pending { color: #8a96a8 }
+.tool-status { font-weight: 600; flex: none }.tool-status.ok { color: #1d7a4b }.tool-status.error { color: #b03847 }.tool-status.denied, .tool-status.warning, .tool-status.timeout { color: #966300 }.tool-status.running { color: #4a64b0 }.tool-status.pending { color: #8a96a8 }
 .msg.approval { align-self: flex-start; width: min(780px, 88%); white-space: normal }
 .msg.approval .msg-body { background: var(--surface); border: 1px solid #cfd8e6; border-left: 3px solid #8a9ab5; padding: 10px 14px }
 .msg.approval.waiting .msg-body { border-color: #e6c57f; border-left-color: #d39a2c; background: #fffcf4; box-shadow: 0 2px 10px #b07a1014 }
@@ -383,7 +383,7 @@ dl { display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: .85re
 :root[data-theme="dark"] .msg.tool .msg-body { border-color: #3a4a66 }
 :root[data-theme="dark"] .tool-status.ok { color: #74d3a1 }
 :root[data-theme="dark"] .tool-status.error, :root[data-theme="dark"] .tool-error { color: #f29ca6 }
-:root[data-theme="dark"] .tool-status.denied { color: #f0c56d }
+:root[data-theme="dark"] .tool-status.denied, :root[data-theme="dark"] .tool-status.warning, :root[data-theme="dark"] .tool-status.timeout { color: #f0c56d }
 :root[data-theme="dark"] .tool-status.running { color: #8fb2eb }
 :root[data-theme="dark"] .msg.approval .msg-body { border-color: var(--border-strong); border-left-color: #6c7d9c }
 :root[data-theme="dark"] .msg.approval.waiting .msg-body { border-color: #7c5d22; border-left-color: #d39a2c; background: #262012 }

@@ -125,7 +125,9 @@ function message(entry, id) {
   }
   for (const call of entry.calls || []) {
     const details = node("details", "");
-    details.append(node("summary", call.tool + " · " + call.status), node("pre", call.args));
+    const exit = Number.isInteger(call.exit_code) ? " · Exit " + call.exit_code : "";
+    details.append(node("summary", call.tool + " · " + String(call.status || "pending").toUpperCase() + exit), node("pre", call.args));
+    if (call.error) details.append(node("pre", call.error));
     card.append(details);
   }
   if (entry.role === "approval") {

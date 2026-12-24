@@ -137,7 +137,23 @@ def _format_exec_result(
         ok=(returncode == 0),
         output="\n".join(parts),
         error=None if returncode == 0 else f"Command exited with code {returncode}",
+        status="warning" if returncode != 0 and stdout.strip() else None,
+        exit_code=returncode,
     )
+
+
+def _format_timeout_result(shell_label: str, cwd: Path, timeout_sec: int, exc: subprocess.TimeoutExpired) -> ToolExecutionOutput:
+    def decode(value: bytes | str | None) -> str:
+        return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+
+    message = f"{shell_label} command timed out after {timeout_sec}s."
+    parts = [f"TIMEOUT: {message}", f"cwd: {cwd.as_posix()} | exit_code: unavailable"]
+    stdout, stderr = decode(exc.stdout), decode(exc.stderr)
+    if stdout.strip():
+        parts.append(f"Partial STDOUT:\n{stdout.rstrip()}")
+    if stderr.strip():
+        parts.append(f"Partial STDERR:\n{stderr.rstrip()}")
+    return ToolExecutionOutput(ok=False, output="\n".join(parts), error=message, status="timeout")
 
 
 def handle_win_powershell(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
@@ -160,12 +176,7 @@ def handle_win_powershell(args: dict[str, Any], ctx: ExecutionContext) -> ToolEx
         rc, out, err, elapsed = execute_powershell(command, run_cwd, timeout_sec=timeout_sec, shell=shell, executable=executable)
         return _format_exec_result(label, run_cwd, rc, out, err, elapsed)
     except subprocess.TimeoutExpired as exc:
-        partial_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        partial_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return fail(
-            f"PowerShell command timed out after {timeout_sec}s.\n"
-            f"Partial STDOUT:\n{partial_out[:2000]}\nPartial STDERR:\n{partial_err[:1000]}"
-        )
+        return _format_timeout_result("PowerShell", run_cwd, timeout_sec, exc)
     except OSError as exc:
         return fail(f"Failed launching PowerShell: {exc}")
 
@@ -195,8 +206,8 @@ def handle_win_cmd(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecution
         )
         elapsed = int((time.perf_counter() - t0) * 1000)
         return _format_exec_result("cmd.exe", run_cwd, proc.returncode, proc.stdout, proc.stderr, elapsed)
-    except subprocess.TimeoutExpired:
-        return fail(f"cmd.exe command timed out after {timeout_sec}s.")
+    except subprocess.TimeoutExpired as exc:
+        return _format_timeout_result("cmd.exe", run_cwd, timeout_sec, exc)
     except OSError as exc:
         return fail(f"Failed launching cmd.exe: {exc}")
 

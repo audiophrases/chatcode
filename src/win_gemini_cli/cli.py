@@ -1328,7 +1328,9 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
         chat_log.update(tool_entry, calls=list(calls_view))
 
     def on_finish(index: int, outcome: ToolCallOutcome) -> None:
-        why = {"error": _why_failed(outcome.output)} if outcome.status == "error" else {}
+        why = {"error": _why_failed(outcome.output)} if outcome.status in {"error", "warning", "timeout"} else {}
+        if outcome.exit_code is not None:
+            why["exit_code"] = outcome.exit_code
         calls_view[index - 1] = _chat_call(outcome.call, status=outcome.status, ms=outcome.duration_ms, **why)
         chat_log.update(tool_entry, calls=list(calls_view))
 
@@ -1346,7 +1348,7 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     summary_table.add_column("Status")
     summary_table.add_column("Time", justify="right")
     for out in outcomes:
-        st_color = {"ok": "green", "error": "red", "denied": "yellow"}[out.status]
+        st_color = {"ok": "green", "warning": "yellow", "error": "red", "timeout": "yellow", "denied": "yellow"}[out.status]
         summary_table.add_row(
             out.call.id,
             out.call.tool,
@@ -1356,8 +1358,9 @@ def _act_on_inbound_text(text: str, session: RelaySession, source: str, markdown
     console.print(summary_table)
     # Why each call failed, as the chat is told: it may try the same thing again.
     for out in outcomes:
-        if out.status == "error":
-            console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", "red"), _why_failed(out.output)))
+        if out.status in {"error", "warning", "timeout"}:
+            color = "red" if out.status == "error" else "yellow"
+            console.print(Text.assemble("  ", (f"{out.call.id} {out.call.tool}: ", color), _why_failed(out.output)))
 
     images = tuple(Path(path) for out in outcomes for path in out.previews)
     # What the user typed in the web UI meanwhile goes with the result, in their words.

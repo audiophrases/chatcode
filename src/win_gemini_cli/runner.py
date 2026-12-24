@@ -147,7 +147,7 @@ class RelayRunner:
             try:
                 res = spec.handler(call.args, self.ctx)
                 elapsed_ms = int((time.perf_counter() - t0) * 1000)
-                status = "ok" if res.ok else "error"
+                status = "ok" if res.ok else (res.status or "error")
                 if not res.ok:
                     self.total_errors += 1
                 outcome = ToolCallOutcome(
@@ -157,6 +157,7 @@ class RelayRunner:
                     output=res.output,
                     artifacts=res.artifacts,
                     previews=res.previews,
+                    exit_code=res.exit_code,
                 )
                 batch_artifacts.extend(res.artifacts)
             except Exception as exc:
@@ -181,7 +182,8 @@ class RelayRunner:
                     "status": outcome.status,
                     "duration_ms": outcome.duration_ms,
                     "artifacts": outcome.artifacts,
-                    **({"error": outcome.output[:2000]} if outcome.status == "error" else {}),
+                    **({"exit_code": outcome.exit_code} if outcome.exit_code is not None else {}),
+                    **({"error": outcome.output[:2000]} if outcome.status != "ok" else {}),
                 }
             )
 

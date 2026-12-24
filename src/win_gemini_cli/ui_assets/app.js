@@ -534,6 +534,7 @@ function chatEntry(e) {
       item.title = call.tool + " " + call.args;
       item.append(node("span", "tool-status " + status, callMarks[status] || status.toUpperCase()),
                   node("strong", "", call.tool), node("span", "args", call.args));
+      if (Number.isInteger(call.exit_code)) item.append(node("span", "tool-time", "Exit " + call.exit_code));
       if (call.ms !== undefined) item.append(node("span", "tool-time", call.ms + " ms"));
       if (call.error) item.append(node("span", "tool-error", call.error));
       list.append(item);
