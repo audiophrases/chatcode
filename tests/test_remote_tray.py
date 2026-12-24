@@ -34,18 +34,17 @@ def test_hub_stops_on_tray_exit(tmp_path, monkeypatch):
     assert not opened
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows shortcut")
-def test_startup_shortcut_roundtrip(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Task Scheduler")
+def test_startup_delegates_to_scheduler(tmp_path, monkeypatch):
     from win_gemini_cli import remote_tray as tray
 
     link = tmp_path / "ChatCode Remote.lnk"
+    calls = []
+    monkeypatch.setattr(tray.remote_startup, "configure", lambda *args: calls.append(args))
     tray.set_startup(link, tmp_path, True)
-    shortcut = tray.Dispatch("WScript.Shell").CreateShortcut(str(link))
-    assert Path(shortcut.TargetPath) == Path(sys.executable).with_name("pythonw.exe")
-    assert shortcut.Arguments == "-I -m win_gemini_cli.remote_tray"
-    assert Path(shortcut.WorkingDirectory) == Path(sys.executable).parent
     tray.set_startup(link, tmp_path, False)
-    assert not link.exists()
+    python = Path(sys.executable).with_name("pythonw.exe")
+    assert calls == [(link, python, True), (link, python, False)]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows notification area")
@@ -54,6 +53,7 @@ def test_startup_refresh_respects_disabled(tmp_path, monkeypatch):
 
     link = tmp_path / "disabled.lnk"
     monkeypatch.setattr(tray, "startup_path", lambda: link)
+    monkeypatch.setattr(tray, "startup_enabled", lambda: False)
     assert tray.manage("refresh", tmp_path) == 0
     assert not link.exists()
 
@@ -72,6 +72,7 @@ def test_tray_menu_uses_native_items(monkeypatch):
     def track(menu, *args):
         assert tray.gui.GetMenuItemCount(menu) == 8
         return 0
+    monkeypatch.setattr(tray, "startup_enabled", lambda: True)
     monkeypatch.setattr(tray.gui, "TrackPopupMenu", track)
     monkeypatch.setattr(tray.gui, "SetForegroundWindow", lambda *_: None)
     monkeypatch.setattr(tray.gui, "PostMessage", lambda *_: None)

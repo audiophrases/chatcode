@@ -15,6 +15,28 @@ except ImportError:  # pragma: no cover - non-Windows
 MENU_KEY_NAME = "chatcode"
 MENU_LABEL = "Open with chatcode"
 ICON_FILENAME = "chatcode.ico"
+_LAYERS_PATH = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+
+
+def set_admin_launch(exe_path: Path, enabled: bool) -> None:
+    """Change only ChatCode's RUNASADMIN compatibility flag."""
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _LAYERS_PATH, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+        name = str(exe_path)
+        try:
+            current, _ = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            current = ""
+        flags = current.split()
+        if enabled:
+            if not any(flag.upper() == "RUNASADMIN" for flag in flags):
+                flags = (flags or ["~"]) + ["RUNASADMIN"]
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, " ".join(flags))
+        elif any(flag.upper() == "RUNASADMIN" for flag in flags):
+            flags = [flag for flag in flags if flag.upper() != "RUNASADMIN"]
+            if any(flag != "~" for flag in flags):
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, " ".join(flags))
+            else:
+                winreg.DeleteValue(key, name)
 
 # Register on folder backgrounds (right-clicking empty space inside an open folder)
 # and on folder items themselves (right-clicking a folder icon in Explorer).
@@ -118,11 +140,13 @@ def install_context_menu(data_dir: Path, exe_path: Path | None = None, *, label:
     resolved_exe = resolve_chatcode_executable(exe_path)
     icon_path = ensure_icon_file(data_dir)
     command = build_launch_command(resolved_exe)
+    set_admin_launch(resolved_exe, True)
 
     for subkey in _SHELL_PATHS:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_WRITE) as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, label)
             winreg.SetValueEx(key, "Icon", 0, winreg.REG_SZ, str(icon_path))
+            winreg.SetValueEx(key, "HasLUAShield", 0, winreg.REG_SZ, "")
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, rf"{subkey}\command", 0, winreg.KEY_WRITE) as cmd_key:
             winreg.SetValueEx(cmd_key, "", 0, winreg.REG_SZ, command)
 
@@ -135,13 +159,24 @@ def uninstall_context_menu(data_dir: Path | None = None) -> bool:
         return False
 
     removed_any = False
+    executables = set()
     for subkey in _SHELL_PATHS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{subkey}\command") as key:
+                command, _ = winreg.QueryValueEx(key, "")
+                if command.startswith('"'):
+                    executables.add(Path(command.split('"', 2)[1]))
+        except FileNotFoundError:
+            pass
         for leaf in (rf"{subkey}\command", subkey):
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, leaf)
                 removed_any = True
             except FileNotFoundError:
                 pass
+
+    for executable in executables:
+        set_admin_launch(executable, False)
 
     if data_dir is not None:
         icon_path = data_dir / ICON_FILENAME

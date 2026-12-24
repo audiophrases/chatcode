@@ -1,4 +1,4 @@
-"""Windows sign-in shortcut and notification area controls for the owner-only Remote hub."""
+"""Windows sign-in task and notification area controls for the owner-only Remote hub."""
 from __future__ import annotations
 
 import http.client
@@ -13,7 +13,7 @@ from pathlib import Path
 import win32api
 import win32con as wc
 import win32gui as gui
-from win32com.client import Dispatch
+from . import remote_startup
 from win32com.shell import shell, shellcon
 
 from .context_menu import ensure_icon_file
@@ -31,19 +31,11 @@ def startup_path():
 
 
 def set_startup(path: Path, data: Path, enabled: bool):
-    if not enabled:
-        path.unlink(missing_ok=True)
-        return
-    python = Path(sys.executable).with_name("pythonw.exe")
-    if not python.is_file():
-        raise FileNotFoundError(python)
-    link = Dispatch("WScript.Shell").CreateShortcut(str(path))
-    link.TargetPath = str(python)
-    link.Arguments = ARGUMENTS
-    link.WorkingDirectory = str(python.parent)
-    link.IconLocation = str(ensure_icon_file(data, ASSETS / "remote" / "192.png"))
-    link.Description = "Start ChatCode Remote for your Tailscale account at Windows sign-in"
-    link.Save()
+    remote_startup.configure(path, Path(sys.executable).with_name("pythonw.exe"), enabled)
+
+
+def startup_enabled():
+    return remote_startup.enabled(startup_path())
 
 
 def manage(action: str, data: Path) -> int:
@@ -60,21 +52,21 @@ def manage(action: str, data: Path) -> int:
                 raise TimeoutError("Close ChatCode Remote from its tray menu before updating.")
         if action in ("disable", "remove"):
             set_startup(path, data, False)
-        if action == "enable" or (action == "refresh" and path.exists()):
+        if action == "enable" or (action == "refresh" and startup_enabled()):
             set_startup(path, data, True)
             if not window:
-                shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS, lpFile=str(path), nShow=wc.SW_SHOWNORMAL)
+                remote_startup.start()
                 for _ in range(80):
                     if gui.FindWindow(WINDOW, NAME):
                         break
                     time.sleep(.1)
                 else:
                     raise RuntimeError("The tray app did not start. Check the ChatCode installation.")
-        print(f"{NAME} sign-in startup: {'enabled' if path.is_file() else 'disabled'}")
+        print(f"{NAME} sign-in startup: {'enabled' if startup_enabled() else 'disabled'}")
         print(f"Tray app: {'running' if gui.FindWindow(WINDOW, NAME) else 'stopped'}")
         return 0
     except Exception as exc:
-        print(f"Cannot manage {NAME}: {exc}")
+        print(f"Cannot manage {NAME}: {exc}. Run the setup from an administrator terminal if changing elevated startup.")
         return 1
 
 
@@ -169,7 +161,7 @@ class Tray:
             add(3, f"Active sessions ({len(self.sessions)})")
             gui.AppendMenu(menu, wc.MF_SEPARATOR, 0, "")
             add(4, "Restart hub" if self.worker and self.worker.is_alive() else "Retry connection")
-            add(5, ("Disable" if startup_path().exists() else "Enable") + " startup at sign-in")
+            add(5, ("Disable" if startup_enabled() else "Enable") + " startup at sign-in")
             add(6, "Exit ChatCode Remote")
             x, y = gui.GetCursorPos()
             try:
@@ -194,7 +186,7 @@ class Tray:
             self.wake.set()
         elif command == 5:
             path = startup_path()
-            set_startup(path, self.data, not path.exists())
+            set_startup(path, self.data, not startup_enabled())
         elif command == 6:
             gui.PostMessage(self.hwnd, wc.WM_CLOSE, 0, 0)
 

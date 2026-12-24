@@ -95,6 +95,8 @@ goto uninstall_tool
 "%REMOTE_PY%" -I -c "import importlib.util,sys; sys.exit(importlib.util.find_spec('win_gemini_cli.remote_tray') is None)"
 if errorlevel 1 exit /b 0
 "%REMOTE_PY%" -I -m win_gemini_cli --remote-startup remove
+if errorlevel 1 exit /b %errorlevel%
+"%REMOTE_PY%" -I -m win_gemini_cli --uninstall-context-menu
 exit /b %errorlevel%
 
 :uninstall_tool
@@ -104,6 +106,18 @@ if errorlevel 1 goto fail
 echo Uninstalled successfully.
 if "%DO_PAUSE%"=="1" pause
 exit /b 0
+
+:: Refresh existing Explorer integration without enabling it for users who did not install it.
+:refresh_context_menu
+reg query "HKCU\Software\Classes\Directory\shell\chatcode" >nul 2>nul
+if not errorlevel 1 goto context_menu_registered
+reg query "HKCU\Software\Classes\Directory\Background\shell\chatcode" >nul 2>nul
+if not errorlevel 1 goto context_menu_registered
+exit /b 0
+
+:context_menu_registered
+"%REMOTE_PY%" -I -m win_gemini_cli --install-context-menu
+exit /b %errorlevel%
 
 :: 2. Optional Git pull when --update or --pull is requested
 :step_git_pull
@@ -171,6 +185,8 @@ if errorlevel 1 (
 )
 "%UV_EXE%" tool update-shell >nul 2>nul
 "%REMOTE_PY%" -I -m win_gemini_cli --remote-startup %REMOTE_ACTION%
+if errorlevel 1 goto fail
+call :refresh_context_menu
 if errorlevel 1 goto fail
 
 :: Record source folder so `chatcode --update` works from anywhere later

@@ -42,6 +42,8 @@ def test_install_and_uninstall_context_menu_with_mock_hive(tmp_path: Path, monke
         ),
     )
 
+    monkeypatch.setattr(context_menu, "_LAYERS_PATH", test_root)
+
     try:
         installed = context_menu.install_context_menu(tmp_path, exe_path=fake_exe)
         assert installed == fake_exe.resolve()
@@ -52,11 +54,17 @@ def test_install_and_uninstall_context_menu_with_mock_hive(tmp_path: Path, monke
                 icon, _ = winreg.QueryValueEx(key, "Icon")
                 assert label == context_menu.MENU_LABEL
                 assert icon == str(tmp_path / "chatcode.ico")
+                assert winreg.QueryValueEx(key, "HasLUAShield")[0] == ""
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{subkey}\command") as cmd_key:
                 cmd, _ = winreg.QueryValueEx(cmd_key, "")
                 assert cmd == f'"{fake_exe.resolve()}" --cwd "%V"'
 
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_root) as key:
+            assert winreg.QueryValueEx(key, str(fake_exe.resolve()))[0] == "~ RUNASADMIN"
         assert context_menu.uninstall_context_menu(tmp_path) is True
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_root) as key:
+            with pytest.raises(FileNotFoundError):
+                winreg.QueryValueEx(key, str(fake_exe.resolve()))
         assert not (tmp_path / "chatcode.ico").exists()
         assert context_menu.uninstall_context_menu(tmp_path) is False
     finally:
