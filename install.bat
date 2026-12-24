@@ -13,6 +13,7 @@ set "DO_UPGRADE=0"
 set "USE_EDITABLE=0"
 set "DO_UNINSTALL=0"
 set "REMOTE_ACTION=refresh"
+set "REMOTE_WARNING=0"
 
 :parse_args
 if "%~1"=="" goto args_done
@@ -185,7 +186,12 @@ if errorlevel 1 (
 )
 "%UV_EXE%" tool update-shell >nul 2>nul
 "%REMOTE_PY%" -I -m win_gemini_cli --remote-startup %REMOTE_ACTION%
-if errorlevel 1 goto fail
+if errorlevel 1 (
+    if /I not "%REMOTE_ACTION%"=="refresh" goto fail
+    set "REMOTE_WARNING=1"
+    echo WARNING: ChatCode was installed, but Remote startup could not be refreshed.
+    echo Run chatcode --remote-startup refresh from an administrator terminal to retry.
+)
 call :refresh_context_menu
 if errorlevel 1 goto fail
 
@@ -207,6 +213,7 @@ echo.
 echo ============================================================
 echo   Installation / Update Complete!
 echo ============================================================
+if "%REMOTE_WARNING%"=="1" echo WARNING: Remote startup refresh is still pending. See the administrator instructions above.
 if "%GLOBAL_INSTALL%"=="1" (
     echo - Run from ANY folder/repo ^(new terminal if first install^):
     echo     chatcode
