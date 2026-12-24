@@ -74,7 +74,8 @@ Choose **ChatGPT** or **Gemini** in the globe menu and sign in to that site in C
 | `test_app_start`, `test_app_status`, `test_app_stop` | Start a named PowerShell command, read recent output, and stop the app and its child processes. Each terminal owns its apps. Changing folders or exiting closes them. |
 | `playwright_test` | Run an ordered scenario in headless Google Chrome. Steps can navigate, click, fill fields, press keys, assert visibility, text, values or CSS, and take screenshots. Each named user keeps separate cookies and storage for the duration of the call. |
 | `shell` | Run the project's existing test suite and read its output and exit status. |
-| `win_windows_list`, `win_ui` | Find a native window by handle, list its accessible controls, invoke a button or set a field by automation ID or exact name. The app must expose the corresponding Windows UI Automation pattern. |
+| `win_windows_list`, `win_ui` | Find a window, inspect accessible controls, invoke a button, fill a field or set a checkbox to an explicit state (`set_toggle`, `checked`). Controls must expose the corresponding Windows UI Automation pattern. |
+| `win_input` | Native mouse and keyboard actions. Use `action` with `point: [x,y]` (fractions of the latest screenshot, from 0 to 1), `to` for dragging, `amount` for scrolling, `text` for typing or `keys` for shortcuts. Use `attach: true` to capture the result. |
 | `win_screenshot`, `image_view` | Save the desktop or a visible window as a PNG. Set `attach` to `true` to send a preview with the result, or request a saved image later with `image_view`. |
 
 A browser scenario call can look like this.

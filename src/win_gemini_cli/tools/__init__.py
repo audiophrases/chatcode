@@ -15,6 +15,7 @@ from .system import SYSTEM_TOOLS
 from .test_app import APP_TOOLS
 from .web import WEB_TOOLS
 from .windows_ui import WINDOWS_UI
+from .windows_input import WINDOWS_INPUT
 
 
 def get_all_tools() -> list[ToolSpec]:
@@ -30,6 +31,7 @@ def get_all_tools() -> list[ToolSpec]:
         *APP_TOOLS,
         PLAYWRIGHT_TEST,
         WINDOWS_UI,
+        WINDOWS_INPUT,
         *WEB_TOOLS,
         *BROWSER_TOOLS,
     ]

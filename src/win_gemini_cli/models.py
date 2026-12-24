@@ -46,6 +46,7 @@ class ExecutionContext:
     session_color: str | None = None
     test_loop: bool = False
     test_apps: dict[str, ManagedApp] = field(default_factory=dict)
+    desktop_frame: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)

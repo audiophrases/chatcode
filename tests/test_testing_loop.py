@@ -95,8 +95,12 @@ def test_native_controls_are_scoped_to_the_test_window(relay, tmp_path):
         $button = New-Object Windows.Controls.Button
         $button.Content = 'Save entry'
         $button.Add_Click({ [IO.File]::WriteAllText((Join-Path $PWD 'result.txt'), $field.Text) })
+        $check = New-Object Windows.Controls.CheckBox
+        $check.Content = 'Test checkbox'
+        [Windows.Automation.AutomationProperties]::SetAutomationId($check, 'test_check')
         $panel.Children.Add($field)
         $panel.Children.Add($button)
+        $panel.Children.Add($check)
         $form.Content = $panel
         $form.Add_Loaded({
             $handle = (New-Object Windows.Interop.WindowInteropHelper($form)).Handle
@@ -110,6 +114,15 @@ def test_native_controls_are_scoped_to_the_test_window(relay, tmp_path):
     hwnd = wait_for(lambda: handle_file.exists() and handle_file.read_text())
     listing = relay("win_ui", hwnd=hwnd, action="list")
     assert listing.status == "ok" and "Save entry" in listing.output, listing.output
+    import json
+    controls = json.loads(listing.output)['controls']
+    check = next(c for c in controls if c['id'] == 'test_check')
+    assert check['toggle'] == 'Off' and 'set_toggle' in check['actions']
+    for desired in (True, True, False):
+        result = relay('win_ui', hwnd=hwnd, action='set_toggle', id='test_check', checked=desired)
+        assert result.status == 'ok', result.output
+        state = json.loads(result.output)
+        assert state['after'] == ('On' if desired else 'Off')
     shot = relay("win_screenshot", hwnd=hwnd, attach=True)
     assert shot.status == "ok" and shot.previews, shot.output
     value = "O'Brien $test"

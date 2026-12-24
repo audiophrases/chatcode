@@ -819,7 +819,8 @@ def _batch_signature(calls: list[ToolCall]) -> str:
 def _changes_something(call: ToolCall, tool_map: dict[str, ToolSpec]) -> bool:
     """Whether running the call again could change something: edit a file again, commit again, click again."""
     spec = tool_map.get(call.tool)
-    if spec is None or spec.risk == RiskLevel.READ or call.tool in _LOOK_ONLY_DESKTOP_TOOLS:
+    if (spec is None or spec.risk == RiskLevel.READ or call.tool in _LOOK_ONLY_DESKTOP_TOOLS
+            or (call.tool == "win_ui" and call.args.get("action") == "list")):
         return False  # an unknown tool only fails
     if call.tool == "win_powershell":
         return not is_read_only_command(str(call.args.get("command", "")))

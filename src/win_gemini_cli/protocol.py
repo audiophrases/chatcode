@@ -66,7 +66,10 @@ PROMPT_TOOLS: tuple[tuple[str, str, str], ...] = (
     ("fs_read", "path, start_line, end_line", "read a line range"),
     ("fs_edit", "path, old_text, new_text, replace_all", "replace exact text"),
     ("fs_write", "path, content", "create or overwrite a file"),
-    ("win_screenshot", "hwnd, title_contains, attach", "capture desktop or window. Use attach=true to share"),
+    ("win_screenshot", "hwnd, title_contains, attach", "capture screen/window; attach=true shares image"),
+    ("win_input", "action, point, to, amount, text, keys, hwnd, attach", "move/click/right_click/double_click/scroll/drag/type/keys; points are image fractions 0..1; attach=true shows result"),
+    ("win_windows_list", "filter", "find window handles"),
+    ("win_ui", "hwnd, action, id, name, value, checked", "list/invoke/set_value/set_toggle; select by id or name"),
     ("image_view", "path, page", "view an image or PDF page"),
     ("document_read", "path, page", "read PDF or slide text"),
     ("browser_tabs", "", "list Chrome tabs"),
@@ -80,8 +83,7 @@ _TEST_PROMPT_TOOLS = (
     ("test_app_start", "name, command", "launch a background PowerShell command"),
     ("test_app_status", "name", "read status and logs"),
     ("test_app_stop", "name", "stop the app and its children"),
-    ("win_windows_list", "filter", "find window handles"),
-    ("win_ui", "hwnd, action, id, name, value", "list, invoke or set_value. Select by id or exact name"),
+
 )
 
 # Tool names chatbots reach for, and the chatcode tool each one means.

@@ -145,8 +145,10 @@ def test_testing_adds_one_compact_workflow_and_one_signature_per_tool(tmp_path: 
         spec = tools[TOOL_ALIASES.get(name, name)]
         assert all(arg in spec.parameters for arg in filter(None, args.split(", ")))
     assert len(names) == len(set(names))
-    for name in ("test_app_start", "test_app_status", "test_app_stop", "playwright_test", "win_ui", "win_windows_list"):
+    for name in ("test_app_start", "test_app_status", "test_app_stop", "playwright_test"):
         assert name in names and name not in ordinary
+    for name in ("win_input", "win_ui", "win_windows_list"):
+        assert name in names and name in ordinary
 
 
 def test_outbound_messages_are_never_retriggered(tmp_path: Path):

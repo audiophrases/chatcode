@@ -264,7 +264,18 @@ def handle_win_open(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutio
     return ToolExecutionOutput(ok=True, output=f"Opened in Windows: {path.as_posix()}")
 
 
+def screen_bounds(all_screens: bool = False) -> tuple[int, int, int, int]:
+    import win32api
+    _ensure_dpi_aware()
+    metric = win32api.GetSystemMetrics
+    if all_screens:
+        left, top = metric(76), metric(77)
+        return left, top, left + metric(78), top + metric(79)
+    return 0, 0, metric(0), metric(1)
+
+
 def handle_win_screenshot(args: dict[str, Any], ctx: ExecutionContext) -> ToolExecutionOutput:
+    ctx.desktop_frame = None
     try:
         all_screens = get_bool(args, "all_screens", False)
         attach = get_bool(args, "attach", False)
@@ -283,25 +294,41 @@ def handle_win_screenshot(args: dict[str, Any], ctx: ExecutionContext) -> ToolEx
         hwnd = win["hwnd"]
         label = f"window '{win['title']}'"
 
+    bounds = None
+    foreground = None
     try:
+        _ensure_dpi_aware()
+        if sys.platform == "win32":
+            import win32gui
+            bounds = tuple(win32gui.GetWindowRect(hwnd)) if hwnd is not None else screen_bounds(all_screens)
+            foreground = win32gui.GetForegroundWindow()
         ctx.captures_dir.mkdir(parents=True, exist_ok=True)
         img = ImageGrab.grab(window=hwnd) if hwnd is not None else ImageGrab.grab(all_screens=all_screens)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         out_path = ctx.captures_dir / f"screen_{stamp}.png"
         img.save(out_path, format="PNG")
+        if sys.platform == "win32":
+            current = tuple(win32gui.GetWindowRect(hwnd)) if hwnd is not None else screen_bounds(all_screens)
+            if bounds != current or img.size != (bounds[2] - bounds[0], bounds[3] - bounds[1]):
+                bounds = None
+            if foreground != win32gui.GetForegroundWindow():
+                foreground = None
     except Exception as exc:
         return fail(f"Screenshot capture failed: {exc}")
 
+    ctx.desktop_frame = {"bounds": bounds, "hwnd": hwnd, "all_screens": all_screens, "foreground": foreground}
+    coordinates = (f"Input frame: {img.width}x{img.height}, screen bounds {bounds}. Use point=[x,y] fractions of this image (0..1)."
+                   if bounds is not None else "Input frame geometry unavailable; take a full desktop screenshot for pointer input.")
     if attach:
         result = handle_image_view({"path": str(out_path)}, ctx)
         result.artifacts.insert(0, str(out_path))
-        result.output = f"Captured {label} at {out_path.as_posix()}.\n{result.output}"
+        result.output = f"Captured {label} at {out_path.as_posix()}.\n{coordinates}\n{result.output}"
         return result
     return ToolExecutionOutput(
         ok=True,
         output=(
             f"Captured {label} ({img.width}x{img.height} px) -> {out_path.as_posix()}\n"
-            "Press [i] in the CLI to copy this PNG and paste it into your chat."
+            f"{coordinates}\nPress [i] in the CLI to copy this PNG and paste it into your chat."
         ),
         artifacts=[str(out_path)],
     )

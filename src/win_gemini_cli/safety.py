@@ -166,12 +166,14 @@ class SafetyAssessment:
 
 
 def trust_key(call: ToolCall) -> str:
-    if call.tool == "win_screenshot":
+    if call.tool in {"win_screenshot", "win_input"}:
         try:
             if get_bool(call.args, "attach"):
-                return "win_screenshot:attach"
+                return f"{call.tool}:attach"
         except ValueError:
             pass  # the screenshot handler rejects malformed arguments before capturing
+    if call.tool == "win_ui" and call.args.get("action") == "list":
+        return "win_ui:list"
     return call.tool
 
 
@@ -242,7 +244,7 @@ def assess_tool_call(
     preview = build_write_edit_preview(call.tool, call.args, ctx) or build_git_preview(call.tool, call.args, ctx)
 
     # A read-only tool, or a PowerShell command made only of read-only commands (`git status`, `Get-Content`...).
-    looks_only = spec.risk == RiskLevel.READ or (
+    looks_only = spec.risk == RiskLevel.READ or trust_key(call) == "win_ui:list" or (
         call.tool == "win_powershell" and not reasons and is_read_only_command(str(call.args.get("command", ""))))
 
     # Determine whether we prompt the user
